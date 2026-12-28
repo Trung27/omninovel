@@ -1703,8 +1703,8 @@ export async function getUserLibrary(db: D1Database, userId: string) {
                 (SELECT COUNT(*) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS new_chapters_count,
                 (SELECT MIN(ch.chapter_number) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS next_unread_chapter
          FROM follows f
-         LEFT JOIN reading_history rh ON rh.user_id = f.user_id AND rh.story_id = s.id
          JOIN stories s ON s.id = f.target_id
+         LEFT JOIN reading_history rh ON rh.user_id = f.user_id AND rh.story_id = s.id
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
@@ -1722,8 +1722,8 @@ export async function getUserLibrary(db: D1Database, userId: string) {
                 (SELECT COUNT(*) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS new_chapters_count,
                 (SELECT MIN(ch.chapter_number) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS next_unread_chapter
          FROM bookmarks b
-         LEFT JOIN reading_history rh ON rh.user_id = b.user_id AND rh.story_id = s.id
          JOIN stories s ON s.id = b.story_id
+         LEFT JOIN reading_history rh ON rh.user_id = b.user_id AND rh.story_id = s.id
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id

@@ -235,3 +235,10 @@ test('staging noindex and canonical follow APP_URL without affecting production'
   assert.match(index, /X-Robots-Tag/);
   assert.match(index, /applySeoEnvironmentToHtml/);
 });
+
+test('library queries join stories before reading history (SQLite ON-clause order)', () => {
+  const social = read('src/lib/social-service.ts');
+  assert.doesNotMatch(social, /LEFT JOIN reading_history rh ON rh\.user_id = [fb]\.user_id AND rh\.story_id = s\.id\s+JOIN stories s/);
+  assert.match(social, /JOIN stories s ON s\.id = f\.target_id\s+LEFT JOIN reading_history rh/);
+  assert.match(social, /JOIN stories s ON s\.id = b\.story_id\s+LEFT JOIN reading_history rh/);
+});
