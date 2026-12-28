@@ -11,7 +11,11 @@ import {
   createSeries,
   deleteCollectionById,
   listComments,
+  listCommentsPage,
   postComment,
+  reportComment,
+  toggleCommentLike,
+  updateOwnComment,
   removeStoryFromCollection,
   renamePseud,
   toggleCollectionFeatured,
@@ -23,6 +27,9 @@ import {
 } from '../lib/social-service';
 import { writeAuditLog } from '../lib/advanced-service';
 import { checkUpstashRateLimit, invalidateOmniRedisCache } from '../lib/upstash-service';
+import { isSameOriginRequest } from '../lib/dot5-schema';
+import { extractParagraphAnchors } from '../lib/markdown';
+import { hydrateChapterContent } from '../lib/shard-service';
 
 export const socialApiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -32,27 +39,52 @@ socialApiRoutes.get('/stories/:storyId/comments', async (c) => {
   const chapterId = c.req.query('chapter_id') || null;
   const pRaw = c.req.query('paragraph_index');
   const paragraphIndex = pRaw !== undefined && pRaw !== '' ? Number(pRaw) : null;
+  const paragraphId = c.req.query('paragraph_id') || null;
   const user = c.get('user');
-
-  const story = await c.env.DB.prepare('SELECT author_id FROM stories WHERE id = ? LIMIT 1')
+  const story = await c.env.DB.prepare(
+    'SELECT author_id, is_published, rating FROM stories WHERE id = ? LIMIT 1'
+  )
     .bind(storyId)
-    .first<{ author_id: string }>();
+    .first<{ author_id: string; is_published: number; rating: string }>();
+  if (!story) return c.json({ error: 'Không tìm thấy truyện.' }, 404);
+  const canManage = user
+    ? await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role))
+    : false;
+  if (!story.is_published && !canManage) return c.json({ error: 'Truyện đang tạm ẩn.' }, 404);
 
-  const comments = await listComments(c.env.DB, {
+  let currentParagraphs;
+  if (chapterId) {
+    const chapter = await c.env.DB.prepare('SELECT * FROM chapters WHERE id = ? AND story_id = ? LIMIT 1')
+      .bind(chapterId, storyId)
+      .first<any>();
+    if (!chapter || (!chapter.is_published && !canManage)) {
+      return c.json({ error: 'Không tìm thấy chương.' }, 404);
+    }
+    if (paragraphIndex !== null || paragraphId) {
+      const hydrated = await hydrateChapterContent(c.env, chapter).catch(() => null);
+      currentParagraphs = extractParagraphAnchors(hydrated?.content_md || chapter.content_md || '');
+    }
+  }
+  const result = await listCommentsPage(c.env.DB, {
     storyId,
     chapterId,
     paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : null,
+    paragraphId,
+    currentParagraphs,
     viewerUserId: user?.id || null,
-    storyAuthorId: story?.author_id || null,
+    storyAuthorId: story.author_id,
+    storyOnly: c.req.query('story_only') === '1',
+    sort: (c.req.query('sort') as 'best' | 'newest' | 'oldest') || 'best',
+    page: Number(c.req.query('page') || 1),
+    pageSize: Number(c.req.query('page_size') || 20),
   });
-
-  return c.json({ comments });
+  return c.json(result);
 });
 
 socialApiRoutes.post('/stories/:storyId/comments', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
   const user = c.get('user');
   if (!user) return c.json({ error: 'Vui lòng đăng nhập để bình luận.' }, 401);
-
   const rl = await checkUpstashRateLimit(c.env, {
     scope: 'post_comment',
     actor: user.id,
@@ -62,37 +94,60 @@ socialApiRoutes.post('/stories/:storyId/comments', async (c) => {
   if (!rl.allowed) {
     return c.json({ error: `Bạn bình luận quá nhanh. Vui lòng đợi ${rl.retryAfterSeconds} giây.` }, 429);
   }
-
   const storyId = c.req.param('storyId');
   const contentType = c.req.header('content-type') || '';
-  let payload: Record<string, unknown>;
-
-  if (contentType.includes('application/json')) {
-    payload = (await c.req.json()) as Record<string, unknown>;
-  } else {
-    payload = (await c.req.parseBody()) as Record<string, unknown>;
-  }
-
+  const payload = (
+    contentType.includes('application/json') ? await c.req.json() : await c.req.parseBody()
+  ) as Record<string, unknown>;
   const chapterId = payload.chapter_id ? String(payload.chapter_id) : null;
   const pRaw = payload.paragraph_index;
   const paragraphIndex =
     pRaw !== undefined && pRaw !== null && String(pRaw) !== '' ? Number(pRaw) : null;
   const parentId = payload.parent_id ? String(payload.parent_id) : null;
   const body = String(payload.body || '');
-  const isPrivate = String(payload.is_private || '') === 'true' || payload.is_private === true || payload.is_private === '1';
-
+  const bool = (value: unknown) => value === true || value === 'true' || value === '1' || value === 'on';
+  const isPrivate = bool(payload.is_private);
+  const isSpoiler = bool(payload.is_spoiler);
   try {
+    const story = await c.env.DB.prepare('SELECT author_id, is_published FROM stories WHERE id = ? LIMIT 1')
+      .bind(storyId)
+      .first<{ author_id: string; is_published: number }>();
+    if (!story) throw new Error('Không tìm thấy truyện.');
+    const canManage = await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role));
+    if (!story.is_published && !canManage) throw new Error('Truyện đang tạm ẩn.');
+    let paragraphId = payload.paragraph_id ? String(payload.paragraph_id) : null;
+    let paragraphExcerpt = payload.paragraph_excerpt ? String(payload.paragraph_excerpt) : null;
+    let resolvedIndex = Number.isFinite(paragraphIndex) ? paragraphIndex : null;
+    if (chapterId) {
+      const chapter = await c.env.DB.prepare('SELECT * FROM chapters WHERE id = ? AND story_id = ? LIMIT 1')
+        .bind(chapterId, storyId)
+        .first<any>();
+      if (!chapter || (!chapter.is_published && !canManage)) throw new Error('Không tìm thấy chương.');
+      if (resolvedIndex !== null || paragraphId) {
+        const hydrated = await hydrateChapterContent(c.env, chapter).catch(() => null);
+        const paragraphs = extractParagraphAnchors(hydrated?.content_md || chapter.content_md || '');
+        const anchor =
+          paragraphs.find((item) => paragraphId && item.id === paragraphId) ||
+          paragraphs.find((item) => item.index === resolvedIndex);
+        if (!anchor || anchor.kind === 'scene-break') throw new Error('Đoạn văn không còn tồn tại.');
+        resolvedIndex = anchor.index;
+        paragraphId = anchor.id;
+        paragraphExcerpt = anchor.excerpt;
+      }
+    }
     const comment = await postComment(c.env.DB, {
       storyId,
       chapterId,
-      paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : null,
+      paragraphIndex: resolvedIndex,
+      paragraphId,
+      paragraphExcerpt,
       parentId,
       userId: user.id,
       userName: user.display_name,
       body,
       isPrivate,
+      isSpoiler,
     });
-
     if (!isPrivate) {
       try {
         c.executionCtx.waitUntil(invalidateOmniRedisCache(c.env));
@@ -100,45 +155,114 @@ socialApiRoutes.post('/stories/:storyId/comments', async (c) => {
         await invalidateOmniRedisCache(c.env);
       }
     }
-
-    if (contentType.includes('application/json')) {
-      return c.json({ comment }, 201);
-    }
-    const redirectTo = String(payload.redirect_to || '/');
-    return c.redirect(redirectTo);
+    if (contentType.includes('application/json')) return c.json({ comment }, 201);
+    return c.redirect(String(payload.redirect_to || '/'));
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Không thể gửi bình luận.';
-    if (contentType.includes('application/json')) {
-      return c.json({ error: msg }, 400);
-    }
-    return c.redirect((String(payload.redirect_to || '/') + '?error=' + encodeURIComponent(msg)));
+    if (contentType.includes('application/json')) return c.json({ error: msg }, 400);
+    const redirectTo = String(payload.redirect_to || '/');
+    return c.redirect(`${redirectTo}${redirectTo.includes('?') ? '&' : '?'}error=${encodeURIComponent(msg)}`);
+  }
+});
+
+socialApiRoutes.post('/comments/:commentId/like', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Vui lòng đăng nhập để thích bình luận.' }, 401);
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'comment_like',
+    actor: user.id,
+    limit: 60,
+    windowSeconds: 60,
+  });
+  if (!rl.allowed) return c.json({ error: 'Bạn thao tác quá nhanh.' }, 429);
+  try {
+    return c.json(
+      await toggleCommentLike(c.env.DB, {
+        commentId: c.req.param('commentId'),
+        userId: user.id,
+        userName: user.display_name,
+      })
+    );
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không thể thích bình luận.' }, 400);
+  }
+});
+
+socialApiRoutes.post('/comments/:commentId/update', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Vui lòng đăng nhập.' }, 401);
+  const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  try {
+    const comment = await updateOwnComment(c.env.DB, {
+      commentId: c.req.param('commentId'),
+      userId: user.id,
+      body: String(payload.body || ''),
+      isSpoiler: payload.is_spoiler === true || payload.is_spoiler === '1',
+      delete: payload.delete === true || payload.delete === '1',
+    });
+    return c.json({ ok: true, comment });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không thể cập nhật bình luận.' }, 400);
+  }
+});
+
+socialApiRoutes.post('/comments/:commentId/report', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Vui lòng đăng nhập để báo cáo.' }, 401);
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'comment_report',
+    actor: user.id,
+    limit: 10,
+    windowSeconds: 300,
+  });
+  if (!rl.allowed) return c.json({ error: 'Bạn báo cáo quá nhanh.' }, 429);
+  const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  try {
+    const report = await reportComment(c.env.DB, {
+      commentId: c.req.param('commentId'),
+      reporterId: user.id,
+      reason: String(payload.reason || ''),
+    });
+    return c.json({ ok: true, reportId: report.id });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Không thể báo cáo bình luận.' }, 400);
   }
 });
 
 // --- REVIEWS (1-5 Stars) ---
 socialApiRoutes.post('/stories/:storyId/reviews', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const storyId = c.req.param('storyId');
   const form = await c.req.parseBody();
-  const story = await c.env.DB.prepare('SELECT slug FROM stories WHERE id = ? LIMIT 1')
+  const story = await c.env.DB.prepare('SELECT slug, is_published, author_id FROM stories WHERE id = ? LIMIT 1')
     .bind(storyId)
-    .first<{ slug: string }>();
-
-  await upsertStoryReview(c.env.DB, {
-    storyId,
-    userId: user.id,
-    userName: user.display_name,
-    ratingScore: Number(form.rating_score || 5),
-    title: String(form.title || ''),
-    body: String(form.body || ''),
-  });
-
+    .first<{ slug: string; is_published: number; author_id: string }>();
+  if (!story) return c.text('Không tìm thấy truyện.', 404);
+  const canManage = await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role));
+  if (!story.is_published && !canManage) return c.text('Truyện đang tạm ẩn.', 404);
+  try {
+    await upsertStoryReview(c.env.DB, {
+      storyId,
+      userId: user.id,
+      userName: user.display_name,
+      ratingScore: Number(form.rating_score || 5),
+      title: String(form.title || ''),
+      body: String(form.body || ''),
+      isSpoiler: form.is_spoiler === '1' || form.is_spoiler === 'on',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Không thể lưu đánh giá.';
+    return c.redirect(`/story/${story.slug}?tab=reviews&err=${encodeURIComponent(msg)}#reviews`);
+  }
   try {
     c.executionCtx.waitUntil(invalidateOmniRedisCache(c.env));
   } catch {}
-
-  return c.redirect(story ? `/story/${story.slug}#reviews` : '/');
+  return c.redirect(`/story/${story.slug}?tab=reviews#reviews`);
 });
 
 socialApiRoutes.post('/reviews/:reviewId/vote', async (c) => {

@@ -31,10 +31,13 @@ export const ManageStoryPage: FC<{
   tags: TagRow[];
   chapters: ChapterRow[];
   chapterPagination?: PaginatedChaptersResult;
+  chapterIntegrity?: any;
   categories: CategoryItem[];
   pseuds: PseudRow[];
-  coauthors: { id: string; display_name: string; email: string }[];
+  coauthors: { id: string; display_name: string; username?: string }[];
   canDeleteStory: boolean;
+  categoryIds?: string[];
+  tagSuggestions?: Array<{ name: string; slug: string; usage_count: number }>;
   minChapterWords?: number;
   message?: string;
   error?: string;
@@ -45,10 +48,13 @@ export const ManageStoryPage: FC<{
   tags,
   chapters,
   chapterPagination,
+  chapterIntegrity,
   categories,
   pseuds,
   coauthors,
   canDeleteStory,
+  categoryIds = [],
+  tagSuggestions = [],
   minChapterWords = 500,
   message,
   error,
@@ -132,7 +138,7 @@ export const ManageStoryPage: FC<{
           >
             <div style="grid-column:span 2 / auto;">
               <label class="muted" style="display:block;margin-bottom:4px;">Tên tác phẩm *</label>
-              <input class="input" name="title" required value={story.title} />
+              <input class="input" id="manage-story-title" name="title" required value={story.title} oninput="scheduleManageDuplicateCheck()" /><div id="manage-duplicate-result" class="muted" style="font-size:.8rem;margin-top:4px;"></div>
               <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:6px;margin-top:5px;">
                 <input type="checkbox" name="update_slug" value="1" /> Cập nhật lại đường dẫn theo tên mới (mặc định giữ đường dẫn cũ)
               </label>
@@ -167,7 +173,7 @@ export const ManageStoryPage: FC<{
               </select>
             </div>
             <div>
-              <label class="muted">Danh mục thể loại</label>
+              <label class="muted">Thể loại chính</label>
               <select name="category_id">
                 <option value="">-- Chưa chọn --</option>
                 {categories.map((c) => (
@@ -242,6 +248,18 @@ export const ManageStoryPage: FC<{
             </div>
           </div>
 
+          <div class="grid grid-3" style="gap:10px;">
+            <div>
+              <label class="muted">Thể loại bổ sung (chọn nhiều)</label>
+              <select name="category_ids" multiple size={Math.min(6, Math.max(3, categories.length))}>
+                {categories.map((c) => <option value={c.id} selected={categoryIds.includes(c.id)}>{c.name}</option>)}
+              </select>
+            </div>
+            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} value={story.main_characters || ''} /></div>
+            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" value={(story.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} /><div class="muted" style="font-size:.76rem;">Lịch tương lai sẽ giữ truyện ở trạng thái nháp đến hạn.</div></div>
+            <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} value={story.seo_title || ''} /></div>
+            <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320}>{story.seo_description || ''}</textarea></div>
+          </div>
           <div>
             <label class="muted">Tóm tắt / Giới thiệu nội dung *</label>
             <textarea name="summary" rows={5} required placeholder="Giới thiệu nội dung tác phẩm...">{story.summary}</textarea>
@@ -253,8 +271,10 @@ export const ManageStoryPage: FC<{
               class="input"
               name="tags"
               value={tagsString}
-              placeholder="Huyền Huyễn, Hệ Thống, Slow Burn, LitRPG, Nhân Vật Chính Thông Minh"
+              list="manage-tag-suggestions"
+              placeholder="Huyền Huyễn, Hệ Thống, Slow Burn, LitRPG"
             />
+            <datalist id="manage-tag-suggestions">{tagSuggestions.map((t) => <option value={t.name}>{`${t.usage_count} truyện`}</option>)}</datalist>
           </div>
 
           <div
@@ -273,24 +293,78 @@ export const ManageStoryPage: FC<{
               <label class="muted" style="display:block;margin-bottom:4px;">
                 Thay ảnh bìa mới (JPG, PNG, WebP, AVIF)
               </label>
-              <input class="input" type="file" name="cover" accept="image/*" />
+              <input class="input" type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onchange="previewManageCover(this)" /><input type="hidden" id="manage-cover-crop" name="cover_crop_json" value={story.cover_crop_json || ''} />
               {story.cover_url && (
                 <label class="muted" style="font-size:0.82rem;display:inline-flex;align-items:center;gap:6px;margin-top:6px;">
                   <input type="checkbox" name="remove_cover" value="1" /> 🗑 Gỡ bỏ ảnh bìa hiện tại
                 </label>
               )}
+              <div class="grid grid-3" style="gap:8px;margin-top:10px;align-items:start;">
+                <div><div class="muted" style="font-size:.78rem;">Card 2:3</div><div style="aspect-ratio:2/3;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-card" src={story.cover_url} alt="Bìa card" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
+                <div><div class="muted" style="font-size:.78rem;">Chi tiết</div><div style="aspect-ratio:4/5;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-detail" src={story.cover_url} alt="Bìa chi tiết" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
+                <div class="card" style="padding:10px;"><strong>{story.title}</strong><p class="muted" style="font-size:.84rem;">{story.summary}</p></div>
+              </div>
+              <div class="grid grid-3" style="gap:8px;margin-top:8px;">
+                <label class="muted" style="font-size:.8rem;">Crop X <input id="manage-crop-x" type="range" min="0" max="100" value="50" oninput="updateManageCoverCrop()" /></label>
+                <label class="muted" style="font-size:.8rem;">Crop Y <input id="manage-crop-y" type="range" min="0" max="100" value="50" oninput="updateManageCoverCrop()" /></label>
+                <label class="muted" style="font-size:.8rem;">Zoom <input id="manage-crop-zoom" type="range" min="1" max="2" step="0.05" value="1" oninput="updateManageCoverCrop()" /></label>
+              </div>
+              <div class="muted" style="font-size:.76rem;">Crop lưu metadata/CSS, chưa tạo biến thể ảnh server.</div>
             </div>
           </div>
 
           {coauthors.length > 0 && (
             <div class="muted" style="font-size:0.84rem;">
-              🤝 Đồng tác giả hiện tại: <strong>{coauthors.map((c) => `${c.display_name} (${c.email})`).join(', ')}</strong>
+              🤝 Đồng tác giả hiện tại: <strong>{coauthors.map((c) => c.username ? `${c.display_name} (@${c.username})` : c.display_name).join(', ')}</strong>
             </div>
           )}
 
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <button type="submit" class="btn btn-primary">💾 Lưu thay đổi thông tin truyện</button>
             <a href={`/story/${story.slug}`} class="btn">Xem trang truyện</a>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" id="new-chapter" style="margin-bottom:20px;">
+        <h3 style="margin-top:0;">+ Đăng Thêm Chương Mới Cho "{story.title}"</h3>
+        <form action="/api/chapters" method="post" class="grid" style="gap:10px;">
+          <input type="hidden" name="story_id" value={story.id} />
+          <div>
+            <label class="muted">Tiêu đề chương mới *</label>
+            <input class="input" name="title" required placeholder="VD: Chương tiếp theo..." />
+          </div>
+          <div>
+            <label class="muted">Nội dung chương *</label>
+            <textarea
+              name="content_md"
+              rows={9}
+              required
+              placeholder="Nhập hoặc dán nội dung chương mới tại đây..."
+              oninput="updateManageNewChWords(this.value)"
+            />
+            <div id="manage-new-ch-words" class="muted" style="font-size:0.78rem;margin-top:4px;">
+              {isAdmin
+                ? `0 từ · Ngưỡng tính lượt đọc hợp lệ: ≥ ${minChapterWords} từ/chương`
+                : '0 từ'}
+            </div>
+          </div>
+          <div class="grid grid-3" style="gap:10px;align-items:center;">
+            <input class="input" name="author_note_top" placeholder="Lời tác giả đầu chương..." />
+            <input class="input" name="author_note_bottom" placeholder="Lời tác giả cuối chương..." />
+            <input class="input" type="datetime-local" name="scheduled_publish_at" aria-label="Hẹn giờ xuất bản" />
+            <input class="input" type="password" name="chapter_password" placeholder="Mật khẩu khóa chương (để trống nếu công khai)" />
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div style="display:flex;gap:14px;flex-wrap:wrap;">
+              <label class="muted" style="font-size:0.86rem;">
+                <input type="checkbox" name="is_vip" value="1" /> ⭐ Chương Thành Viên (yêu cầu đăng nhập)
+              </label>
+              <label class="muted" style="font-size:0.86rem;">
+                <input type="checkbox" name="is_draft" value="1" /> 📝 Lưu làm bản nháp (chưa công khai)
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">Xuất bản chương mới</button>
           </div>
         </form>
       </section>
@@ -363,9 +437,42 @@ export const ManageStoryPage: FC<{
           </p>
         )}
 
+        {chapterIntegrity && (
+          <div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:10px 0;">
+            <strong>Kiểm tra mục lục:</strong>{' '}
+            <span class="muted" style="font-size:0.84rem;">
+              {chapterIntegrity.r2Only
+                ? 'Truyện lưu chương trên R2, chưa có metadata để kiểm tra từng chương.'
+                : `${chapterIntegrity.metadataRows}/${chapterIntegrity.storedChapterCount} chương metadata · thiếu ${chapterIntegrity.missingCount} · trùng ${chapterIntegrity.duplicates.length} số · lệch tiêu đề ${chapterIntegrity.titleMismatches.length} · nháp/ẩn/xóa mềm ${chapterIntegrity.unpublished.length}`}
+            </span>{' '}
+            <a href={`/api/studio/chapters/integrity?story_id=${story.id}`} target="_blank" rel="noreferrer">Xem JSON</a>{' · '}
+            <a href={`/api/studio/chapters/integrity?story_id=${story.id}&format=csv`}>Xuất lỗi CSV</a>
+            {!chapterIntegrity.r2Only && chapterIntegrity.missingRanges.length > 0 && (
+              <div class="muted" style="font-size:0.82rem;margin-top:5px;">
+                Khoảng thiếu: {chapterIntegrity.missingRanges.slice(0, 12).map((r: any) => r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`).join(', ')}
+              </div>
+            )}
+          </div>
+        )}
+        <form id="chapter-bulk-form" method="post" action="/api/studio/chapters/bulk" style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px;">
+          <input type="hidden" name="story_id" value={story.id} />
+          <input type="hidden" name="redirect_to" value={`/studio/story/${story.id}#chapters-manager`} />
+          <select name="action" aria-label="Hành động chương hàng loạt">
+            <option value="publish">Công khai đã chọn</option>
+            <option value="hide">Ẩn đã chọn</option>
+            <option value="delete_soft">Xóa mềm đã chọn</option>
+            <option value="restore">Khôi phục + công khai</option>
+          </select>
+          <input class="input" name="reason" placeholder="Lý do audit..." style="flex:1;min-width:150px;" />
+          <label class="muted" style="display:inline-flex;gap:5px;align-items:center;font-size:0.82rem;">
+            <input type="checkbox" name="confirm" value="1" /> Xác nhận
+          </label>
+          <button class="btn btn-primary btn-sm" type="submit">Áp dụng chương đã chọn</button>
+        </form>
+
         {totalChapters === 0 ? (
           <p class="muted" style="margin:4px 0 0;font-size:0.86rem;">
-            Tác phẩm chưa có chương nào. Hãy đăng chương đầu tiên ở khung bên dưới!
+            Tác phẩm chưa có chương nào. Hãy đăng chương đầu tiên ở khung phía trên!
           </p>
         ) : chapters.length === 0 ? (
           <p class="muted" style="margin:4px 0 0;font-size:0.86rem;">
@@ -380,6 +487,7 @@ export const ManageStoryPage: FC<{
                 return (
                   <div class={`mgr-ch-row ${!ch.is_published ? 'is-draft' : ''}`}>
                     <div class="mgr-ch-main">
+                      <input type="checkbox" name="ids" value={ch.id} form="chapter-bulk-form" aria-label={`Chọn chương ${ch.chapter_number}`} />
                       <span class="mgr-ch-num">C.{ch.chapter_number}</span>
                       <a
                         href={`/studio/chapter/${ch.id}`}
@@ -389,6 +497,7 @@ export const ManageStoryPage: FC<{
                         {ch.title}
                       </a>
                       {!ch.is_published && <span class="mgr-ch-badge draft">🔒 Nháp</span>}
+                      {(ch as any).deleted_at && <span class="mgr-ch-badge draft">Đã xóa mềm</span>}
                       {ch.is_vip ? <span class="mgr-ch-badge">⭐ VIP</span> : null}
                       {ch.password_hash ? <span class="mgr-ch-badge">🔑</span> : null}
                     </div>
@@ -480,47 +589,6 @@ export const ManageStoryPage: FC<{
         )}
       </section>
 
-      <section class="card" id="new-chapter" style="margin-bottom:20px;">
-        <h3 style="margin-top:0;">+ Đăng Thêm Chương Mới Cho "{story.title}"</h3>
-        <form action="/api/chapters" method="post" class="grid" style="gap:10px;">
-          <input type="hidden" name="story_id" value={story.id} />
-          <div>
-            <label class="muted">Tiêu đề chương mới *</label>
-            <input class="input" name="title" required placeholder="VD: Chương tiếp theo..." />
-          </div>
-          <div>
-            <label class="muted">Nội dung chương *</label>
-            <textarea
-              name="content_md"
-              rows={9}
-              required
-              placeholder="Nhập hoặc dán nội dung chương mới tại đây..."
-              oninput="updateManageNewChWords(this.value)"
-            />
-            <div id="manage-new-ch-words" class="muted" style="font-size:0.78rem;margin-top:4px;">
-              {isAdmin
-                ? `0 từ · Ngưỡng tính lượt đọc hợp lệ: ≥ ${minChapterWords} từ/chương`
-                : '0 từ'}
-            </div>
-          </div>
-          <div class="grid grid-2" style="gap:10px;align-items:center;">
-            <input class="input" name="author_note_top" placeholder="Lời tác giả đầu chương (tùy chọn)..." />
-            <input class="input" type="password" name="chapter_password" placeholder="Mật khẩu khóa chương (để trống nếu công khai)" />
-          </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-            <div style="display:flex;gap:14px;flex-wrap:wrap;">
-              <label class="muted" style="font-size:0.86rem;">
-                <input type="checkbox" name="is_vip" value="1" /> ⭐ Chương Thành Viên (yêu cầu đăng nhập)
-              </label>
-              <label class="muted" style="font-size:0.86rem;">
-                <input type="checkbox" name="is_draft" value="1" /> 📝 Lưu làm bản nháp (chưa công khai)
-              </label>
-            </div>
-            <button type="submit" class="btn btn-primary">Xuất bản chương mới</button>
-          </div>
-        </form>
-      </section>
-
       {canDeleteStory && (
         <section
           class="card"
@@ -548,6 +616,7 @@ export const ManageStoryPage: FC<{
       <script
         dangerouslySetInnerHTML={{
           __html: `
+const STORY_ID_FOR_DUPLICATE = ${JSON.stringify(story.id)};
 function updateManageNewChWords(txt) {
   var el = document.getElementById('manage-new-ch-words');
   if (!el) return;
@@ -568,6 +637,50 @@ function updateManageNewChWords(txt) {
     el.textContent = words + ' từ · Đạt chuẩn tính lượt đọc hợp lệ (≥ ' + minW + ' từ)';
   }
 }
+let manageDuplicateTimer = null;
+function scheduleManageDuplicateCheck() {
+  clearTimeout(manageDuplicateTimer);
+  manageDuplicateTimer = setTimeout(checkManageDuplicate, 450);
+}
+async function checkManageDuplicate() {
+  const title = document.getElementById('manage-story-title')?.value.trim() || '';
+  const box = document.getElementById('manage-duplicate-result');
+  if (!box || title.length < 3) return;
+  try {
+    const res = await fetch('/api/studio/story-duplicate?title=' + encodeURIComponent(title) + '&exclude_story_id=' + encodeURIComponent(STORY_ID_FOR_DUPLICATE));
+    const data = await res.json();
+    const matches = [...(data.exactTitle || []), ...(data.similarTitle || [])];
+    box.textContent = matches.length ? '⚠ Truyện tương tự: ' + matches.slice(0, 3).map((m) => m.title).join(' · ') : '✓ Chưa thấy tên trùng.';
+  } catch (e) { box.textContent = ''; }
+}
+function previewManageCover(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  ['manage-cover-card','manage-cover-detail'].forEach((id) => {
+    let img = document.getElementById(id);
+    if (!img) {
+      img = document.createElement('img');
+      img.id = id;
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+      const slot = document.querySelector(id === 'manage-cover-card' ? '.grid .card' : 'body');
+      if (slot) slot.appendChild(img);
+    }
+    img.src = url;
+  });
+  updateManageCoverCrop();
+}
+function updateManageCoverCrop() {
+  const x = Number(document.getElementById('manage-crop-x')?.value || 50);
+  const y = Number(document.getElementById('manage-crop-y')?.value || 50);
+  const zoom = Number(document.getElementById('manage-crop-zoom')?.value || 1);
+  ['manage-cover-card','manage-cover-detail'].forEach((id) => {
+    const img = document.getElementById(id);
+    if (img) { img.style.objectPosition = x + '% ' + y + '%'; img.style.transform = 'scale(' + zoom + ')'; }
+  });
+  const hidden = document.getElementById('manage-cover-crop');
+  if (hidden) hidden.value = JSON.stringify({ x, y, zoom, ratio: '2:3' });
+}
 `,
         }}
       />
@@ -584,6 +697,7 @@ export const EditChapterPage: FC<{
   nextChapterId: string | null;
   minChapterWords?: number;
   feedbackTicket?: FeedbackTicketRow | null;
+  autosaveDraft?: Record<string, unknown> | null;
   message?: string;
   error?: string;
 }> = ({
@@ -595,6 +709,7 @@ export const EditChapterPage: FC<{
   nextChapterId,
   minChapterWords = 500,
   feedbackTicket = null,
+  autosaveDraft = null,
   message,
   error,
 }) => {
@@ -662,6 +777,14 @@ export const EditChapterPage: FC<{
           <div style="white-space:pre-line;font-size:0.9rem;padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);">
             “{feedbackTicket.body}”
           </div>
+          {(feedbackTicket.paragraph_excerpt || feedbackTicket.suggested_fix || feedbackTicket.attachment_name) && (
+            <div class="muted" style="font-size:.86rem;margin-top:8px;display:grid;gap:4px;">
+              {feedbackTicket.error_type && <span>Loại lỗi: {feedbackTicket.error_type} · Mức độ: {feedbackTicket.severity || 'normal'}</span>}
+              {feedbackTicket.paragraph_excerpt && <span>Đoạn {(feedbackTicket.paragraph_index ?? 0) + 1}: “{feedbackTicket.paragraph_excerpt}”</span>}
+              {feedbackTicket.suggested_fix && <span>Đề xuất sửa: {feedbackTicket.suggested_fix}</span>}
+              {feedbackTicket.attachment_name && <a href={`/api/feedback/tickets/${feedbackTicket.id}/attachment`}>Xem ảnh đính kèm riêng tư</a>}
+            </div>
+          )}
           <div class="muted" style="font-size:0.78rem;margin-top:6px;">
             💡 Khi bạn bấm <strong>Lưu thay đổi chương</strong> bên dưới, hệ thống sẽ tự động đánh dấu phiếu báo lỗi này là <strong>Đã sửa</strong> và thông báo cảm ơn độc giả.
           </div>
@@ -669,7 +792,16 @@ export const EditChapterPage: FC<{
       )}
 
       <section class="card" style="margin-bottom:20px;">
-        <form action={`/api/chapters/${chapter.id}/update`} method="post" class="grid" style="gap:12px;">
+        <div id="chapter-autosave-banner" class="card" style="display:none;margin-bottom:12px;border-color:var(--warn);">
+          <strong>Có bản nháp tự động chưa lưu chính thức.</strong>
+          <span id="chapter-autosave-time" class="muted"></span>
+          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="restoreChapterAutosave()">Khôi phục nháp</button>
+            <button type="button" class="btn btn-sm" onclick="discardChapterAutosave()">Bỏ nháp</button>
+          </div>
+        </div>
+        <form id="edit-chapter-form" action={`/api/chapters/${chapter.id}/update`} method="post" class="grid" style="gap:12px;">
+          <input type="hidden" name="draft_key" value={`chapter:${chapter.id}`} />
           {feedbackTicket && <input type="hidden" name="feedback_id" value={feedbackTicket.id} />}
           <div class="grid grid-4" style="gap:10px;">
             <div>
@@ -685,7 +817,7 @@ export const EditChapterPage: FC<{
             </div>
             <div class="col-span-2">
               <label class="muted">Tiêu đề chương *</label>
-              <input class="input" name="title" required value={chapter.title} />
+              <input class="input" id="edit-ch-title" name="title" required value={chapter.title} oninput="scheduleChapterAutosave()" />
             </div>
             <div>
               <label class="muted">Trạng thái chương</label>
@@ -709,18 +841,33 @@ export const EditChapterPage: FC<{
               rows={18}
               required
               style="line-height:1.75;font-size:0.96rem;"
-              oninput="updateEditChWordMeter(this.value)"
+              oninput="updateEditChWordMeter(this.value);scheduleChapterAutosave();renderChapterPreview();"
             >
               {chapter.content_md}
             </textarea>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+              <label class="btn btn-sm" style="cursor:pointer;">🖼 Chèn ảnh R2<input id="chapter-image-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" style="display:none;" onchange="uploadChapterImage(this)" /></label>
+              <button type="button" class="btn btn-sm" onclick="checkChapterDuplicate()">Kiểm tra trùng nội dung</button>
+              <span id="chapter-autosave-status" class="muted" style="font-size:.82rem;">Autosave sẵn sàng</span>
+              <span id="chapter-duplicate-result" class="muted" style="font-size:.82rem;"></span>
+            </div>
+            <details style="margin-top:10px;">
+              <summary style="cursor:pointer;font-weight:700;">Xem trước như trình đọc</summary>
+              <div id="chapter-preview" class="reader-paper" style="margin-top:10px;padding:18px;line-height:1.85;"></div>
+            </details>
           </div>
 
-          <div class="grid grid-2" style="gap:10px;">
+          <div class="grid grid-3" style="gap:10px;">
+            <div>
+              <label class="muted">Hẹn giờ xuất bản</label>
+              <input class="input" type="datetime-local" name="scheduled_publish_at" value={(chapter.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} />
+              <div class="muted" style="font-size:.76rem;">Lịch tương lai giữ chương ở bản nháp đến hạn.</div>
+            </div>
             <div>
               <label class="muted">Lời tác giả đầu chương (tùy chọn)</label>
               <input
                 class="input"
-                name="author_note_top"
+                id="edit-note-top" name="author_note_top" oninput="scheduleChapterAutosave()"
                 value={chapter.author_note_top || ''}
                 placeholder="Ghi chú hiển thị ở đầu chương..."
               />
@@ -729,7 +876,7 @@ export const EditChapterPage: FC<{
               <label class="muted">Lời tác giả cuối chương (tùy chọn)</label>
               <input
                 class="input"
-                name="author_note_bottom"
+                id="edit-note-bottom" name="author_note_bottom" oninput="scheduleChapterAutosave()"
                 value={chapter.author_note_bottom || ''}
                 placeholder="Ghi chú hiển thị ở cuối chương..."
               />
@@ -781,6 +928,23 @@ export const EditChapterPage: FC<{
         </form>
       </section>
 
+      <section class="card" style="margin-bottom:20px;">
+        <h3 style="margin-top:0;">Tách / gộp chương an toàn</h3>
+        <p class="muted" style="font-size:.86rem;">Thao tác chỉ tạo chương nháp mới; chương gốc không bị xóa hoặc đánh số lại. Hãy kiểm tra nháp trước khi công khai.</p>
+        <div class="grid grid-2" style="gap:14px;">
+          <form action={`/api/studio/chapters/${chapter.id}/split`} method="post" class="grid" style="gap:8px;">
+            <label class="muted">Đoạn chữ ngắn tại điểm muốn tách</label>
+            <input class="input" name="marker" required placeholder="Nhập nguyên văn vài chữ đầu phần sau..." />
+            <button type="submit" class="btn btn-sm">Tạo nháp từ phần sau điểm tách</button>
+          </form>
+          <form action="/api/studio/chapters/merge" method="post" class="grid" style="gap:8px;">
+            <label class="muted">ID các chương cần gộp, phân cách bằng dấu phẩy</label>
+            <input class="input" name="chapter_ids" required placeholder={`${chapter.id}, id-chuong-khac`} />
+            <button type="submit" class="btn btn-sm">Tạo nháp gộp</button>
+          </form>
+        </div>
+      </section>
+
       <section
         class="card"
         style="border-color:var(--danger);background:color-mix(in srgb, var(--danger) 5%, var(--surface));"
@@ -811,6 +975,9 @@ export const EditChapterPage: FC<{
       <script
         dangerouslySetInnerHTML={{
           __html: `
+const CHAPTER_ID_FOR_AUTOSAVE = ${JSON.stringify(chapter.id)};
+const STORY_ID_FOR_AUTOSAVE = ${JSON.stringify(story.id)};
+const SERVER_AUTOSAVE_JSON = ${JSON.stringify(autosaveDraft)};
 function updateEditChWordMeter(txt) {
   var el = document.getElementById('edit-ch-word-meter');
   if (!el) return;

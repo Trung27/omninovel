@@ -230,3 +230,18 @@ export function formatAudiencePillStyle(aud?: string | null): string {
     ? 'border-color:rgba(244,114,182,0.45);color:#f472b6;background:rgba(244,114,182,0.1);'
     : 'border-color:rgba(56,189,248,0.45);color:#38bdf8;background:rgba(56,189,248,0.1);';
 }
+
+export function formatStoryCreatorLineVi(story: {
+  work_type?: string | null;
+  original_author?: string | null;
+  author_name?: string | null;
+}): string {
+  const uploader = (story.author_name || '').trim() || 'Ẩn danh';
+  const originalAuthor = (story.original_author || '').trim();
+  if (story.work_type === 'convert' || story.work_type === 'translated') {
+    return originalAuthor
+      ? `Tác giả gốc: ${originalAuthor} · Người đăng: ${uploader}`
+      : `Người đăng: ${uploader}`;
+  }
+  return `Tác giả: ${originalAuthor || uploader}`;
+}

@@ -1003,22 +1003,50 @@ export async function recordReadingHistoryOnly(
   chapterId: string,
   chapterNumber: number,
   userId?: string | null,
-  scrollPercent = 0
+  scrollPercent = 0,
+  paragraph?: { index: number | null; hash: string | null; offset: number } | null
 ): Promise<void> {
   if (!userId) return;
   const pct = Math.max(0, Math.min(100, Number(scrollPercent) || 0));
   await db.batch([
     db
       .prepare(
-        `INSERT INTO reading_history (user_id, story_id, last_chapter_id, last_chapter_number, scroll_percent, updated_at)
-         VALUES (?, ?, ?, ?, ?, datetime('now'))
+        `INSERT INTO reading_history (
+           user_id, story_id, last_chapter_id, last_chapter_number, scroll_percent,
+           paragraph_index, paragraph_hash, paragraph_offset, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
          ON CONFLICT(user_id, story_id) DO UPDATE SET
            last_chapter_id = excluded.last_chapter_id,
            last_chapter_number = excluded.last_chapter_number,
-           scroll_percent = CASE WHEN excluded.scroll_percent > 0 THEN excluded.scroll_percent ELSE reading_history.scroll_percent END,
+           scroll_percent = CASE
+             WHEN excluded.last_chapter_number != reading_history.last_chapter_number THEN excluded.scroll_percent
+             WHEN excluded.scroll_percent > 0 THEN excluded.scroll_percent
+             ELSE reading_history.scroll_percent END,
+           paragraph_index = CASE
+             WHEN excluded.paragraph_index IS NOT NULL THEN excluded.paragraph_index
+             WHEN excluded.last_chapter_number != reading_history.last_chapter_number THEN NULL
+             ELSE reading_history.paragraph_index END,
+           paragraph_hash = CASE
+             WHEN excluded.paragraph_hash IS NOT NULL THEN excluded.paragraph_hash
+             WHEN excluded.last_chapter_number != reading_history.last_chapter_number THEN NULL
+             ELSE reading_history.paragraph_hash END,
+           paragraph_offset = CASE
+             WHEN excluded.paragraph_index IS NOT NULL THEN excluded.paragraph_offset
+             WHEN excluded.last_chapter_number != reading_history.last_chapter_number THEN 0
+             ELSE reading_history.paragraph_offset END,
            updated_at = datetime('now')`
       )
-      .bind(userId, storyId, chapterId, chapterNumber, pct),
+      .bind(
+        userId,
+        storyId,
+        chapterId,
+        chapterNumber,
+        pct,
+        paragraph?.index ?? null,
+        paragraph?.hash ?? null,
+        Math.max(0, Math.min(1, Number(paragraph?.offset) || 0))
+      ),
     db
       .prepare('INSERT OR IGNORE INTO chapter_reads (user_id, story_id, chapter_id) VALUES (?, ?, ?)')
       .bind(userId, storyId, chapterId),
@@ -1410,7 +1438,8 @@ export async function buildOfflineStoryPack(
   slug: string,
   user: SessionUser | null,
   fromChapter = 1,
-  maxChapters = 50
+  maxChapters = 50,
+  ageGateAccepted = false
 ): Promise<{
   story: { id: string; slug: string; title: string; authorName: string; totalChapters: number };
   chapters: OfflineChapterPackItem[];
@@ -1420,6 +1449,7 @@ export async function buildOfflineStoryPack(
 } | null> {
   const story = await getStoryBySlug(env.DB, slug);
   if (!story || !story.is_published) return null;
+  if ((story.rating === 'E' || story.rating === 'M') && !ageGateAccepted) return null;
 
   const startNum = Math.max(1, Math.round(Number(fromChapter) || 1));
   const cap = Math.max(1, Math.min(50, Math.round(Number(maxChapters) || 50)));

@@ -16,8 +16,6 @@ export interface ResolvedClerkConfig {
   secretKey: string;
   frontendApi: string;
   keySource: 'db' | 'env' | 'none';
-  maskedPublishableKey: string;
-  maskedSecretKey: string;
   enabled: boolean;
   keepLegacyForm: boolean;
   isReady: boolean;
@@ -136,11 +134,6 @@ export function decodeClerkPublishableKey(pkRaw: string): string | null {
   }
 }
 
-function maskKey(key: string): string {
-  if (!key) return '';
-  if (key.length <= 12) return `${key.slice(0, 5)}••••`;
-  return `${key.slice(0, 10)}••••••${key.slice(-4)}`;
-}
 
 export async function getClerkConfig(env: Env): Promise<ResolvedClerkConfig> {
   if (_clerkConfigCache && Date.now() < _clerkConfigCache.expiresAt) {
@@ -169,8 +162,6 @@ export async function getClerkConfig(env: Env): Promise<ResolvedClerkConfig> {
     secretKey,
     frontendApi,
     keySource,
-    maskedPublishableKey: maskKey(publishableKey),
-    maskedSecretKey: maskKey(secretKey),
     enabled,
     keepLegacyForm,
     isReady,

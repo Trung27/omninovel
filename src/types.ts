@@ -25,6 +25,8 @@ export interface Env {
   VIEW_CACHE?: KVNamespace;
   APP_NAME?: string;
   APP_URL?: string;
+  APP_ENV?: string;
+  NOINDEX_SITE?: string;
   R2_CDN_URL?: string;
   ADMIN_EMAILS?: string;
   SESSION_SECRET?: string;
@@ -43,6 +45,10 @@ export interface Env {
   UPSTASH_REDIS_REST_TOKEN?: string;
   PINECONE_API_KEY?: string;
   PINECONE_INDEX_HOST?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
+  IMAGE_RESIZING_ENABLED?: string;
 }
 
 export interface SessionUser {
@@ -52,6 +58,7 @@ export interface SessionUser {
   display_name: string;
   role: UserRole;
   avatar_url: string | null;
+  session_version?: number;
 }
 
 export interface AppVariables {
@@ -88,6 +95,16 @@ export interface StoryRow {
   follows_count: number;
   comments_count: number;
   rating_avg: number;
+  review_count?: number;
+  moderation_status?: string;
+  deleted_at?: string | null;
+  main_characters?: string;
+  seo_title?: string;
+  seo_description?: string;
+  scheduled_publish_at?: string | null;
+  cover_crop_json?: string;
+  category_ids?: string[];
+  category_names?: string[];
   last_chapter_at: string;
   created_at: string;
   updated_at: string;
@@ -117,6 +134,11 @@ export interface ChapterRow {
   total_read_seconds?: number;
   total_words_read?: number;
   published_at: string;
+  moderation_status?: string;
+  deleted_at?: string | null;
+  scheduled_publish_at?: string | null;
+  content_hash?: string;
+  updated_at?: string;
 }
 
 export interface TagRow {
@@ -139,6 +161,17 @@ export interface CommentRow {
   author_role: UserRole;
   body: string;
   is_private: number;
+  is_deleted?: number;
+  moderation_status?: string;
+  paragraph_id?: string | null;
+  paragraph_excerpt?: string;
+  is_spoiler?: number;
+  likes_count?: number;
+  viewer_liked?: number;
+  edited_at?: string | null;
+  updated_at?: string | null;
+  author_username?: string;
+  reply_count?: number;
   created_at: string;
 }
 
@@ -153,6 +186,10 @@ export interface ReviewRow {
   upvotes_count?: number;
   downvotes_count?: number;
   viewer_vote?: number;
+  is_spoiler?: number;
+  chapters_read_at_review?: number;
+  progress_percent?: number;
+  updated_at?: string | null;
   created_at: string;
 }
 
@@ -165,6 +202,9 @@ export interface NotificationRow {
   link_url: string;
   is_read: number;
   created_at: string;
+  story_id?: string | null;
+  group_key?: string | null;
+  group_count?: number;
 }
 
 export interface SeriesRow {

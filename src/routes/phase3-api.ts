@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { setCookie } from 'hono/cookie';
+import { getCookie, setCookie } from 'hono/cookie';
 import type { AppVariables, Env, StoryRow } from '../types';
 import { hashPassword, isAdminRole, verifyPassword } from '../lib/auth';
 import { uploadImageToR2 } from '../lib/r2';
@@ -17,6 +17,7 @@ import { slugify } from '../lib/markdown';
 import {
   getBoardRankedStories,
   getRankedStories,
+  searchStorySuggestions,
   getStoryBySlug,
   type RankingBoardType,
   type RankingPeriodType,
@@ -30,35 +31,50 @@ import {
 import { sendAdminReportEmailIfEnabled } from '../lib/email-service';
 import { checkUpstashRateLimit, invalidateOmniRedisCache } from '../lib/upstash-service';
 import { deleteStoryFromPinecone } from '../lib/pinecone-service';
+import { isSameOriginRequest } from '../lib/dot5-schema';
+import { createImportPreview } from '../lib/import-service';
+import { buildAuthorizedEpub, sha256Hex } from '../lib/dot6-service';
 
 export const phase3ApiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
-// --- EPUB 3.0 & HTML EXPORT (Admin-only, Cloudflare R2 cached) ---
+// --- EPUB 3.0 export by authorized chapter range ---
 phase3ApiRoutes.get('/stories/:slug/export/epub', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) {
-    return c.text('Chỉ Quản trị viên (Admin) mới có quyền tải EPUB.', 403);
-  }
-
   const flag = await c.env.DB.prepare("SELECT enabled FROM feature_flags WHERE key = 'epub_export'").first<{
     enabled: number;
-  }>();
+  }>().catch(() => null);
   if (flag && !flag.enabled) {
     return c.text('Tính năng xuất EPUB đang tạm tắt bởi Quản trị viên.', 403);
   }
-
   const story = await getStoryBySlug(c.env.DB, c.req.param('slug'));
   if (!story) return c.text('Không tìm thấy truyện.', 404);
-
-  const binary = await getOrBuildStoryEpub(c.env, story);
-  const body = binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength) as ArrayBuffer;
-  return new Response(body, {
-    headers: {
-      'Content-Type': 'application/epub+zip',
-      'Content-Disposition': `attachment; filename="${story.slug}.epub"`,
-      'Cache-Control': 'private, no-store',
-    },
-  });
+  const unlockedChapterIds = new Set<string>();
+  for (const part of String(c.req.header('cookie') || '').split(';')) {
+    const match = part.trim().match(/^omninovel_unlock_([^=]+)=1$/);
+    if (match) unlockedChapterIds.add(decodeURIComponent(match[1]));
+  }
+  const actorKey = user ? `u:${user.id}` : `ip:${(await sha256Hex(c.req.header('cf-connecting-ip') || 'guest')).slice(0, 24)}`;
+  try {
+    const result = await buildAuthorizedEpub(c.env, story, {
+      user,
+      ageConfirmed: getCookie(c, 'omninovel_age_ok') === '1',
+      unlockedChapterIds,
+      fromChapter: Number(c.req.query('from') || '1'),
+      toChapter: c.req.query('to') ? Number(c.req.query('to')) : undefined,
+      actorKey,
+    });
+    const body = result.binary.buffer.slice(result.binary.byteOffset, result.binary.byteOffset + result.binary.byteLength) as ArrayBuffer;
+    return new Response(body, {
+      headers: {
+        'Content-Type': 'application/epub+zip',
+        'Content-Disposition': `attachment; filename="${story.slug}-chuong-${result.fromChapter}-${result.toChapter}.epub"`,
+        'Cache-Control': 'private, no-store',
+        'X-Omni-Epub-Chapters': String(result.chapterCount),
+      },
+    });
+  } catch (error) {
+    return c.text(String((error as Error)?.message || 'Không thể xuất EPUB.'), 403);
+  }
 });
 
 phase3ApiRoutes.get('/stories/:slug/export/html', async (c) => {
@@ -82,55 +98,66 @@ phase3ApiRoutes.get('/stories/:slug/export/html', async (c) => {
 
 // --- MULTI-CHAPTER STORY IMPORTER ---
 phase3ApiRoutes.post('/stories/import', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
-
   const body = await c.req.parseBody();
   const title = String(body.title || '').trim();
   const summary = String(body.summary || '').trim();
   const pasted = String(body.raw_content || '');
-  let rawText = pasted;
-
   const file = body.import_file;
-  if (file instanceof File && file.size > 0) {
-    rawText = await file.text();
-  }
   const importWorkType = normalizeWorkType(String(body.work_type || 'original'));
-  if (!title || !rawText.trim()) {
+  if (!title || (!(file instanceof File && file.size > 0) && !pasted.trim())) {
     return c.redirect(
       getStudioHrefByWorkType(importWorkType) +
-        '?msg=' +
+        '?err=' +
         encodeURIComponent('Vui lòng nhập tên truyện và nội dung/tệp cần nhập.')
     );
   }
-
-  let importPseudId: string | null = null;
-  const creatorAlias = String(body.translator_name || body.converter_name || '').trim();
-  if ((importWorkType === 'convert' || importWorkType === 'translated') && creatorAlias.length >= 2) {
-    try {
-      importPseudId = await resolveOrCreateUserPseudByName(c.env.DB, user.id, creatorAlias, 'Người đăng');
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Tên người đăng không hợp lệ.';
-      return c.redirect(getStudioHrefByWorkType(importWorkType) + '?err=' + encodeURIComponent(errMsg));
-    }
+  try {
+    const preview = await createImportPreview(c.env, user, {
+      name: file instanceof File && file.size > 0 ? file.name : 'pasted-content.md',
+      type: file instanceof File ? file.type : 'text/markdown',
+      bytes:
+        file instanceof File && file.size > 0
+          ? new Uint8Array(await file.arrayBuffer())
+          : new TextEncoder().encode(pasted),
+      options: {
+        targetStoryId: String(body.target_story_id || '') || null,
+        newStory: {
+          title,
+          summary,
+          categoryIds: String(body.category_ids || body.category_id || '')
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean),
+          rating: String(body.rating || 'G'),
+          status: String(body.status || 'ongoing'),
+          workType: importWorkType,
+          audience: body.audience ? normalizeAudience(String(body.audience)) : 'male',
+          originalAuthor: String(body.original_author || ''),
+          sourceUrl: String(body.source_url || ''),
+          tags: String(body.tags || ''),
+          mainCharacters: String(body.main_characters || ''),
+          seoTitle: String(body.seo_title || ''),
+          seoDescription: String(body.seo_description || ''),
+          scheduledPublishAt: String(body.scheduled_publish_at || '') || null,
+        },
+        publishChapters: String(body.publish_chapters ?? '1') !== '0',
+        publishStory: String(body.publish_story ?? '1') !== '0',
+        duplicateStrategy: String(body.duplicate_strategy || 'skip') === 'replace' ? 'replace' : 'skip',
+        applyGlossary: body.apply_glossary === '1' || body.apply_glossary === 'on',
+        startChapterNumber: body.start_chapter_number ? Number(body.start_chapter_number) : null,
+      },
+    });
+    return c.redirect(`/studio/import/${encodeURIComponent(preview.jobId)}`);
+  } catch (error) {
+    return c.redirect(
+      getStudioHrefByWorkType(importWorkType) +
+        '?err=' +
+        encodeURIComponent(error instanceof Error ? error.message : 'Không thể tạo bản xem trước import.')
+    );
   }
-
-  const result = await importStoryFromText(c.env, {
-    authorId: user.id,
-    pseudId: importPseudId,
-    title,
-    summary,
-    categoryId: String(body.category_id || '') || null,
-    rating: (String(body.rating || 'G') as StoryRow['rating']) || 'G',
-    workType: importWorkType,
-    audience: body.audience ? normalizeAudience(String(body.audience)) : undefined,
-    originalAuthor: String(body.original_author || ''),
-    sourceUrl: String(body.source_url || ''),
-    tagsRaw: String(body.tags || ''),
-    rawContent: rawText,
-  });
-
-  return c.redirect(`/story/${result.slug}`);
 });
 
 // --- CONTENT GATING: Age Gate & Chapter Password Unlock ---
@@ -639,7 +666,21 @@ phase3ApiRoutes.post('/profile', async (c) => {
   const displayName = String(form.display_name || '').trim();
   const username = String(form.username || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
   const bio = String(form.bio || '').trim().slice(0, 600);
-  let avatarUrl = String(form.avatar_url || '').trim() || null;
+  const submittedAvatarUrl = String(form.avatar_url || '').trim();
+  const keepCurrentAvatar = String(form.avatar_keep || '') === '1';
+  let avatarUrl: string | null = submittedAvatarUrl || null;
+
+  if (
+    submittedAvatarUrl &&
+    (submittedAvatarUrl.length > 2048 ||
+      submittedAvatarUrl.startsWith('data:') ||
+      !/^(https:\/\/|\/)/i.test(submittedAvatarUrl))
+  ) {
+    return c.redirect(
+      '/profile?err=' +
+        encodeURIComponent('URL ảnh đại diện không hợp lệ. Hãy dùng URL https:// ngắn hoặc tải tệp ảnh lên.')
+    );
+  }
 
   if (displayName.length < 2 || username.length < 3) {
     return c.redirect('/profile?err=' + encodeURIComponent('Tên hiển thị (>=2 ký tự) hoặc username (>=3 ký tự) không hợp lệ.'));
@@ -658,6 +699,13 @@ phase3ApiRoutes.post('/profile', async (c) => {
       '/profile?err=' +
         encodeURIComponent(`Tên hiển thị / Người đăng "${displayName}" đã thuộc về tài khoản khác. Vui lòng chọn tên khác.`)
     );
+  }
+
+  if (!avatarUrl && keepCurrentAvatar) {
+    const current = await c.env.DB.prepare('SELECT avatar_url FROM users WHERE id = ? LIMIT 1')
+      .bind(user.id)
+      .first<{ avatar_url: string | null }>();
+    avatarUrl = current?.avatar_url || null;
   }
 
   const avatarFile = form.avatar_file;
@@ -700,6 +748,19 @@ phase3ApiRoutes.post('/profile/password', async (c) => {
   return c.redirect('/profile?msg=' + encodeURIComponent('Đã cập nhật mật khẩu thành công!'));
 });
 
+
+// --- SEARCH SUGGESTIONS (public allowlist, Vietnamese diacritic-insensitive) ---
+phase3ApiRoutes.get('/search/suggestions', async (c) => {
+  const query = String(c.req.query('q') || c.req.query('keyword') || '').trim().slice(0, 120);
+  if (query.length < 2) return c.json({ query, stories: [], authors: [] });
+  const limit = Math.min(Math.max(Number(c.req.query('limit')) || 8, 1), 12);
+  const result = await searchStorySuggestions(c.env.DB, query, {
+    ageGateAccepted: getCookie(c, 'omninovel_age_ok') === '1',
+    limit,
+  });
+  return c.json({ query, stories: result.stories, authors: result.authors });
+});
+
 // --- LIVE RANKINGS JSON API (Views / Rating / Bookmarks / Kudos + Period + Audience + Type) ---
 phase3ApiRoutes.get('/rankings', async (c) => {
   const boardRaw = c.req.query('board') || 'views';
@@ -707,7 +768,7 @@ phase3ApiRoutes.get('/rankings', async (c) => {
     ? boardRaw
     : 'views') as RankingBoardType;
   const periodRaw = c.req.query('period') || 'day';
-  const period = (['day', 'week', 'month', 'all'].includes(periodRaw)
+  const period = (['hour', 'day', 'week', 'month', 'all'].includes(periodRaw)
     ? periodRaw
     : 'day') as RankingPeriodType;
   const typeRaw = c.req.query('type') || 'all';
@@ -719,6 +780,41 @@ phase3ApiRoutes.get('/rankings', async (c) => {
   const audRaw = c.req.query('audience') || 'all';
   const audience = (['all', 'male', 'female'].includes(audRaw) ? audRaw : 'all') as 'all' | 'male' | 'female';
   const limit = Math.min(Math.max(Number(c.req.query('limit')) || 10, 1), 30);
-  const stories = await getBoardRankedStories(c.env.DB, { board, period, workType, audience, limit });
-  return c.json({ board, period, workType, audience, stories });
+  const category = c.req.query('category') || undefined;
+  const status = c.req.query('status') || undefined;
+  const ranked = await getBoardRankedStories(c.env.DB, { board, period, workType, audience, category, status, limit });
+  // Public API allowlist: never serialize internal story columns (password_hash,
+  // cover/epub R2 keys, source_url, author_id, etc.) from the s.* ranking query.
+  const stories = ranked.map((story) => ({
+    id: story.id,
+    slug: story.slug,
+    title: story.title,
+    summary: story.summary,
+    cover_url: story.cover_url,
+    rating: story.rating,
+    status: story.status,
+    work_type: story.work_type,
+    audience: story.audience,
+    original_author: story.original_author || '',
+    chapter_count: story.chapter_count,
+    word_count: story.word_count,
+    views: story.views,
+    kudos_count: story.kudos_count,
+    nominations_count: story.nominations_count || 0,
+    bookmarks_count: story.bookmarks_count,
+    follows_count: story.follows_count,
+    comments_count: story.comments_count,
+    rating_avg: story.rating_avg,
+    review_count: story.review_count || 0,
+    period_views: story.period_views || 0,
+    period_nominations: story.period_nominations || 0,
+    author_name: story.author_name || '',
+    author_username: story.author_username || '',
+    category_name: story.category_name || null,
+    category_slug: story.category_slug || null,
+    last_chapter_at: story.last_chapter_at,
+    created_at: story.created_at,
+    updated_at: story.updated_at,
+  }));
+  return c.json({ board, period, workType, audience, category: category || null, status: status || null, stories });
 });

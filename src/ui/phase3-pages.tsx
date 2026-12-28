@@ -11,6 +11,7 @@ import type { UserNominationStatus } from '../lib/nomination-service';
 import { isAdminRole } from '../lib/auth';
 import { renderChapterMarkdown } from '../lib/markdown';
 import { Layout } from './layout';
+import { formatStoryCreatorLineVi, formatWorkTypeShortVi } from '../lib/vi-labels';
 
 export const ChallengesPage: FC<{
   user: SessionUser | null;
@@ -622,12 +623,45 @@ export const AuthorAnalyticsPage: FC<{
     total_comments: number;
   };
   stories: StoryRow[];
-}> = ({ user, unreadNotifications, summary, stories }) => (
+  period?: any;
+}> = ({ user, unreadNotifications, summary, stories, period }) => (
   <Layout title="Thống Kê Tác Giả" user={user} activePath="/analytics" unreadNotifications={unreadNotifications}>
     <div class="section-head">
       <h2>Thống Kê &amp; Hiệu Suất Tác Giả</h2>
       <a href="/studio" class="btn btn-sm">← Quay lại Phòng Sáng Tác</a>
     </div>
+
+    {period && (
+      <section class="card" style="margin-bottom:16px;">
+        <div class="section-head" style="margin:0 0 10px;">
+          <h3 style="margin:0;">Hiệu suất theo khoảng ngày</h3>
+          <a class="btn btn-sm" href={`/api/analytics/export?from=${period.range.from}&to=${period.range.to}`}>⬇ Xuất CSV</a>
+        </div>
+        <form method="get" action="/analytics" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input class="input" type="date" name="from" value={period.range.from} aria-label="Từ ngày" />
+          <input class="input" type="date" name="to" value={period.range.to} aria-label="Đến ngày" />
+          <button class="btn btn-primary btn-sm" type="submit">Xem kỳ</button>
+          <span class="muted" style="align-self:center;font-size:0.82rem;">So với {period.range.prevFrom} → {period.range.prevTo}</span>
+        </form>
+        <div class="admin-kpi-grid">
+          {period.metrics.map((m: any) => (
+            <div class="admin-kpi-card">
+              <span class="admin-kpi-label">{m.label}</span>
+              <span class="admin-kpi-val">{Number(m.current).toLocaleString()}</span>
+              <span class="muted" style="font-size:0.76rem;">{m.change >= 0 ? '+' : ''}{Number(m.change).toLocaleString()} so kỳ trước</span>
+            </div>
+          ))}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+          {period.byWorkType.map((row: any) => (
+            <span class="pill">
+              {row.work_type}: {row.story_count} truyện · {Number(row.chapter_count).toLocaleString()} chương · {Number(row.word_count).toLocaleString()} từ trong tác phẩm
+            </span>
+          ))}
+        </div>
+        <p class="muted" style="font-size:0.8rem;margin-bottom:0;">Số từ của truyện dịch/convert được ghi là “từ trong tác phẩm”, không tính thành thành tích sáng tác.</p>
+      </section>
+    )}
 
     <div class="admin-kpi-grid" style="margin-bottom:20px;">
       <div class="card">
@@ -648,7 +682,7 @@ export const AuthorAnalyticsPage: FC<{
         <div style="font-size:1.7rem;font-weight:800;">
           {summary.total_follows} / {summary.total_bookmarks}
         </div>
-        <div class="muted" style="font-size:0.78rem;">{summary.word_count.toLocaleString()} từ đã viết</div>
+        <div class="muted" style="font-size:0.78rem;">{summary.word_count.toLocaleString()} từ trong tác phẩm</div>
       </div>
     </div>
 
@@ -676,6 +710,9 @@ export const AuthorAnalyticsPage: FC<{
             <tr>
               <td>
                 <a href={`/story/${s.slug}`} style="font-weight:600;">{s.title}</a>
+                <div class="muted" style="font-size:0.76rem;margin-top:2px;">
+                  {formatWorkTypeShortVi(s.work_type)} · {formatStoryCreatorLineVi(s)}
+                </div>
               </td>
               <td>{s.chapter_count}</td>
               <td>{s.word_count.toLocaleString()}</td>

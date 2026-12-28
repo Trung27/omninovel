@@ -9,15 +9,15 @@ import type {
   StoryRow,
 } from '../types';
 import { isAdminRole } from '../lib/auth';
-import { formatCollectionTypeVi, formatMuteTargetVi } from '../lib/vi-labels';
+import { formatCollectionTypeVi, formatMuteTargetVi, formatStoryCreatorLineVi } from '../lib/vi-labels';
 import { Layout } from './layout';
 
 export const LibraryPage: FC<{
   user: SessionUser;
   unreadNotifications: number;
-  history: (StoryRow & { last_chapter_number: number; read_updated_at: string })[];
-  following: (StoryRow & { notify_updates?: number })[];
-  bookmarks: (StoryRow & { bookmark_notes: string; bookmark_private: number; bookmark_rec: number })[];
+  history: (StoryRow & { last_chapter_number: number; scroll_percent?: number; read_updated_at: string; new_chapters_count?: number; next_unread_chapter?: number | null })[];
+  following: (StoryRow & { notify_updates?: number; followed_last_chapter_number?: number | null; followed_scroll_percent?: number | null; new_chapters_count?: number; next_unread_chapter?: number | null })[];
+  bookmarks: (StoryRow & { bookmark_notes: string; bookmark_private: number; bookmark_rec: number; bookmark_last_chapter_number?: number | null; bookmark_scroll_percent?: number | null; new_chapters_count?: number; next_unread_chapter?: number | null })[];
   collections: CollectionRow[];
   mutes: MuteRow[];
   message?: string;
@@ -46,10 +46,20 @@ export const LibraryPage: FC<{
                 <div>
                   <a href={`/story/${h.slug}`} style="font-weight:700;">{h.title}</a>
                   <div class="muted" style="font-size:0.82rem;">
-                    {h.author_name} · Đã đọc đến Chương {h.last_chapter_number}
+                    {formatStoryCreatorLineVi(h)} · Đã đọc đến Chương {h.last_chapter_number}
+                    {h.scroll_percent ? ` · ${Math.round(h.scroll_percent)}% chương` : ''}
+                    {h.chapter_count > 0
+                      ? ` · ${Math.min(100, (((h.last_chapter_number - 1) + (h.scroll_percent || 0) / 100) / h.chapter_count) * 100).toFixed(1)}% truyện`
+                      : ''}
                   </div>
+                  {(h.new_chapters_count || 0) > 0 && (
+                    <span class="pill pill-fandom">+{h.new_chapters_count} chương mới</span>
+                  )}
                 </div>
-                <a href={`/story/${h.slug}/chapter/${h.last_chapter_number}`} class="btn btn-primary btn-sm">
+                <a
+                  href={`/story/${h.slug}/chapter/${(h.scroll_percent || 0) >= 90 && h.next_unread_chapter ? h.next_unread_chapter : h.last_chapter_number}?resume=1`}
+                  class="btn btn-primary btn-sm"
+                >
                   Đọc tiếp
                 </a>
               </div>
@@ -69,20 +79,34 @@ export const LibraryPage: FC<{
                 <div style="min-width:0;flex:1;">
                   <a href={`/story/${s.slug}`} style="font-weight:700;">{s.title}</a>
                   <div class="muted" style="font-size:0.82rem;">
-                    {s.author_name} · {s.chapter_count} chương
+                    {formatStoryCreatorLineVi(s)} · {s.chapter_count} chương
+                    {s.followed_last_chapter_number ? ` · Đang đọc C.${s.followed_last_chapter_number}` : ''}
+                    {s.followed_scroll_percent ? ` · ${Math.round(s.followed_scroll_percent)}%` : ''}
                   </div>
+                  {(s.new_chapters_count || 0) > 0 && (
+                    <span class="pill pill-fandom">+{s.new_chapters_count} chương mới</span>
+                  )}
                 </div>
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                   <form action={`/api/follows/${s.id}/toggle-notify`} method="post" style="margin:0;">
                     <button
                       type="submit"
                       class="btn btn-sm"
-                      title="Bật hoặc tắt nhận Email tự động khi truyện ra chương mới"
+                      title="Bật hoặc tắt thông báo trong web và Email khi truyện ra chương mới"
                     >
-                      {s.notify_updates === 0 ? '🔕 Tắt mail' : '📧 Nhận mail'}
+                      {s.notify_updates === 0 ? '🔕 Tắt thông báo' : '🔔 Nhận thông báo'}
                     </button>
                   </form>
-                  <a href={`/story/${s.slug}`} class="btn btn-sm">Xem</a>
+                  {s.followed_last_chapter_number ? (
+                    <a
+                      href={`/story/${s.slug}/chapter/${(s.followed_scroll_percent || 0) >= 90 && s.next_unread_chapter ? s.next_unread_chapter : s.followed_last_chapter_number}?resume=1`}
+                      class="btn btn-primary btn-sm"
+                    >
+                      Đọc tiếp
+                    </a>
+                  ) : (
+                    <a href={`/story/${s.slug}`} class="btn btn-sm">Xem</a>
+                  )}
                 </div>
               </div>
             ))}
@@ -106,6 +130,23 @@ export const LibraryPage: FC<{
                   {b.bookmark_private ? <span class="pill">🔒 Riêng tư</span> : null}
                 </div>
               </div>
+              <div class="muted" style="font-size:0.82rem;margin-top:6px;">
+                {formatStoryCreatorLineVi(b)} · {b.chapter_count} chương
+                {b.bookmark_last_chapter_number ? ` · Đang đọc C.${b.bookmark_last_chapter_number}` : ''}
+                {b.bookmark_scroll_percent ? ` · ${Math.round(b.bookmark_scroll_percent)}%` : ''}
+                {(b.new_chapters_count || 0) > 0 && (
+                  <span class="pill pill-fandom" style="margin-left:6px;">+{b.new_chapters_count} chương mới</span>
+                )}
+              </div>
+              {b.bookmark_last_chapter_number && (
+                <a
+                  href={`/story/${b.slug}/chapter/${(b.bookmark_scroll_percent || 0) >= 90 && b.next_unread_chapter ? b.next_unread_chapter : b.bookmark_last_chapter_number}?resume=1`}
+                  class="btn btn-primary btn-sm"
+                  style="margin-top:8px;"
+                >
+                  Đọc tiếp
+                </a>
+              )}
               <form action={`/api/bookmarks/${b.id}/meta`} method="post" class="grid" style="gap:6px;margin-top:8px;">
                 <input type="hidden" name="redirect_to" value="/library" />
                 <input
@@ -775,7 +816,7 @@ function filterCollectionStories(q) {
                 <a href={`/story/${s.slug}`}>{s.title}</a>
               </h3>
               <div class="muted" style="margin-bottom:8px;">
-                ✍ {s.author_name} · 📖 {s.chapter_count} chương · ❤ {s.kudos_count}
+                ✍ {formatStoryCreatorLineVi(s)} · 📖 {s.chapter_count} chương{s.kudos_count > 0 ? ` · ❤ ${s.kudos_count.toLocaleString()}` : ''}
               </div>
               {s.curator_note && (
                 <div class="reader-note" style="margin:8px 0 0;">
@@ -841,7 +882,9 @@ export const NotificationsPage: FC<{
   user: SessionUser;
   unreadNotifications: number;
   notifications: NotificationRow[];
-}> = ({ user, unreadNotifications, notifications }) => (
+  activeFilter?: string;
+  activeType?: string;
+}> = ({ user, unreadNotifications, notifications, activeFilter = 'all', activeType = 'all' }) => (
   <Layout title="Thông Báo" user={user} activePath="/notifications" unreadNotifications={unreadNotifications}>
     <div class="section-head">
       <h2>Trung Tâm Thông Báo ({unreadNotifications} chưa đọc)</h2>
@@ -852,9 +895,17 @@ export const NotificationsPage: FC<{
       )}
     </div>
 
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;" aria-label="Lọc thông báo">
+      <a href="/notifications" class={`btn btn-sm ${activeFilter !== 'unread' && activeType === 'all' ? 'btn-primary' : ''}`}>Tất cả</a>
+      <a href="/notifications?filter=unread" class={`btn btn-sm ${activeFilter === 'unread' ? 'btn-primary' : ''}`}>Chưa đọc ({unreadNotifications})</a>
+      <a href="/notifications?type=new_chapter" class={`btn btn-sm ${activeType === 'new_chapter' ? 'btn-primary' : ''}`}>Chương mới</a>
+      <a href="/notifications?type=new_comment" class={`btn btn-sm ${activeType === 'new_comment' ? 'btn-primary' : ''}`}>Bình luận</a>
+      <a href="/notifications?type=paragraph_comment" class={`btn btn-sm ${activeType === 'paragraph_comment' ? 'btn-primary' : ''}`}>Bình luận đoạn</a>
+    </div>
+
     <div class="card">
       {notifications.length === 0 ? (
-        <p class="muted">Chưa có thông báo nào.</p>
+        <p class="muted">Chưa có thông báo nào khớp bộ lọc.</p>
       ) : (
         <div class="grid" style="gap:10px;">
           {notifications.map((n) => (
@@ -867,6 +918,9 @@ export const NotificationsPage: FC<{
                 <div style="font-weight:700;">
                   {!n.is_read && <span style="color:var(--accent);margin-right:6px;">●</span>}
                   {n.link_url ? <a href={n.link_url}>{n.title}</a> : n.title}
+                  {(n.group_count || 1) > 1 && (
+                    <span class="pill pill-fandom" style="margin-left:7px;">{n.group_count} chương mới</span>
+                  )}
                 </div>
                 {n.body && <div class="muted" style="font-size:0.86rem;">{n.body}</div>}
                 <div class="muted" style="font-size:0.76rem;margin-top:4px;">{n.created_at}</div>

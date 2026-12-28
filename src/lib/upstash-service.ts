@@ -17,7 +17,6 @@ export interface ResolvedUpstashConfig {
   restToken: string;
   hostLabel: string;
   keySource: 'db' | 'env' | 'none';
-  maskedToken: string;
   enabled: boolean;
   enableCache: boolean;
   enableRateLimit: boolean;
@@ -98,11 +97,6 @@ export function normalizeUpstashRestUrl(rawUrl?: string): { url: string; host: s
   }
 }
 
-function maskToken(token: string): string {
-  if (!token) return '';
-  if (token.length <= 12) return `${token.slice(0, 4)}••••`;
-  return `${token.slice(0, 7)}••••••${token.slice(-4)}`;
-}
 
 export async function getUpstashConfig(env: Env): Promise<ResolvedUpstashConfig> {
   if (_upstashConfigCache && Date.now() < _upstashConfigCache.expiresAt) {
@@ -138,7 +132,6 @@ export async function getUpstashConfig(env: Env): Promise<ResolvedUpstashConfig>
     restToken,
     hostLabel,
     keySource,
-    maskedToken: maskToken(restToken),
     enabled,
     enableCache,
     enableRateLimit,

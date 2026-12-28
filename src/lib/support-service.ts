@@ -2,13 +2,15 @@ import type { Env, SessionUser } from '../types';
 import { createNotification } from './social-service';
 import { applyWordFilters } from './advanced-service';
 import { sendResendEmail } from './email-service';
+import { ensureDot5Schema } from './dot5-schema';
+import { extractParagraphAnchors, resolveParagraphAnchor } from './markdown';
+import { hydrateChapterContent } from './shard-service';
 
 export type AdminSupportKey = 'trung' | 'phuc';
 
 export interface SupportAdminProfile {
   key: AdminSupportKey;
   name: string;
-  email: string;
   initials: string;
   roleTitle: string;
   specialty: string;
@@ -16,7 +18,12 @@ export interface SupportAdminProfile {
   avatarUrl: string | null;
 }
 
-export const SUPPORT_ADMINS_STATIC: Record<AdminSupportKey, Omit<SupportAdminProfile, 'avatarUrl'>> = {
+interface SupportAdminInternalProfile extends Omit<SupportAdminProfile, 'avatarUrl'> {
+  email: string;
+}
+
+// Internal routing only: admin emails must never be serialized into public pages.
+export const SUPPORT_ADMINS_STATIC: Record<AdminSupportKey, SupportAdminInternalProfile> = {
   trung: {
     key: 'trung',
     name: 'Hoàng Ngọc Trung',
@@ -66,11 +73,39 @@ export interface FeedbackTicketRow {
   reporter_user_id: string | null;
   reporter_name: string;
   reporter_contact: string;
-  status: 'open' | 'resolved' | 'dismissed';
+  status: 'open' | 'in_progress' | 'resolved' | 'dismissed';
   admin_note: string;
   resolved_by: string;
+  error_type: string;
+  severity: 'low' | 'normal' | 'high' | 'critical';
+  paragraph_index: number | null;
+  paragraph_id: string | null;
+  paragraph_excerpt: string;
+  suggested_fix: string;
+  attachment_r2_key: string | null;
+  attachment_name: string;
+  attachment_type: string;
+  attachment_size: number;
+  dedupe_key: string | null;
+  assigned_user_id: string | null;
+  duplicate_count: number;
+  first_response_at: string | null;
+  closed_at: string | null;
+  deduplicated?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface FeedbackTicketEventRow {
+  id: string;
+  ticket_id: string;
+  actor_user_id: string | null;
+  actor_name: string;
+  event_type: string;
+  from_status: string;
+  to_status: string;
+  note: string;
+  created_at: string;
 }
 
 export interface AdminChatMessageRow {
@@ -102,6 +137,7 @@ let _supportTablesEnsured = false;
 
 export async function ensureSupportTables(db: D1Database): Promise<void> {
   if (_supportTablesEnsured) return;
+  await ensureDot5Schema(db);
   await db.batch([
     db.prepare(
       `CREATE TABLE IF NOT EXISTS site_announcement (
@@ -186,10 +222,10 @@ export async function getSupportAdminProfiles(db: D1Database): Promise<SupportAd
   }
 
   return (['trung', 'phuc'] as AdminSupportKey[]).map((key) => {
-    const base = SUPPORT_ADMINS_STATIC[key];
+    const { email, ...publicProfile } = SUPPORT_ADMINS_STATIC[key];
     return {
-      ...base,
-      avatarUrl: avatarMap.get(base.email.toLowerCase()) || null,
+      ...publicProfile,
+      avatarUrl: avatarMap.get(email.toLowerCase()) || null,
     };
   });
 }
@@ -288,6 +324,8 @@ export interface PrefilledChapterContext {
   storyId: string;
   storySlug: string;
   storyTitle: string;
+  storyAuthorId?: string;
+  chapterContentMd?: string;
 }
 
 export async function resolveChapterContextForFeedback(
@@ -302,8 +340,8 @@ export async function resolveChapterContextForFeedback(
   if (opts.chapterId && opts.chapterId.trim()) {
     const row = await db
       .prepare(
-        `SELECT ch.id AS chapter_id, ch.chapter_number, ch.title AS chapter_title,
-                s.id AS story_id, s.slug AS story_slug, s.title AS story_title
+        `SELECT ch.id AS chapter_id, ch.chapter_number, ch.title AS chapter_title, ch.content_md,
+                s.id AS story_id, s.slug AS story_slug, s.title AS story_title, s.author_id
          FROM chapters ch
          JOIN stories s ON s.id = ch.story_id
          WHERE ch.id = ? LIMIT 1`
@@ -316,6 +354,8 @@ export async function resolveChapterContextForFeedback(
         story_id: string;
         story_slug: string;
         story_title: string;
+        author_id: string;
+        content_md: string;
       }>();
     if (row) {
       return {
@@ -325,6 +365,8 @@ export async function resolveChapterContextForFeedback(
         storyId: row.story_id,
         storySlug: row.story_slug,
         storyTitle: row.story_title,
+        storyAuthorId: row.author_id,
+        chapterContentMd: row.content_md,
       };
     }
   }
@@ -334,8 +376,8 @@ export async function resolveChapterContextForFeedback(
     const row = opts.storyId
       ? await db
           .prepare(
-            `SELECT ch.id AS chapter_id, ch.chapter_number, ch.title AS chapter_title,
-                    s.id AS story_id, s.slug AS story_slug, s.title AS story_title
+            `SELECT ch.id AS chapter_id, ch.chapter_number, ch.title AS chapter_title, ch.content_md,
+                    s.id AS story_id, s.slug AS story_slug, s.title AS story_title, s.author_id
              FROM chapters ch
              JOIN stories s ON s.id = ch.story_id
              WHERE s.id = ? AND ch.chapter_number = ? LIMIT 1`
@@ -348,11 +390,13 @@ export async function resolveChapterContextForFeedback(
             story_id: string;
             story_slug: string;
             story_title: string;
+            author_id: string;
+            content_md: string;
           }>()
       : await db
           .prepare(
-            `SELECT ch.id AS chapter_id, ch.chapter_number, ch.title AS chapter_title,
-                    s.id AS story_id, s.slug AS story_slug, s.title AS story_title
+            `SELECT ch.id AS chapter_id, ch.chapter_number, ch.title AS chapter_title, ch.content_md,
+                    s.id AS story_id, s.slug AS story_slug, s.title AS story_title, s.author_id
              FROM chapters ch
              JOIN stories s ON s.id = ch.story_id
              WHERE s.slug = ? AND ch.chapter_number = ? LIMIT 1`
@@ -365,6 +409,8 @@ export async function resolveChapterContextForFeedback(
             story_id: string;
             story_slug: string;
             story_title: string;
+            author_id: string;
+            content_md: string;
           }>();
     if (row) {
       return {
@@ -374,6 +420,8 @@ export async function resolveChapterContextForFeedback(
         storyId: row.story_id,
         storySlug: row.story_slug,
         storyTitle: row.story_title,
+        storyAuthorId: row.author_id,
+        chapterContentMd: row.content_md,
       };
     }
   }
@@ -403,12 +451,32 @@ export async function createFeedbackTicket(
     reporterUser?: SessionUser | null;
     reporterName?: string;
     reporterContact?: string;
+    errorType?: string;
+    severity?: string;
+    paragraphIndex?: number | null;
+    paragraphId?: string | null;
+    paragraphExcerpt?: string | null;
+    suggestedFix?: string;
+    attachment?: { key: string; name: string; type: string; size: number } | null;
   }
 ): Promise<FeedbackTicketRow> {
   await ensureSupportTables(env.DB);
   const cleanBody = await applyWordFilters(env.DB, input.body.trim());
-  if (cleanBody.length < 5) {
-    throw new Error('Nội dung góp ý / báo lỗi cần ít nhất 5 ký tự.');
+  if (cleanBody.length < 5 || cleanBody.length > 3000) {
+    throw new Error('Nội dung góp ý / báo lỗi cần từ 5 đến 3000 ký tự.');
+  }
+  if (input.reporterUser) {
+    const recent = await env.DB
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM feedback_tickets
+         WHERE reporter_user_id = ? AND created_at >= datetime('now', '-10 minutes')`
+      )
+      .bind(input.reporterUser.id)
+      .first<{ cnt: number }>()
+      .catch(() => null);
+    if ((recent?.cnt || 0) >= 10) {
+      throw new Error('Bạn đã gửi nhiều phiếu trong thời gian ngắn. Vui lòng đợi ít phút.');
+    }
   }
 
   const isChapter = input.ticketType === 'chapter';
@@ -428,13 +496,91 @@ export async function createFeedbackTicket(
   let storyOnlyId: string | null = chCtx?.storyId || null;
 
   if (isChapter && !chCtx && input.storyId) {
-    const st = await env.DB.prepare('SELECT id, slug, title FROM stories WHERE id = ? LIMIT 1')
+    const st = await env.DB.prepare('SELECT id, slug, title, author_id FROM stories WHERE id = ? LIMIT 1')
       .bind(input.storyId)
-      .first<{ id: string; slug: string; title: string }>();
+      .first<{ id: string; slug: string; title: string; author_id: string }>();
     if (st) {
       storyOnlyId = st.id;
       storyOnlySlug = st.slug;
       storyOnlyTitle = st.title;
+    }
+  }
+
+  const errorTypes = new Set([
+    'typo', 'missing_text', 'wrong_chapter', 'duplicate_chapter', 'formatting',
+    'translation', 'broken_link', 'image', 'access', 'other',
+  ]);
+  const errorType = errorTypes.has(String(input.errorType || ''))
+    ? String(input.errorType)
+    : isChapter ? 'other' : 'other';
+  const severity = ['low', 'normal', 'high', 'critical'].includes(String(input.severity || ''))
+    ? String(input.severity)
+    : 'normal';
+  let paragraphIndex =
+    typeof input.paragraphIndex === 'number' && Number.isFinite(input.paragraphIndex)
+      ? Math.max(0, Math.floor(input.paragraphIndex))
+      : null;
+  let paragraphId = input.paragraphId ? String(input.paragraphId).slice(0, 80) : null;
+  let paragraphExcerpt = String(input.paragraphExcerpt || '').trim().slice(0, 500);
+  if (isChapter && chCtx && (paragraphIndex !== null || paragraphId)) {
+    const hydrated = await hydrateChapterContent(env, {
+      id: chCtx.chapterId,
+      story_id: chCtx.storyId,
+      chapter_number: chCtx.chapterNumber,
+      content_md: chCtx.chapterContentMd || '',
+    } as any).catch(() => null);
+    const content = hydrated?.content_md || chCtx.chapterContentMd || '';
+    const paragraphs = extractParagraphAnchors(content || '');
+    const resolved = resolveParagraphAnchor(paragraphs, {
+      paragraphId,
+      paragraphIndex,
+      paragraphExcerpt,
+    });
+    if (resolved) {
+      paragraphIndex = resolved.index;
+      paragraphId = resolved.id;
+      paragraphExcerpt = resolved.excerpt;
+    }
+  }
+  const dedupeKey =
+    isChapter && chCtx?.chapterId
+      ? `${chCtx.chapterId}:${errorType}:${paragraphId || (paragraphIndex === null ? 'chapter' : `idx-${paragraphIndex}`)}`
+      : null;
+  if (dedupeKey) {
+    const duplicate = await env.DB
+      .prepare(
+        `SELECT * FROM feedback_tickets
+         WHERE dedupe_key = ? AND status IN ('open', 'in_progress')
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .bind(dedupeKey)
+      .first<FeedbackTicketRow>()
+      .catch(() => null);
+    if (duplicate) {
+      await env.DB.batch([
+        env.DB
+          .prepare(
+            `UPDATE feedback_tickets SET duplicate_count = COALESCE(duplicate_count, 0) + 1,
+                    updated_at = datetime('now') WHERE id = ?`
+          )
+          .bind(duplicate.id),
+        env.DB
+          .prepare(
+            `INSERT INTO feedback_ticket_events (
+               id, ticket_id, actor_user_id, actor_name, event_type, from_status, to_status, note
+             ) VALUES (?, ?, ?, ?, 'duplicate_report', ?, ?, ?)`
+          )
+          .bind(
+            `fte-${crypto.randomUUID().slice(0, 12)}`,
+            duplicate.id,
+            input.reporterUser?.id || null,
+            input.reporterUser?.display_name || input.reporterName || 'Độc giả',
+            duplicate.status,
+            duplicate.status,
+            'Một độc giả khác cũng báo cùng lỗi này.'
+          ),
+      ]).catch(() => {});
+      return { ...duplicate, duplicate_count: (duplicate.duplicate_count || 0) + 1, deduplicated: true };
     }
   }
 
@@ -447,17 +593,27 @@ export async function createFeedbackTicket(
     input.category.trim().slice(0, 80) ||
     (isChapter ? 'Báo lỗi nội dung chương' : 'Góp ý trang web');
   const pageUrl = (input.pageUrl || '').trim().slice(0, 300);
+  const suggestedFix = (await applyWordFilters(env.DB, String(input.suggestedFix || '').trim())).slice(0, 2000);
+  const attachment = input.attachment || null;
+  const adminUserRow = await env.DB.prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1')
+    .bind(adminProfile.email.toLowerCase())
+    .first<{ id: string }>()
+    .catch(() => null);
 
-  await env.DB.prepare(
-    `INSERT INTO feedback_tickets (
-      id, ticket_type, assigned_admin_email, assigned_admin_name,
-      category, body, page_url,
-      story_id, story_slug, story_title,
-      chapter_id, chapter_number, chapter_title,
-      reporter_user_id, reporter_name, reporter_contact, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`
-  )
-    .bind(
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO feedback_tickets (
+        id, ticket_type, assigned_admin_email, assigned_admin_name,
+        category, body, page_url,
+        story_id, story_slug, story_title,
+        chapter_id, chapter_number, chapter_title,
+        reporter_user_id, reporter_name, reporter_contact, status,
+        error_type, severity, paragraph_index, paragraph_id, paragraph_excerpt,
+        suggested_fix, attachment_r2_key, attachment_name, attachment_type,
+        attachment_size, dedupe_key, assigned_user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open',
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
       id,
       isChapter ? 'chapter' : 'web',
       adminProfile.email,
@@ -468,20 +624,39 @@ export async function createFeedbackTicket(
       storyOnlyId,
       storyOnlySlug,
       storyOnlyTitle,
-      chCtx?.chapterId || (input.chapterId ? input.chapterId.trim() : null),
-      chCtx?.chapterNumber ?? (input.chapterNumber || null),
+      chCtx?.chapterId || null,
+      chCtx?.chapterNumber ?? null,
       chCtx?.chapterTitle || null,
       input.reporterUser?.id || null,
       reporterName,
-      reporterContact
-    )
-    .run();
-
+      reporterContact,
+      errorType,
+      severity,
+      paragraphIndex,
+      paragraphId,
+      paragraphExcerpt,
+      suggestedFix,
+      attachment?.key || null,
+      attachment?.name || '',
+      attachment?.type || '',
+      attachment?.size || 0,
+      dedupeKey,
+      adminUserRow?.id || chCtx?.storyAuthorId || null
+    ),
+    env.DB.prepare(
+      `INSERT INTO feedback_ticket_events (
+         id, ticket_id, actor_user_id, actor_name, event_type, from_status, to_status, note
+       ) VALUES (?, ?, ?, ?, 'created', '', 'open', ?)`
+    ).bind(
+      `fte-${crypto.randomUUID().slice(0, 12)}`,
+      id,
+      input.reporterUser?.id || null,
+      reporterName,
+      category
+    ),
+  ]);
   // Notify target Admin inside the app if they have a user row
-  const adminUser = await env.DB.prepare('SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1')
-    .bind(adminProfile.email.toLowerCase())
-    .first<{ id: string }>()
-    .catch(() => null);
+  const adminUser = adminUserRow;
 
   const oneTapEditPath =
     isChapter && (chCtx?.chapterId || input.chapterId)
@@ -500,6 +675,21 @@ export async function createFeedbackTicket(
     }).catch(() => {});
   }
 
+  if (
+    isChapter &&
+    chCtx?.storyAuthorId &&
+    chCtx.storyAuthorId !== input.reporterUser?.id &&
+    chCtx.storyAuthorId !== adminUser?.id
+  ) {
+    await createNotification(env.DB, {
+      userId: chCtx.storyAuthorId,
+      type: 'chapter_feedback',
+      title: `Báo lỗi mới trong "${storyOnlyTitle || 'truyện của bạn'}"`,
+      body: `[${category}] ${cleanBody.slice(0, 140)}`,
+      linkUrl: oneTapEditPath,
+    }).catch(() => {});
+  }
+
   // Also send email notification to the assigned Admin (Hoàng Ngọc Trung or Phạm Anh Phúc) if Resend is active
   const appUrl = (env.APP_URL || 'https://thegioimoiomninovel.id.vn').replace(/\/+$/, '');
   const fullActionUrl = `${appUrl}${oneTapEditPath}`;
@@ -511,13 +701,16 @@ export async function createFeedbackTicket(
     <div style="font-family:system-ui,sans-serif;line-height:1.6;color:#1e293b;max-width:600px;">
       <h2 style="margin:0 0 10px;color:#0f172a;">${escapeHtmlSimple(subject)}</h2>
       <p style="margin:0 0 8px;">Xin chào <strong>${escapeHtmlSimple(adminProfile.name)}</strong>,</p>
-      <p style="margin:0 0 12px;">Độc giả <strong>${escapeHtmlSimple(reporterName)}</strong> ${reporterContact ? `(${escapeHtmlSimple(reporterContact)})` : ''} vừa gửi một phiếu ${isChapter ? 'báo lỗi chương truyện' : 'góp ý / báo lỗi trang web'}:</p>
+      <p style="margin:0 0 12px;">Độc giả <strong>${escapeHtmlSimple(reporterName)}</strong> vừa gửi một phiếu ${isChapter ? 'báo lỗi chương truyện' : 'góp ý / báo lỗi trang web'}:</p>
       <div style="padding:14px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;margin-bottom:14px;">
         <div><strong>Phân loại:</strong> ${escapeHtmlSimple(category)}</div>
         ${storyOnlyTitle ? `<div><strong>Tác phẩm:</strong> ${escapeHtmlSimple(storyOnlyTitle)}</div>` : ''}
         ${chCtx ? `<div><strong>Chương:</strong> Chương ${chCtx.chapterNumber}: ${escapeHtmlSimple(chCtx.chapterTitle)}</div>` : ''}
         ${chCtx?.chapterId ? `<div><strong>Mã chương:</strong> <code>${escapeHtmlSimple(chCtx.chapterId)}</code></div>` : ''}
         ${pageUrl ? `<div><strong>Trang:</strong> ${escapeHtmlSimple(pageUrl)}</div>` : ''}
+        <div><strong>Loại lỗi:</strong> ${escapeHtmlSimple(errorType)} · <strong>Mức độ:</strong> ${escapeHtmlSimple(severity)}</div>
+        ${paragraphExcerpt ? `<div><strong>Đoạn liên quan:</strong> ${escapeHtmlSimple(paragraphExcerpt)}</div>` : ''}
+        ${suggestedFix ? `<div><strong>Đề xuất sửa:</strong> ${escapeHtmlSimple(suggestedFix)}</div>` : ''}
         <hr style="border:none;border-top:1px dashed #cbd5e1;margin:10px 0;" />
         <div style="white-space:pre-line;">${escapeHtmlSimple(cleanBody)}</div>
       </div>
@@ -553,7 +746,7 @@ export async function listFeedbackTickets(
   db: D1Database,
   opts?: {
     ticketType?: 'all' | 'web' | 'chapter';
-    status?: 'all' | 'open' | 'resolved' | 'dismissed';
+    status?: 'all' | 'open' | 'in_progress' | 'resolved' | 'dismissed';
     limit?: number;
   }
 ): Promise<FeedbackTicketRow[]> {
@@ -565,12 +758,12 @@ export async function listFeedbackTickets(
     where.push('ticket_type = ?');
     binds.push(opts.ticketType);
   }
-  if (opts?.status === 'open' || opts?.status === 'resolved' || opts?.status === 'dismissed') {
+  if (opts?.status === 'open' || opts?.status === 'in_progress' || opts?.status === 'resolved' || opts?.status === 'dismissed') {
     where.push('status = ?');
     binds.push(opts.status);
   }
   const limit = Math.min(Math.max(opts?.limit || 50, 1), 150);
-  const sql = `SELECT * FROM feedback_tickets ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC, created_at DESC LIMIT ?`;
+  const sql = `SELECT * FROM feedback_tickets ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE WHEN status IN ('open', 'in_progress') THEN 0 ELSE 1 END ASC, created_at DESC LIMIT ?`;
   const res = await db
     .prepare(sql)
     .bind(...binds, limit)
@@ -582,53 +775,117 @@ export async function resolveFeedbackTicket(
   db: D1Database,
   input: {
     id: string;
-    status: 'resolved' | 'dismissed' | 'open';
+    status: 'resolved' | 'dismissed' | 'open' | 'in_progress';
     resolvedBy: string;
+    actorUserId?: string | null;
     adminNote?: string;
   }
 ): Promise<FeedbackTicketRow | null> {
   await ensureSupportTables(db);
   const existing = await getFeedbackTicketById(db, input.id);
   if (!existing) return null;
+  const note = (input.adminNote || '').trim().slice(0, 2000);
+  const closed = input.status === 'resolved' || input.status === 'dismissed';
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE feedback_tickets
+         SET status = ?,
+             resolved_by = CASE WHEN ? IN ('resolved', 'dismissed') THEN ? ELSE resolved_by END,
+             admin_note = CASE WHEN ? != '' THEN ? ELSE admin_note END,
+             first_response_at = COALESCE(first_response_at, datetime('now')),
+             closed_at = CASE WHEN ? THEN datetime('now') ELSE NULL END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .bind(input.status, input.status, input.resolvedBy, note, note, closed ? 1 : 0, input.id),
+    db
+      .prepare(
+        `INSERT INTO feedback_ticket_events (
+           id, ticket_id, actor_user_id, actor_name, event_type, from_status, to_status, note
+         ) VALUES (?, ?, ?, ?, 'status_changed', ?, ?, ?)`
+      )
+      .bind(
+        `fte-${crypto.randomUUID().slice(0, 12)}`,
+        input.id,
+        input.actorUserId || null,
+        input.resolvedBy,
+        existing.status,
+        input.status,
+        note
+      ),
+  ]);
 
-  await db
-    .prepare(
-      `UPDATE feedback_tickets
-       SET status = ?,
-           resolved_by = ?,
-           admin_note = CASE WHEN ? != '' THEN ? ELSE admin_note END,
-           updated_at = datetime('now')
-       WHERE id = ?`
-    )
-    .bind(
-      input.status,
-      input.resolvedBy,
-      (input.adminNote || '').trim(),
-      (input.adminNote || '').trim(),
-      input.id
-    )
-    .run();
-
-  if (input.status === 'resolved' && existing.reporter_user_id) {
-    const linkUrl =
-      existing.story_slug && existing.chapter_number
-        ? `/story/${existing.story_slug}/chapter/${existing.chapter_number}`
-        : '/feedback';
+  if (existing.reporter_user_id && existing.status !== input.status) {
+    const statusLabel =
+      input.status === 'in_progress'
+        ? 'đang được xử lý'
+        : input.status === 'resolved'
+          ? 'đã được xử lý'
+          : input.status === 'dismissed'
+            ? 'đã đóng'
+            : 'đã mở lại';
     await createNotification(db, {
       userId: existing.reporter_user_id,
-      type: 'feedback_resolved',
-      title:
-        existing.ticket_type === 'chapter'
-          ? `✓ Đã sửa lỗi Chương ${existing.chapter_number || ''} (${existing.story_title || ''})`
-          : `✓ Góp ý trang web của bạn đã được xử lý`,
-      body: input.adminNote
-        ? `Phản hồi từ Quản trị viên: ${input.adminNote}`
-        : `Cảm ơn đạo hữu đã đóng góp cho Thế Giới Mới!`,
-      linkUrl,
+      type: 'feedback_ticket_status',
+      title: `Phiếu báo lỗi ${existing.id} ${statusLabel}`,
+      body: note || `Trạng thái mới: ${statusLabel}.`,
+      linkUrl: `/feedback/tickets/${encodeURIComponent(existing.id)}`,
     }).catch(() => {});
   }
-
   return getFeedbackTicketById(db, input.id);
+}
+
+export async function listReporterFeedbackTickets(
+  db: D1Database,
+  reporterUserId: string,
+  limit = 50
+): Promise<Array<Record<string, unknown>>> {
+  await ensureSupportTables(db);
+  const res = await db
+    .prepare(
+      `SELECT id, ticket_type, category, body, page_url, story_id, story_slug, story_title,
+              chapter_id, chapter_number, chapter_title, status, admin_note,
+              error_type, severity, paragraph_index, paragraph_id, paragraph_excerpt,
+              suggested_fix, attachment_name, attachment_size, duplicate_count,
+              created_at, updated_at, closed_at
+       FROM feedback_tickets
+       WHERE reporter_user_id = ?
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .bind(reporterUserId, Math.max(1, Math.min(100, limit)))
+    .all<Record<string, unknown>>();
+  return res.results || [];
+}
+
+export async function getReporterFeedbackTicket(
+  db: D1Database,
+  ticketId: string,
+  reporterUserId: string
+): Promise<{ ticket: Record<string, unknown>; events: FeedbackTicketEventRow[] } | null> {
+  await ensureSupportTables(db);
+  const ticket = await db
+    .prepare(
+      `SELECT id, ticket_type, category, body, page_url, story_id, story_slug, story_title,
+              chapter_id, chapter_number, chapter_title, status, admin_note,
+              error_type, severity, paragraph_index, paragraph_id, paragraph_excerpt,
+              suggested_fix, attachment_name, attachment_size, duplicate_count,
+              created_at, updated_at, closed_at
+       FROM feedback_tickets
+       WHERE id = ? AND reporter_user_id = ? LIMIT 1`
+    )
+    .bind(ticketId, reporterUserId)
+    .first<Record<string, unknown>>();
+  if (!ticket) return null;
+  const events = await db
+    .prepare(
+      `SELECT id, ticket_id, actor_user_id, actor_name, event_type,
+              from_status, to_status, note, created_at
+       FROM feedback_ticket_events WHERE ticket_id = ? ORDER BY created_at ASC LIMIT 100`
+    )
+    .bind(ticketId)
+    .all<FeedbackTicketEventRow>();
+  return { ticket, events: events.results || [] };
 }
 
 // --- 2-ADMIN DIRECT AVATAR CHAT ---

@@ -710,8 +710,14 @@ export async function getAuthorAnalytics(db: D1Database, authorId: string) {
       }>(),
     db
       .prepare(
-        `SELECT id, slug, title, chapter_count, word_count, views, total_read_seconds, total_words_read, kudos_count, bookmarks_count, follows_count, comments_count, rating_avg
-         FROM stories WHERE author_id = ? ORDER BY views DESC`
+        `SELECT s.id, s.slug, s.title, s.work_type, s.original_author,
+                COALESCE(p.name, u.display_name) AS author_name,
+                s.chapter_count, s.word_count, s.views, s.total_read_seconds, s.total_words_read,
+                s.kudos_count, s.bookmarks_count, s.follows_count, s.comments_count, s.rating_avg
+         FROM stories s
+         JOIN users u ON u.id = s.author_id
+         LEFT JOIN pseuds p ON p.id = s.pseud_id
+         WHERE s.author_id = ? ORDER BY s.views DESC`
       )
       .bind(authorId)
       .all<StoryRow>(),

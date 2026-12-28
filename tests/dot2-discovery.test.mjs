@@ -1,0 +1,143 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import {
+  normalizeSearchText,
+  scoreSearchFields,
+  searchTokens,
+} from '../src/lib/search-text.ts';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => readFileSync(path.join(root, p), 'utf8');
+
+test('Vietnamese search normalization folds diacritics and đ', () => {
+  assert.equal(normalizeSearchText('Đại Chúa Tể — Tiên Hiệp!'), 'dai chua te tien hiep');
+  assert.deepEqual(searchTokens('  Độc   Tôn Tam Giới '), ['doc', 'ton', 'tam', 'gioi']);
+  assert.ok(scoreSearchFields('dai chua te', [{ text: 'Đại Chúa Tể', weight: 10 }]) > 0);
+  assert.ok(scoreSearchFields('tien hiep', [{ text: 'Phi Thiên Tiên Hiệp', weight: 10 }]) > 0);
+  assert.ok(scoreSearchFields('nguyen ton', [{ text: 'Nguyên Tôn', weight: 10 }]) > 0);
+  assert.equal(scoreSearchFields('dai khong co', [{ text: 'Đại Chúa Tể', weight: 10 }]), -1);
+});
+
+test('search scoring supports prefix and one-edit fuzzy tokens', () => {
+  assert.ok(scoreSearchFields('dai chu', [{ text: 'Đại Chúa Tể', weight: 10 }]) > 0);
+  assert.ok(scoreSearchFields('nguyem ton', [{ text: 'Nguyên Tôn', weight: 10 }]) > 0);
+  assert.ok(
+    scoreSearchFields('HNT Kira', [
+      { text: 'Đại Chúa Tể', weight: 10 },
+      { text: 'HNT Kira', weight: 7 },
+    ]) > 0
+  );
+});
+
+test('suggestions API is allowlisted, published-only and age-gated', () => {
+  const api = read('src/routes/phase3-api.ts');
+  assert.match(api, /\/search\/suggestions/);
+  assert.match(api, /ageGateAccepted: getCookie\(c, 'omninovel_age_ok'\) === '1'/);
+  const svc = read('src/lib/novel-service.ts');
+  const start = svc.indexOf('async function listSearchCandidates');
+  const end = svc.indexOf('export async function browseStories', start);
+  const searchSvc = svc.slice(start, end);
+  assert.match(searchSvc, /s\.is_published = 1/);
+  assert.match(searchSvc, /s\.rating NOT IN \('M', 'E'\)/);
+  assert.doesNotMatch(searchSvc, /password_hash|source_url|cover_r2_key|epub_r2_key|u\.email/);
+  assert.match(searchSvc, /original_author/);
+  assert.match(searchSvc, /author_name/);
+});
+
+test('browse keyword search resolves diacritic-insensitive story ids', () => {
+  const svc = read('src/lib/novel-service.ts');
+  assert.match(svc, /resolveSearchStoryIds\(db, filters\.q\)/g);
+  assert.match(svc, /REPLACE\(s\.slug, '-', ' '\) LIKE/);
+  const index = read('src/index.tsx');
+  assert.match(index, /c\.req\.query\('q'\) \|\| c\.req\.query\('keyword'\)/);
+});
+
+test('header is one-row discovery with search, account menu and admin guard', () => {
+  const layout = read('src/ui/layout.tsx');
+  assert.match(layout, /data-omni-search/);
+  assert.match(layout, /name="keyword"/);
+  assert.match(layout, /\/api\/search\/suggestions/);
+  assert.match(layout, /omni_search_history/);
+  assert.match(layout, /ArrowDown/);
+  assert.match(layout, /AbortController/);
+  assert.match(layout, /Thể loại ▾/);
+  assert.match(layout, /account-summary/);
+  assert.match(layout, /\{isAdmin && <a class="dropdown-link" href="\/admin">/);
+  assert.doesNotMatch(layout, /title=\{`Hồ sơ tài khoản \(\$\{user\.email\}\)`\}/);
+  const headerStart = layout.indexOf('<header class="topbar">');
+  const headerEnd = layout.indexOf('</header>', headerStart);
+  const header = layout.slice(headerStart, headerEnd);
+  assert.doesNotMatch(header, /Trang Chủ<\/a>\s*<a href="\/browse" class=\{`nav-link/);
+  assert.match(header, /mobile-search-row/);
+  assert.match(header, /min-height:44px|header-icon-btn/);
+});
+
+test('StoryCard standardizes cover, placeholder, creator, updated time and zero metrics', () => {
+  const pages = read('src/ui/pages.tsx');
+  const start = pages.indexOf('const StoryCard:');
+  const end = pages.indexOf('export const HomePage:', start);
+  const card = pages.slice(start, end);
+  assert.match(card, /story-cover-placeholder/);
+  assert.match(card, /story-cover-placeholder-title/);
+  assert.match(card, /alt=\{`Bìa truyện \$\{story\.title\}`\}/);
+  assert.match(card, /coverImageAttrs\(story\.cover_url, priority\)/);
+  assert.match(card, /formatStoryCreatorLineVi\(story\)/);
+  assert.match(card, /formatRelativeTimeVi/);
+  assert.match(card, /story\.views > 0/);
+  assert.match(card, /ratingAvg > 0 && \(story\.review_count \|\| 0\) > 0/);
+  const layout = read('src/ui/layout.tsx');
+  assert.match(layout, /\.story-cover-wrap \{ width: 104px; aspect-ratio: 2 \/ 3;/);
+  assert.match(layout, /-webkit-line-clamp: 2/);
+});
+
+test('homepage order follows reader intent and Hot supports real periods', () => {
+  const pages = read('src/ui/pages.tsx');
+  const homeStart = pages.indexOf('export const HomePage:');
+  const homeEnd = pages.indexOf('export const BrowsePage:', homeStart);
+  const home = pages.slice(homeStart, homeEnd);
+  const markers = [
+    '⭐ Truyện Đề Cử',
+    '🔥 Truyện Hot',
+    '🆕 Mới Cập Nhật',
+    '🌱 Mới Đăng / Mới Lên Kệ',
+    '✅ Truyện Hoàn Thành',
+    '<h2>🏆 Bảng Xếp Hạng</h2>',
+    'Thể loại phổ biến',
+  ];
+  const positions = markers.map((marker) => home.indexOf(marker));
+  assert.ok(positions.every((pos) => pos >= 0), markers.join(', '));
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+  for (const period of ['hour', 'day', 'week', 'month']) {
+    assert.match(home, new RegExp(`data-hot-period="${period}"`));
+  }
+  assert.match(home, /loadHot/);
+  assert.match(home, /searchParams\.set\('hot', period\)/);
+  const svc = read('src/lib/novel-service.ts');
+  assert.match(svc, /hour: '-1 hour'/);
+  assert.match(svc, /HAVING SUM\(COALESCE\(view_count, 1\)\) > 0/);
+});
+
+test('browse has active chips, facet search and mobile filter toggle', () => {
+  const pages = read('src/ui/pages.tsx');
+  assert.match(pages, /active-filter-chips/);
+  assert.match(pages, /Xóa tất cả/);
+  assert.match(pages, /browse-filter-toggle/);
+  assert.match(pages, /Tìm trong danh sách thể loại/);
+  assert.match(pages, /buildBrowseHrefClear/);
+  const layout = read('src/ui/layout.tsx');
+  assert.match(layout, /\.browse-filter-form \{ display: none !important; \}/);
+});
+
+test('ranking supports hour period plus category/status filters and metric note', () => {
+  const pages = read('src/ui/pages.tsx');
+  assert.match(pages, /period: 'hour'/);
+  assert.match(pages, /name="category"/);
+  assert.match(pages, /name="status"/);
+  assert.match(pages, /điểm Bayesian/);
+  const svc = read('src/lib/novel-service.ts');
+  assert.match(svc, /category\?: string/);
+  assert.match(svc, /status\?: string/);
+});

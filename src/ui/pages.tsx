@@ -29,7 +29,8 @@ import type { ResolvedUpstashConfig, UpstashLiveMetrics } from '../lib/upstash-s
 import type { PineconeLiveStats, ResolvedPineconeConfig } from '../lib/pinecone-service';
 import type { ShardingOverview } from '../lib/shard-service';
 import type { R2BucketOverview } from '../lib/r2';
-import type { RecentCommentItem } from '../lib/social-service';
+import type { CommentPage, RecentCommentItem, ReviewEligibility } from '../lib/social-service';
+import type { TtsPreferences } from '../lib/reader-service';
 import type { RankedStoryItem, RankingBoardType, RankingPeriodType } from '../lib/novel-service';
 import type {
   AdminChatThreadSummary,
@@ -59,6 +60,7 @@ import {
   formatReportStatusVi,
   formatReportTargetVi,
   formatRoleVi,
+  formatStoryCreatorLineVi,
   formatStoryStatusVi,
   formatTagTypeVi,
   formatWorkCreatorLabelVi,
@@ -67,78 +69,220 @@ import {
   formatWorkTypeShortVi,
 } from '../lib/vi-labels';
 import { BrandMark, Layout } from './layout';
+import { AdminOperationsPanel, type AdminOperationsData } from './admin-pages';
+import { maskEmail } from '../lib/admin-service';
 import { renderChapterMarkdown } from '../lib/markdown';
+import {
+  breadcrumbJsonLd,
+  chapterJsonLd,
+  coverImageAttrs,
+  itemListJsonLd,
+  storyJsonLd,
+  type RecommendationItem,
+} from '../lib/dot6-service';
 
-const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean }> = ({ story, aiMatched = false }) => (
-  <article class="card card-hover story-card">
-    <a href={`/story/${story.slug}`} class="story-cover-wrap">
-      {story.cover_url ? (
-        <img src={story.cover_url} alt={story.title} class="story-cover" loading="lazy" />
-      ) : (
-        <div class="story-cover">
-          <span>{story.title.slice(0, 2).toUpperCase()}</span>
-          <span class="story-cover-sub">{story.category_name ? story.category_name.slice(0, 10) : 'TIỂU THUYẾT'}</span>
-        </div>
-      )}
-    </a>
-    <div style="min-width:0;flex:1;">
-      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:5px;">
-        <span class={`pill ${formatWorkTypePillClass(story.work_type)}`}>
-          {formatWorkTypeBadgeVi(story.work_type)}
-        </span>
-        <span class="pill" style={formatAudiencePillStyle(story.audience)}>
-          {formatAudienceBadgeVi(story.audience)}
-        </span>
-        {aiMatched && (
-          <span class="pill" style="border-color:var(--accent);color:var(--accent);">
-            ✨ Cùng chủ đề
-          </span>
-        )}
-        <span class={`pill pill-rating-${story.rating}`}>{formatRatingShortVi(story.rating)}</span>
-        {story.category_name && (
-          <a href={`/browse?category=${story.category_slug}`} class="pill">
-            {story.category_name}
-          </a>
-        )}
-        <span class="pill">{formatStoryStatusVi(story.status)}</span>
-      </div>
-      <h3 style="margin:2px 0 6px;font-size:1.08rem;line-height:1.3;">
-        <a href={`/story/${story.slug}`}>{story.title}</a>
-      </h3>
-      <p class="muted" style="margin:0 0 10px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
-        {story.summary || 'Chưa có tóm tắt.'}
-      </p>
-      <div class="meta-row">
-        <span>✍ {story.author_name || 'Ẩn danh'}</span>
-        <span>📖 {story.chapter_count} chương</span>
-        <span>👁 {story.views}</span>
-        <span>🎫 {story.nominations_count || 0}</span>
-        <span>❤ {story.kudos_count}</span>
-        <span>🔖 {story.bookmarks_count}</span>
-      </div>
+
+function formatRelativeTimeVi(value: string | null | undefined): string {
+  if (!value) return '';
+  const time = Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
+  if (!Number.isFinite(time)) return '';
+  const diffSeconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+  if (diffSeconds < 3600) return diffSeconds < 60 ? 'Vừa cập nhật' : `${Math.floor(diffSeconds / 60)} phút trước`;
+  if (diffSeconds < 86400) return `${Math.floor(diffSeconds / 3600)} giờ trước`;
+  if (diffSeconds < 86400 * 30) return `${Math.floor(diffSeconds / 86400)} ngày trước`;
+  if (diffSeconds < 86400 * 365) return `${Math.floor(diffSeconds / (86400 * 30))} tháng trước`;
+  return `${Math.floor(diffSeconds / (86400 * 365))} năm trước`;
+}
+
+
+const COMMENT_ACTIONS_SCRIPT = `
+window.toggleOmniCommentLike = async function(commentId, btn) {
+  try {
+    var res = await fetch('/api/comments/' + encodeURIComponent(commentId) + '/like', { method: 'POST' });
+    var data = await res.json().catch(function(){ return {}; });
+    if (!res.ok) { alert(data.error || 'Không thể thích bình luận.'); return; }
+    if (btn) {
+      btn.classList.toggle('btn-primary', Boolean(data.liked));
+      btn.textContent = (data.liked ? '♥ Đã thích' : '♡ Thích') + ' (' + Number(data.likesCount || 0) + ')';
+    }
+  } catch(e) { alert('Lỗi kết nối.'); }
+};
+window.reportOmniComment = async function(commentId) {
+  var reason = prompt('Lý do báo cáo bình luận này:');
+  if (!reason) return;
+  var res = await fetch('/api/comments/' + encodeURIComponent(commentId) + '/report', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: reason })
+  });
+  var data = await res.json().catch(function(){ return {}; });
+  alert(res.ok ? 'Đã gửi báo cáo tới kiểm duyệt.' : (data.error || 'Không thể báo cáo.'));
+};
+window.editOmniComment = async function(commentId, btn) {
+  var card = btn && btn.closest('.comment-item');
+  var bodyEl = card && card.querySelector('[data-comment-body]');
+  var current = bodyEl ? bodyEl.textContent : '';
+  var next = prompt('Sửa bình luận (trong 30 phút đầu):', current);
+  if (next === null) return;
+  var spoiler = confirm('Đánh dấu bình luận này là spoiler?');
+  var res = await fetch('/api/comments/' + encodeURIComponent(commentId) + '/update', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: next, is_spoiler: spoiler })
+  });
+  var data = await res.json().catch(function(){ return {}; });
+  if (!res.ok) { alert(data.error || 'Không thể sửa bình luận.'); return; }
+  window.location.reload();
+};
+window.deleteOmniComment = async function(commentId) {
+  if (!confirm('Xóa mềm bình luận này?')) return;
+  var res = await fetch('/api/comments/' + encodeURIComponent(commentId) + '/update', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delete: true })
+  });
+  var data = await res.json().catch(function(){ return {}; });
+  if (!res.ok) { alert(data.error || 'Không thể xóa bình luận.'); return; }
+  window.location.reload();
+};
+window.revealOmniSpoiler = function(btn) {
+  var wrap = btn && btn.parentElement;
+  var body = wrap && wrap.querySelector('[data-spoiler-body]');
+  if (body) body.style.filter = 'none';
+  if (btn) btn.remove();
+};
+`;
+
+const CommentBody: FC<{ comment: CommentRow }> = ({ comment }) => (
+  comment.is_spoiler ? (
+    <div>
+      <button type="button" class="btn btn-sm" onclick="revealOmniSpoiler(this)">⚠ Spoiler — bấm để hiện</button>
+      <p data-comment-body data-spoiler-body style="margin:6px 0;white-space:pre-line;filter:blur(6px);user-select:none;">{comment.body}</p>
     </div>
-  </article>
+  ) : (
+    <p data-comment-body style="margin:6px 0;white-space:pre-line;">{comment.body}</p>
+  )
 );
+
+const CommentActions: FC<{ comment: CommentRow; user: SessionUser | null }> = ({ comment, user }) => {
+  const createdMs = Date.parse(String(comment.created_at).replace(' ', 'T') + 'Z');
+  const canEdit = Boolean(user && user.id === comment.user_id && Date.now() - createdMs <= 30 * 60 * 1000);
+  return (
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+      {user ? (
+        <button type="button" class={`btn btn-sm ${comment.viewer_liked ? 'btn-primary' : ''}`} onclick={`toggleOmniCommentLike('${comment.id}', this)`}>
+          {comment.viewer_liked ? '♥ Đã thích' : '♡ Thích'} ({comment.likes_count || 0})
+        </button>
+      ) : <span class="pill">♡ {comment.likes_count || 0}</span>}
+      {comment.edited_at ? <span class="pill">Đã sửa</span> : null}
+      {canEdit ? (
+        <>
+          <button type="button" class="btn btn-sm" onclick={`editOmniComment('${comment.id}', this)`}>Sửa</button>
+          <button type="button" class="btn btn-sm" onclick={`deleteOmniComment('${comment.id}')`}>Xóa</button>
+        </>
+      ) : null}
+      {user && user.id !== comment.user_id ? (
+        <button type="button" class="btn btn-sm" onclick={`reportOmniComment('${comment.id}')`}>Báo cáo</button>
+      ) : null}
+    </div>
+  );
+};
+
+function storyCoverHue(story: StoryRow): number {
+  const seed = story.category_slug || story.category_name || story.slug || story.title;
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return hash % 360;
+}
+
+const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean }> = ({ story, aiMatched = false, priority = false }) => {
+  const updatedLabel = formatRelativeTimeVi(story.last_chapter_at || story.updated_at);
+  const ratingAvg = story.rating_avg ? Number(story.rating_avg) : 0;
+  return (
+    <article class="card card-hover story-card">
+      <a href={`/story/${story.slug}`} class="story-cover-wrap" aria-label={`Đọc ${story.title}`}>
+        {story.cover_url ? (
+          <img {...coverImageAttrs(story.cover_url, priority)!} alt={`Bìa truyện ${story.title}`} class="story-cover" />
+        ) : (
+          <div class="story-cover story-cover-placeholder" style={`--cover-hue:${storyCoverHue(story)};`}>
+            <span class="story-cover-placeholder-title">{story.title}</span>
+            <span class="story-cover-sub">{story.category_name || 'TIỂU THUYẾT'}</span>
+          </div>
+        )}
+      </a>
+      <div class="story-card-body">
+        <div class="story-card-badges">
+          <span class={`pill ${formatWorkTypePillClass(story.work_type)}`}>
+            {formatWorkTypeBadgeVi(story.work_type)}
+          </span>
+          <span class="pill" style={formatAudiencePillStyle(story.audience)}>
+            {formatAudienceBadgeVi(story.audience)}
+          </span>
+          {aiMatched && (
+            <span class="pill" style="border-color:var(--accent);color:var(--accent);">
+              ✨ Cùng chủ đề
+            </span>
+          )}
+          <span class={`pill pill-rating-${story.rating}`}>{formatRatingShortVi(story.rating)}</span>
+          {story.category_name && (
+            <a href={`/browse?category=${story.category_slug}`} class="pill">
+              {story.category_name}
+            </a>
+          )}
+          <span class="pill">{formatStoryStatusVi(story.status)}</span>
+        </div>
+        <h3 class="story-card-title">
+          <a href={`/story/${story.slug}`}>{story.title}</a>
+        </h3>
+        <p class="muted story-card-summary">{story.summary || 'Chưa có tóm tắt.'}</p>
+        <div class="meta-row">
+          <span>✍ {formatStoryCreatorLineVi(story)}</span>
+          {story.chapter_count > 0 && <span>📖 {story.chapter_count.toLocaleString()} chương</span>}
+          {updatedLabel && <span>🕒 {updatedLabel}</span>}
+          {story.views > 0 && <span>👁 {story.views.toLocaleString()} lượt đọc</span>}
+          {ratingAvg > 0 && (story.review_count || 0) > 0 && (
+            <span>★ {ratingAvg.toFixed(1)} ({story.review_count} đánh giá)</span>
+          )}
+          {(story.nominations_count || 0) > 0 && (
+            <span>🎫 {(story.nominations_count || 0).toLocaleString()} đề cử</span>
+          )}
+          {story.kudos_count > 0 && <span>❤ {story.kudos_count.toLocaleString()}</span>}
+          {story.bookmarks_count > 0 && <span>🔖 {story.bookmarks_count.toLocaleString()}</span>}
+        </div>
+      </div>
+    </article>
+  );
+};
 
 export const HomePage: FC<{
   user: SessionUser | null;
   featured: StoryRow[];
   latest: StoryRow[];
+  newestStories?: StoryRow[];
+  hotStories?: RankedStoryItem[];
+  hotPeriod?: 'hour' | 'day' | 'week' | 'month';
+  topNominatedPreview?: RankedStoryItem[];
+  topRatedPreview?: RankedStoryItem[];
+  topBookmarkedPreview?: RankedStoryItem[];
   completedStories?: StoryRow[];
   recentComments?: RecentCommentItem[];
   announcement?: SiteAnnouncementConfig | null;
   supportAdmins?: SupportAdminProfile[];
   trollBox?: TrollBoxSnapshot | null;
-  topRanked: StoryRow[];
+  topRanked: RankedStoryItem[];
   categories: CategoryItem[];
   tags: TagRow[];
   featuredCollections?: CollectionRow[];
   challengeSpotlight?: ActiveChallengeSpotlight | null;
   unreadNotifications: number;
+  recommendations?: RecommendationItem[];
+  personalizationEnabled?: boolean;
+  abVariant?: 'A' | 'B';
 }> = ({
   user,
   featured,
   latest,
+  newestStories = [],
+  hotStories = [],
+  hotPeriod = 'day',
+  topNominatedPreview = [],
+  topRatedPreview = [],
+  topBookmarkedPreview = [],
   completedStories = [],
   recentComments = [],
   announcement = null,
@@ -150,6 +294,9 @@ export const HomePage: FC<{
   featuredCollections = [],
   challengeSpotlight = null,
   unreadNotifications,
+  recommendations = [],
+  personalizationEnabled = true,
+  abVariant = 'A',
 }) => {
   const homeTasteChips: string[] = [];
   const seenHomeTastes = new Set<string>();
@@ -162,8 +309,78 @@ export const HomePage: FC<{
       }
     }
   }
+  const homeHot = hotStories.length > 0 ? hotStories : topRanked;
+  const personalizedSection = personalizationEnabled ? (
+    <section style="margin-top:24px;" aria-labelledby="home-personalized-title" data-ab-variant={abVariant}>
+      <div class="section-head" style="margin-top:0;">
+        <div>
+          <h2 id="home-personalized-title" style="margin:0;">✨ Dành riêng cho bạn</h2>
+          <p class="muted" style="margin:3px 0 0;font-size:0.84rem;">Gợi ý kèm lý do, trộn truyện hot/mới/hoàn thành để tránh vòng lặp một gu. Bạn có thể ẩn truyện hoặc tắt cá nhân hóa trong Cài đặt.</p>
+        </div>
+        <a href="/settings" class="muted">Quản lý gợi ý →</a>
+      </div>
+      <div id="home-personalized-list" class="grid grid-2">
+        {recommendations.length ? recommendations.map((item) => (
+          <div data-recommendation-id={item.story.id}>
+            <StoryCard story={item.story} />
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:6px;">
+              <span class="pill" title="Lý do gợi ý">{item.reason}</span>
+              <button type="button" class="btn btn-sm" onclick={`hideOmniRecommendation('${item.story.id}', this)`}>Không quan tâm</button>
+            </div>
+          </div>
+        )) : <div class="card muted">Đang tải gợi ý theo lịch sử đọc trên thiết bị này…</div>}
+      </div>
+      <script dangerouslySetInnerHTML={{ __html: `
+window.hideOmniRecommendation = async function(storyId, btn) {
+  var card = btn && btn.closest('[data-recommendation-id]');
+  if (card) card.remove();
+  try {
+    var hidden = JSON.parse(localStorage.getItem('omni_personalization_hidden') || '[]');
+    if (!hidden.includes(storyId)) hidden.push(storyId);
+    localStorage.setItem('omni_personalization_hidden', JSON.stringify(hidden.slice(-200)));
+  } catch(e) {}
+  fetch('/api/personalization/hide', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({storyId:storyId}) }).catch(function(){});
+};
+(function(){
+  var anonId = '';
+  try {
+    anonId = localStorage.getItem('omni_anon_id') || '';
+    if (!anonId) { anonId = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('omni_anon_id', anonId); }
+  } catch(e) {}
+  fetch('/api/ab/event', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({experiment:'home_blocks_v1',event:'home_view',anonId:anonId}) }).catch(function(){});
+  var list = document.getElementById('home-personalized-list');
+  if (!list || list.querySelector('[data-recommendation-id]')) return;
+  var ids = [], hidden = [];
+  try {
+    ids = JSON.parse(localStorage.getItem('omni_personalization_signals') || '[]');
+    hidden = JSON.parse(localStorage.getItem('omni_personalization_hidden') || '[]');
+  } catch(e) {}
+  fetch('/api/recommendations?limit=8&ids=' + encodeURIComponent(ids.join(',')) + '&hidden=' + encodeURIComponent(hidden.join(',')))
+    .then(function(r){ return r.json(); })
+    .then(function(data){
+      if (!data.items || !data.items.length) { list.innerHTML = '<div class="card muted">Chưa đủ tín hiệu cá nhân hóa. Hãy đọc hoặc lưu một truyện để nhận gợi ý sát gu hơn.</div>'; return; }
+      list.innerHTML = data.items.map(function(item){
+        var s = item.story;
+        var esc = function(v){ return String(v || '').replace(/[&<>"']/g, function(ch){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]; }); };
+        return '<article class="card card-hover story-card" data-recommendation-id="' + esc(s.id) + '"><div class="story-card-body"><h3 class="story-card-title"><a href="/story/' + esc(s.slug) + '">' + esc(s.title) + '</a></h3><p class="muted story-card-summary">' + esc(s.summary) + '</p><div class="meta-row"><span>' + esc(item.reason) + '</span>' + (s.chapter_count ? '<span>' + s.chapter_count + ' chương</span>' : '') + '</div><button type="button" class="btn btn-sm" onclick="hideOmniRecommendation(\'' + esc(s.id) + '\', this)">Không quan tâm</button></div></article>';
+      }).join('');
+    }).catch(function(){ list.innerHTML = '<div class="card muted">Chưa tải được gợi ý lúc này.</div>'; });
+})();
+` }} />
+    </section>
+  ) : null;
   return (
-  <Layout title="Trang Chủ" user={user} activePath="/" unreadNotifications={unreadNotifications}>
+  <Layout
+    title="Trang Chủ"
+    user={user}
+    activePath="/"
+    unreadNotifications={unreadNotifications}
+    description="Đọc truyện hot, chương mới cập nhật, truyện hoàn thành và gợi ý theo gu tại Thế Giới Mới."
+    canonicalUrl="https://thegioimoiomninovel.id.vn/"
+    ogImage={featured[0]?.cover_url || null}
+    preloadImage={featured[0]?.cover_url || null}
+    jsonLd={[itemListJsonLd(undefined, 'Truyện đề cử', featured, '/'), breadcrumbJsonLd(undefined, [{ name: 'Trang chủ', path: '/' }])]}
+  >
     <HomeAnnouncementBanner
       announcement={announcement}
       isAdmin={Boolean(user && isAdminRole(user.role))}
@@ -192,48 +409,30 @@ export const HomePage: FC<{
         <path d="M120 152 V204" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
       </svg>
 
-      <div style="position:relative;z-index:2;max-width:920px;">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <a href="/browse?category=tien-hiep" class="pill pill-fandom">🏮 Tiên Hiệp</a>
-          <a href="/browse?category=khoa-huyen" class="pill pill-genre">⚡ Khoa Huyễn</a>
-          <a href="/browse?category=he-thong" class="pill pill-warning">⚙ Hệ Thống</a>
-          <a href="/browse?category=light-novel" class="pill pill-character">✨ Light Novel</a>
-          <a href="/browse?category=hien-dai-ngon-tinh" class="pill pill-character">🌸 Hiện Đại Ngôn Tình</a>
+      <div style="position:relative;z-index:2;max-width:860px;">
+        <div style="display:flex;align-items:center;gap:16px;margin:4px 0 8px;flex-wrap:wrap;">
+          <BrandMark size={58} idPrefix="hero" className="hero-brand-mark" />
+          <div style="flex:1;min-width:240px;">
+            <h1 class="hero-title" style="margin:0;">
+              <span style="font-family:'Charm','Noto Serif',cursive;font-size:1.24em;font-weight:700;display:inline-block;padding:2px 5px 3px 2px;line-height:1.3;">Thế Giới Mới</span>
+            </h1>
+            <p class="muted" style="margin:2px 0 0;font-size:0.98rem;">Đọc truyện đang hot, chương mới nhất và những bộ hoàn thành đáng cày.</p>
+          </div>
         </div>
-
-        <div style="display:flex;align-items:center;gap:16px;margin:14px 0 8px;flex-wrap:wrap;">
-          <BrandMark size={66} idPrefix="hero" className="hero-brand-mark" />
-          <h1 class="hero-title" style="margin:0;flex:1;min-width:240px;">
-            <span style="font-family:'Charm','Noto Serif',cursive;font-size:1.3em;font-weight:700;display:inline-block;padding:2px 5px 3px 2px;line-height:1.35;">Thế Giới Mới</span> — Nơi Bước Vào Thế Giới Mộng Tưởng Của Bạn
-          </h1>
-        </div>
-
-        <form action="/browse" method="get" style="display:flex;gap:8px;max-width:540px;margin:18px 0;flex-wrap:wrap;">
-          <input class="input" type="search" name="q" placeholder="Tìm kiếm tên truyện, tác giả, hệ thống, thẻ..." style="flex:1;min-width:220px;" />
-          <button type="submit" class="btn btn-primary">🔍 Tìm kiếm</button>
-        </form>
-
-        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <a href="/browse" class="btn btn-primary">Khám phá Kho Truyện</a>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
+          <a href="/browse?sort=updated" class="btn btn-primary">Đọc chương mới</a>
           <a href="/ranking" class="btn">🏆 Bảng Xếp Hạng</a>
-          <a href="/ranking?board=nominations" class="btn" style="border-color:var(--accent);color:var(--accent);">
-            🎫 Top Đề Cử
-          </a>
-          <a href={user ? '/studio' : '/auth'} class="btn">
-            {user ? '✍ Phòng Sáng Tác' : 'Đăng nhập tài khoản'}
-          </a>
-          {user && (
-            <a href="/convert-studio" class="btn">🔄 Phòng Chuyển Ngữ</a>
-          )}
+          <a href={user ? '/library' : '/auth'} class="btn">{user ? '🔖 Tủ sách & đọc tiếp' : 'Đăng nhập'}</a>
         </div>
       </div>
     </section>
 
+    {abVariant === 'B' ? personalizedSection : null}
     {featured.length > 0 && (
       <section style="margin-top:22px;">
         <div class="section-head" style="margin-top:0;">
-          <h2>Đề Cử Nổi Bật Trong Tuần</h2>
-          <span class="muted">{Math.min(featured.length, 10)} tác phẩm tuyển chọn</span>
+          <h2>⭐ Truyện Đề Cử</h2>
+          <a href="/browse?sort=recommended" class="muted">Xem tất cả →</a>
         </div>
         <div class="featured-carousel-wrap" id="featured-carousel" style="margin-top:0;">
           <div class="featured-track" id="featured-track">
@@ -259,7 +458,7 @@ export const HomePage: FC<{
                     </span>
                     <span class="featured-rank-badge">{idx + 1}</span>
                     {s.cover_url ? (
-                      <img src={s.cover_url} alt={s.title} class="story-cover" />
+                      <img {...coverImageAttrs(s.cover_url, idx === 0)!} alt={`Bìa truyện ${s.title}`} class="story-cover" />
                     ) : (
                       <div class="story-cover" style="font-size:2rem;">
                         <span>{s.title.slice(0, 2).toUpperCase()}</span>
@@ -273,20 +472,21 @@ export const HomePage: FC<{
                     <h2 class="featured-title">
                       <a href={`/story/${s.slug}`}>{s.title}</a>
                     </h2>
-                    <div class="featured-author">
-                      {(s.work_type === 'convert' || s.work_type === 'translated') && s.original_author
-                        ? s.original_author
-                        : s.author_name}
-                    </div>
+                    <div class="featured-author">{formatStoryCreatorLineVi(s)}</div>
                     <div class="featured-rec">
-                      Đề cử bởi: <strong>Ban Biên Tập Thế Giới Mới</strong>
+                      {formatWorkTypeBadgeVi(s.work_type)} · {formatStoryStatusVi(s.status)}
+                      {s.chapter_count > 0 ? ` · ${s.chapter_count.toLocaleString()} chương` : ''}
+                      {s.views > 0 ? ` · ${s.views.toLocaleString()} lượt đọc` : ''}
+                      {formatRelativeTimeVi(s.last_chapter_at || s.updated_at) ? ` · ${formatRelativeTimeVi(s.last_chapter_at || s.updated_at)}` : ''}
                     </div>
-                    <div class="featured-stars">
-                      {starsText}{' '}
-                      <span style="color:#e2e8f0;letter-spacing:0;font-size:0.88rem;">
-                        {ratingVal.toFixed(1)}
-                      </span>
-                    </div>
+                    {ratingVal > 0 && (s.review_count || 0) > 0 && (
+                      <div class="featured-stars">
+                        {starsText}{' '}
+                        <span style="color:#e2e8f0;letter-spacing:0;font-size:0.88rem;">
+                          {ratingVal.toFixed(1)} ({s.review_count} đánh giá)
+                        </span>
+                      </div>
+                    )}
                     <a href={`/story/${s.slug}`} class="featured-cta">
                       Đọc truyện
                     </a>
@@ -297,9 +497,7 @@ export const HomePage: FC<{
           </div>
 
           <div class="featured-footer-bar">
-            <span style="font-size:0.76rem;font-weight:700;color:var(--accent);white-space:nowrap;">
-              ★ Đề Cử Tuần
-            </span>
+            <span style="font-size:0.76rem;font-weight:700;color:var(--accent);white-space:nowrap;">★ Đề cử</span>
             <div class="carousel-dots" id="featured-dots">
               {featured.slice(0, 10).map((_, i) => (
                 <button
@@ -321,30 +519,167 @@ export const HomePage: FC<{
       </section>
     )}
 
-    <div class="section-head">
-      <h2>Danh mục thể loại</h2>
-      <a href="/browse" class="muted">Xem tất cả →</a>
-    </div>
-    <div class="card" style="padding:14px 16px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:10px;border-bottom:1px dashed var(--border);">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <a href="/browse?audience=male" class="btn btn-sm" style="border-color:#38bdf8;color:#38bdf8;">
-            ♂ Truyện Nam (Góc nhìn nam · Main nam) →
-          </a>
-          <a href="/browse?audience=female" class="btn btn-sm" style="border-color:#f472b6;color:#f472b6;">
-            ♀ Truyện Nữ (Góc nhìn nữ · Main nữ) →
-          </a>
+    {abVariant === 'A' ? personalizedSection : null}
+    <section style="margin-top:24px;" aria-labelledby="home-hot-title">
+      <div class="section-head" style="margin-top:0;">
+        <div>
+          <h2 id="home-hot-title" style="margin:0;">🔥 Truyện Hot</h2>
+          <p class="muted" style="margin:3px 0 0;font-size:0.84rem;">Xếp theo lượt đọc hợp lệ trong kỳ, không lấp bảng bằng truyện chưa có lượt đọc.</p>
         </div>
-        <span class="muted" style="font-size:0.8rem;">{categories.length} thể loại</span>
+        <a href={`/ranking?period=${hotPeriod}`} class="muted" id="home-hot-view-all">Xem tất cả →</a>
       </div>
-      <div style="display:flex;gap:7px;flex-wrap:wrap;">
-        {categories.map((cat) => (
-          <a href={`/browse?category=${cat.slug}`} class="btn btn-sm">
-            {cat.name}
-          </a>
+      <div class="card" style="padding:14px 16px;">
+        <div class="bxh-controls">
+          <div class="bxh-pill-group" role="tablist" aria-label="Kỳ truyện hot">
+            <button type="button" class={`bxh-tab ${hotPeriod === 'hour' ? 'active' : ''}`} data-hot-period="hour" onclick="loadHot('hour')">1 giờ</button>
+            <button type="button" class={`bxh-tab ${hotPeriod === 'day' ? 'active' : ''}`} data-hot-period="day" onclick="loadHot('day')">24 giờ</button>
+            <button type="button" class={`bxh-tab ${hotPeriod === 'week' ? 'active' : ''}`} data-hot-period="week" onclick="loadHot('week')">7 ngày</button>
+            <button type="button" class={`bxh-tab ${hotPeriod === 'month' ? 'active' : ''}`} data-hot-period="month" onclick="loadHot('month')">30 ngày</button>
+          </div>
+          <span class="muted" style="font-size:0.8rem;">Đổi kỳ không tải lại trang</span>
+        </div>
+        <div id="home-hot-list">
+          {homeHot.length === 0 ? (
+            <div class="muted" style="padding:12px 0;">Chưa có lượt đọc hợp lệ trong kỳ này. Thử kỳ dài hơn hoặc khám phá truyện mới cập nhật bên dưới.</div>
+          ) : (
+            homeHot.map((s, idx) => (
+              <div class="rank-item">
+                <strong class={`rank-num ${idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : ''}`}>{idx + 1}</strong>
+                <a href={`/story/${s.slug}`} class="story-cover-wrap" style="width:46px;" aria-label={`Đọc ${s.title}`}>
+                  {s.cover_url ? (
+                    <img src={s.cover_url} alt={`Bìa truyện ${s.title}`} class="story-cover" loading="lazy" />
+                  ) : (
+                    <div class="story-cover story-cover-placeholder" style={`--cover-hue:${storyCoverHue(s)};padding:6px 4px;`}>
+                      <span class="story-cover-placeholder-title" style="font-size:0.68rem;">{s.title}</span>
+                    </div>
+                  )}
+                </a>
+                <div style="flex:1;min-width:0;">
+                  <a href={`/story/${s.slug}`} style="font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{s.title}</a>
+                  <div class="muted" style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    {formatWorkTypeBadgeVi(s.work_type)} · {formatStoryCreatorLineVi(s)}
+                    {s.chapter_count > 0 ? ` · ${s.chapter_count.toLocaleString()} chương` : ''}
+                    {(s.period_views || 0) > 0 ? ` · ${(s.period_views || 0).toLocaleString()} lượt đọc trong kỳ` : s.views > 0 ? ` · ${s.views.toLocaleString()} lượt đọc` : ''}
+                  </div>
+                </div>
+                <span class="pill">{formatStoryStatusVi(s.status)}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </section>
+
+    <section style="margin-top:24px;">
+      <div class="section-head" style="margin-top:0;">
+        <h2>🆕 Mới Cập Nhật</h2>
+        <a href="/browse?sort=updated" class="muted">Xem tất cả →</a>
+      </div>
+      {latest.length === 0 ? (
+        <div class="card muted">Chưa có truyện mới cập nhật.</div>
+      ) : (
+        <div class="grid grid-2">
+          {latest.map((s) => <StoryCard story={s} />)}
+        </div>
+      )}
+    </section>
+
+    <section style="margin-top:24px;">
+      <div class="section-head" style="margin-top:0;">
+        <h2>🌱 Mới Đăng / Mới Lên Kệ</h2>
+        <a href="/browse?sort=newest" class="muted">Xem tất cả →</a>
+      </div>
+      {newestStories.length === 0 ? (
+        <div class="card muted">Chưa có truyện mới đăng.</div>
+      ) : (
+        <div class="grid grid-2">
+          {newestStories.map((s) => <StoryCard story={s} />)}
+        </div>
+      )}
+    </section>
+
+    <section style="margin-top:24px;">
+      <div class="section-head" style="margin-top:0;">
+        <h2>✅ Truyện Hoàn Thành</h2>
+        <a href="/browse?status=completed&sort=updated" class="muted">Xem tất cả →</a>
+      </div>
+      {completedStories.length === 0 ? (
+        <div class="card muted">Chưa có tác phẩm nào được đánh dấu Hoàn thành.</div>
+      ) : (
+        <div class="grid grid-2">
+          {completedStories.map((s) => <StoryCard story={s} />)}
+        </div>
+      )}
+    </section>
+
+    <section style="margin-top:24px;">
+      <div class="section-head" style="margin-top:0;">
+        <h2>🏆 Bảng Xếp Hạng</h2>
+        <a href="/ranking" class="muted">Xem đầy đủ BXH →</a>
+      </div>
+      <div class="grid grid-3">
+        {[
+          { title: '🎫 Top Đề Cử Tuần', href: '/ranking?board=nominations&period=week', items: topNominatedPreview, metric: (s: RankedStoryItem) => (s.period_nominations || s.nominations_count || 0) > 0 ? `🎫 ${(s.period_nominations || s.nominations_count || 0).toLocaleString()} phiếu` : '' },
+          { title: '⭐ Top Đánh Giá', href: '/ranking?board=rating', items: topRatedPreview, metric: (s: RankedStoryItem) => s.rating_avg > 0 && (s.review_count || 0) > 0 ? `★ ${Number(s.rating_avg).toFixed(1)} (${s.review_count} đánh giá)` : '' },
+          { title: '🔖 Top Tủ Sách', href: '/ranking?board=bookmarks', items: topBookmarkedPreview, metric: (s: RankedStoryItem) => s.bookmarks_count > 0 ? `🔖 ${s.bookmarks_count.toLocaleString()} lưu tủ` : '' },
+        ].map((board) => (
+          <div class="card" style="padding:14px 16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+              <strong>{board.title}</strong>
+              <a href={board.href} class="muted" style="font-size:0.8rem;">Xem tất cả →</a>
+            </div>
+            {board.items.length === 0 ? (
+              <p class="muted" style="margin:0;font-size:0.86rem;">Chưa có dữ liệu thật cho bảng này.</p>
+            ) : (
+              board.items.map((s, idx) => (
+                <div class="rank-item">
+                  <strong class={`rank-num ${idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : ''}`}>{idx + 1}</strong>
+                  <div style="flex:1;min-width:0;">
+                    <a href={`/story/${s.slug}`} style="font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{s.title}</a>
+                    <div class="muted" style="font-size:0.78rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                      {formatStoryCreatorLineVi(s)}{board.metric(s) ? ` · ${board.metric(s)}` : ''}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         ))}
       </div>
-    </div>
+    </section>
+
+    <section style="margin-top:24px;">
+      <div class="section-head" style="margin-top:0;">
+        <h2>Thể loại phổ biến</h2>
+        <a href="/browse" class="muted">Xem tất cả →</a>
+      </div>
+      <div class="card" style="padding:14px 16px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding-bottom:10px;border-bottom:1px dashed var(--border);">
+          <a href="/browse?audience=male" class="btn btn-sm" style="border-color:#38bdf8;color:#38bdf8;">♂ Truyện Nam →</a>
+          <a href="/browse?audience=female" class="btn btn-sm" style="border-color:#f472b6;color:#f472b6;">♀ Truyện Nữ →</a>
+          <span class="muted" style="font-size:0.8rem;">{categories.length} thể loại</span>
+        </div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;">
+          {categories.map((cat) => (
+            <a href={`/browse?category=${cat.slug}`} class="btn btn-sm">{cat.name}</a>
+          ))}
+        </div>
+        {tags.length > 0 && (
+          <>
+            <div class="dropdown-sep" style="margin:14px 0 10px;" />
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <strong style="font-size:0.88rem;">Thẻ phổ biến:</strong>
+              {tags.map((t) => (
+                <a href={`/browse?tag=${t.slug}`} class={`pill pill-${t.tag_type}`}>
+                  #{t.name}{t.usage_count > 0 ? ` (${t.usage_count})` : ''}
+                </a>
+              ))}
+              <a href="/browse#browse-tags-box" class="muted" style="font-size:0.82rem;">Tất cả thẻ →</a>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
 
     {/* EXCLUSIVE ADVANTAGE 1: FEATURED CURATED COLLECTIONS ("ĐỌC THEO GU") */}
     <section style="margin-top:22px;">
@@ -593,103 +928,7 @@ export const HomePage: FC<{
       </section>
     )}
 
-    <div class="grid grid-2" style="margin-top:16px;">
-      <section>
-        <div class="section-head">
-          <h2>Mới cập nhật</h2>
-          <a href="/browse?sort=updated" class="muted">Thêm →</a>
-        </div>
-        <div class="grid">
-          {latest.map((s) => (
-            <StoryCard story={s} />
-          ))}
-        </div>
-      </section>
-
-      <section>
-        <div class="section-head">
-          <h2>Bảng Xếp Hạng</h2>
-          <a href="/ranking" class="muted">Xem đầy đủ BXH →</a>
-        </div>
-        <div class="card">
-          <div class="bxh-controls">
-            <div class="bxh-pill-group" role="tablist" aria-label="Loại bảng xếp hạng">
-              <button type="button" class="bxh-tab active" data-bxh-board="views" onclick="loadBxh(null, null, null, 'views')">🔥 Top Đọc Nhiều</button>
-              <button type="button" class="bxh-tab" data-bxh-board="nominations" onclick="loadBxh(null, null, null, 'nominations')">🎫 Top Đề Cử</button>
-            </div>
-            <div class="bxh-pill-group" role="tablist" aria-label="Thời gian bảng xếp hạng">
-              <button type="button" class="bxh-tab active" data-bxh-period="day" onclick="loadBxh('day', null, null, null)">📅 Theo Ngày</button>
-              <button type="button" class="bxh-tab" data-bxh-period="week" onclick="loadBxh('week', null, null, null)">📆 Theo Tuần</button>
-              <button type="button" class="bxh-tab" data-bxh-period="month" onclick="loadBxh('month', null, null, null)">🗓 Theo Tháng</button>
-            </div>
-            <div class="bxh-pill-group" role="tablist" aria-label="Phân nhánh độc giả">
-              <button type="button" class="bxh-tab active" data-bxh-aud="all" onclick="loadBxh(null, null, 'all', null)">Tất cả</button>
-              <button type="button" class="bxh-tab" data-bxh-aud="male" onclick="loadBxh(null, null, 'male', null)">♂ Truyện Nam</button>
-              <button type="button" class="bxh-tab" data-bxh-aud="female" onclick="loadBxh(null, null, 'female', null)">♀ Truyện Nữ</button>
-            </div>
-            <div class="bxh-pill-group" role="tablist" aria-label="Loại tác phẩm">
-              <button type="button" class="bxh-tab active" data-bxh-type="all" onclick="loadBxh(null, 'all', null, null)">Tất cả loại</button>
-              <button type="button" class="bxh-tab" data-bxh-type="original" onclick="loadBxh(null, 'original', null, null)">Sáng tác</button>
-              <button type="button" class="bxh-tab" data-bxh-type="translated" onclick="loadBxh(null, 'translated', null, null)">Truyện dịch</button>
-              <button type="button" class="bxh-tab" data-bxh-type="convert" onclick="loadBxh(null, 'convert', null, null)">Convert</button>
-            </div>
-          </div>
-
-          <div id="bxh-list">
-            {topRanked.length === 0 ? (
-              <div class="muted" style="padding:12px 0;">Chưa có tác phẩm nào trong bảng xếp hạng này.</div>
-            ) : (
-              topRanked.map((s, idx) => (
-                <div class="rank-item">
-                  <strong class={`rank-num ${idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : ''}`}>
-                    {idx + 1}
-                  </strong>
-                  <div style="flex:1;min-width:0;">
-                    <a href={`/story/${s.slug}`} style="font-weight:700;display:block;">
-                      {s.title}
-                    </a>
-                    <div class="muted" style="font-size:0.8rem;">
-                      {formatWorkTypeBadgeVi(s.work_type)} · {s.author_name} · {s.views} lượt đọc · 🎫 {s.nominations_count || 0} đề cử
-                    </div>
-                  </div>
-                  <span class={`pill pill-rating-${s.rating}`}>{formatRatingShortVi(s.rating)}</span>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        <div class="section-head">
-          <h2>Thẻ phổ biến</h2>
-          <a href="/browse#browse-tags-box" class="muted">Xem tất cả 100 thẻ →</a>
-        </div>
-        <div class="card" style="display:flex;gap:8px;flex-wrap:wrap;">
-          {tags.map((t) => (
-            <a href={`/browse?tag=${t.slug}`} class={`pill pill-${t.tag_type}`}>
-              #{t.name} ({t.usage_count})
-            </a>
-          ))}
-        </div>
-      </section>
-    </div>
-
-    <div class="grid grid-2" style="margin-top:20px;">
-      <section>
-        <div class="section-head">
-          <h2>✅ Truyện Hoàn Thành</h2>
-          <a href="/browse?status=completed" class="muted">Xem tất cả →</a>
-        </div>
-        {completedStories.length === 0 ? (
-          <div class="card muted">Chưa có tác phẩm nào được đánh dấu Hoàn thành.</div>
-        ) : (
-          <div class="grid">
-            {completedStories.map((s) => (
-              <StoryCard story={s} />
-            ))}
-          </div>
-        )}
-      </section>
-
+    <div class="grid" style="margin-top:20px;">
       <section>
         <HomeCommunityTrollBox snapshot={trollBox} user={user} />
 
@@ -735,13 +974,14 @@ export const HomePage: FC<{
                         Đoạn #{cmt.paragraph_index + 1}
                       </span>
                     ) : null}
+                    {cmt.is_spoiler ? <span class="pill" style="padding:1px 7px;font-size:0.71rem;">Spoiler</span> : null}
                   </div>
 
                   <a
                     href={targetHref}
                     style="font-size:0.88rem;color:var(--text);line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;"
                   >
-                    “{cmt.body}”
+                    {cmt.is_spoiler ? "“Bình luận có spoiler — bấm để xem trong ngữ cảnh.”" : `“${cmt.body}”`}
                   </a>
                 </div>
               );
@@ -810,61 +1050,63 @@ export const HomePage: FC<{
     });
   };
 
-  // 3) Live Board x 3-Period x Audience x Type BXH Switcher
-  var bxhState = { board: 'views', period: 'day', type: 'all', audience: 'all' };
-  function escBxh(s) {
-    return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  // 3) Hot stories period tabs (1h / 24h / 7d / 30d), no full reload.
+  var hotController = null;
+  function escHot(s) {
+    return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
-  window.loadBxh = async function(period, type, audience, board) {
-    if (board) bxhState.board = board;
-    if (period) bxhState.period = period;
-    if (type) bxhState.type = type;
-    if (audience) bxhState.audience = audience;
-    document.querySelectorAll('[data-bxh-board]').forEach(function(b) {
-      b.classList.toggle('active', b.getAttribute('data-bxh-board') === bxhState.board);
-    });
-    document.querySelectorAll('[data-bxh-period]').forEach(function(b) {
-      b.classList.toggle('active', b.getAttribute('data-bxh-period') === bxhState.period);
-    });
-    document.querySelectorAll('[data-bxh-type]').forEach(function(b) {
-      b.classList.toggle('active', b.getAttribute('data-bxh-type') === bxhState.type);
-    });
-    document.querySelectorAll('[data-bxh-aud]').forEach(function(b) {
-      b.classList.toggle('active', b.getAttribute('data-bxh-aud') === bxhState.audience);
-    });
-    var list = document.getElementById('bxh-list');
+  window.loadHot = async function(period) {
+    var list = document.getElementById('home-hot-list');
     if (!list) return;
-    list.innerHTML = '<div class="muted" style="padding:12px 0;">Đang tải bảng xếp hạng...</div>';
+    document.querySelectorAll('[data-hot-period]').forEach(function(b) {
+      b.classList.toggle('active', b.getAttribute('data-hot-period') === period);
+    });
+    var viewAll = document.getElementById('home-hot-view-all');
+    if (viewAll) viewAll.href = '/ranking?period=' + encodeURIComponent(period);
     try {
-      var res = await fetch('/api/rankings?board=' + bxhState.board + '&period=' + bxhState.period + '&type=' + bxhState.type + '&audience=' + bxhState.audience);
+      var url = new URL(window.location.href);
+      if (period === 'day') url.searchParams.delete('hot'); else url.searchParams.set('hot', period);
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    } catch (e) {}
+    if (hotController) hotController.abort();
+    hotController = ('AbortController' in window) ? new AbortController() : null;
+    list.innerHTML = '<div class="muted" style="padding:12px 0;">Đang tải truyện hot...</div>';
+    try {
+      var res = await fetch('/api/rankings?board=views&period=' + encodeURIComponent(period) + '&limit=10', hotController ? { signal: hotController.signal } : undefined);
+      if (!res.ok) throw new Error('hot');
       var data = await res.json();
       var stories = data.stories || [];
       if (stories.length === 0) {
-        list.innerHTML = '<div class="muted" style="padding:12px 0;">Chưa có tác phẩm nào trong mục này.</div>';
+        list.innerHTML = '<div class="muted" style="padding:12px 0;">Chưa có lượt đọc hợp lệ trong kỳ này. Thử kỳ dài hơn hoặc khám phá truyện mới cập nhật bên dưới.</div>';
         return;
       }
-      var ratingMapVi = { G: 'Phổ thông', T: '13+', M: '16+', E: '18+' };
+      var statusMap = { completed: 'Hoàn thành', hiatus: 'Tạm ngưng', oneshot: 'Truyện ngắn', ongoing: 'Đang ra' };
       list.innerHTML = stories.map(function(s, idx) {
         var rankCls = idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
-        var typeLbl = s.work_type === 'convert' ? '🔄 Convert' : s.work_type === 'translated' ? '📖 Truyện Dịch' : '✍ Sáng tác';
-        var rLbl = ratingMapVi[s.rating] || s.rating || 'Phổ thông';
-        var statText = bxhState.board === 'nominations'
-          ? ('🎫 ' + (s.period_nominations || 0) + ' phiếu trong kỳ · Tổng ' + (s.nominations_count || 0) + ' đề cử')
-          : ((s.views || 0) + ' lượt đọc · 🎫 ' + (s.nominations_count || 0) + ' đề cử');
-        var rightBadge = bxhState.board === 'nominations'
-          ? '<span class="pill pill-fandom">🎫 ' + (s.period_nominations || s.nominations_count || 0) + '</span>'
-          : '<span class="pill pill-rating-' + escBxh(s.rating) + '">' + escBxh(rLbl) + '</span>';
+        var typeLbl = s.work_type === 'convert' ? 'Convert' : s.work_type === 'translated' ? 'Truyện dịch' : 'Sáng tác';
+        var creatorText = (s.work_type === 'convert' || s.work_type === 'translated')
+          ? ((s.original_author ? 'Tác giả gốc: ' + s.original_author + ' · ' : '') + 'Người đăng: ' + (s.author_name || 'Ẩn danh'))
+          : ('Tác giả: ' + (s.original_author || s.author_name || 'Ẩn danh'));
+        var meta = typeLbl + ' · ' + creatorText;
+        if (s.chapter_count > 0) meta += ' · ' + Number(s.chapter_count).toLocaleString() + ' chương';
+        if (s.period_views > 0) meta += ' · ' + Number(s.period_views).toLocaleString() + ' lượt đọc trong kỳ';
+        else if (s.views > 0) meta += ' · ' + Number(s.views).toLocaleString() + ' lượt đọc';
+        var cover = s.cover_url
+          ? '<img src="' + escHot(s.cover_url) + '" alt="" class="story-cover" loading="lazy">'
+          : '<div class="story-cover story-cover-placeholder" style="padding:6px 4px;"><span class="story-cover-placeholder-title" style="font-size:0.68rem;">' + escHot(s.title) + '</span></div>';
         return '<div class="rank-item">' +
           '<strong class="rank-num ' + rankCls + '">' + (idx + 1) + '</strong>' +
+          '<a href="/story/' + escHot(s.slug) + '" class="story-cover-wrap" style="width:46px;">' + cover + '</a>' +
           '<div style="flex:1;min-width:0;">' +
-            '<a href="/story/' + escBxh(s.slug) + '" style="font-weight:700;display:block;">' + escBxh(s.title) + '</a>' +
-            '<div class="muted" style="font-size:0.8rem;">' + typeLbl + ' · ' + escBxh(s.author_name) + ' · ' + statText + '</div>' +
+            '<a href="/story/' + escHot(s.slug) + '" style="font-weight:700;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHot(s.title) + '</a>' +
+            '<div class="muted" style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHot(meta) + '</div>' +
           '</div>' +
-          rightBadge +
+          '<span class="pill">' + escHot(statusMap[s.status] || 'Đang ra') + '</span>' +
         '</div>';
       }).join('');
     } catch (e) {
-      list.innerHTML = '<div class="muted" style="padding:12px 0;">Không thể tải bảng xếp hạng.</div>';
+      if (e && e.name === 'AbortError') return;
+      list.innerHTML = '<div class="muted" style="padding:12px 0;">Không thể tải truyện hot lúc này. <a href="/ranking?period=' + encodeURIComponent(period) + '" style="color:var(--accent);font-weight:700;">Mở bảng xếp hạng →</a></div>';
     }
   };
 })();
@@ -915,7 +1157,7 @@ export const BrowsePage: FC<{
     page?: number;
   }) => {
     const params = new URLSearchParams();
-    if (filters.q) params.set('q', filters.q);
+    if (filters.q) params.set('keyword', filters.q);
     if (filters.tag) params.set('tag', filters.tag);
     if (filters.rating) params.set('rating', filters.rating);
     if (filters.sort && filters.sort !== 'updated') params.set('sort', filters.sort);
@@ -986,8 +1228,57 @@ export const BrowsePage: FC<{
     return out;
   })();
 
+  const buildBrowseHrefClear = (clear: string[]) => {
+    const params = new URLSearchParams();
+    const keep = (key: string, value: string | number | null | undefined) => {
+      if (clear.includes(key) || value === undefined || value === null || value === '' || value === 'all') return;
+      params.set(key, String(value));
+    };
+    keep('keyword', filters.q);
+    keep('category', filters.category);
+    keep('tag', filters.tag);
+    keep('rating', filters.rating);
+    keep('status', filters.status);
+    keep('work_type', filters.workType);
+    keep('audience', filters.audience);
+    if (filters.sort && filters.sort !== 'updated') keep('sort', filters.sort);
+    keep('min_chapters', filters.minChapters);
+    keep('max_chapters', filters.maxChapters);
+    const qs = params.toString();
+    return qs ? `/browse?${qs}` : '/browse';
+  };
+  const categoryName = categories.find((c) => c.slug === filters.category)?.name || filters.category;
+  const tagName = tags.find((t) => t.slug === filters.tag)?.name || filters.tag;
+  const activeFilterChips: Array<{ label: string; href: string }> = [];
+  if (filters.q) activeFilterChips.push({ label: `Từ khóa: “${filters.q}”`, href: buildBrowseHrefClear(['keyword']) });
+  if (filters.category) activeFilterChips.push({ label: `Thể loại: ${categoryName}`, href: buildBrowseHrefClear(['category']) });
+  if (filters.tag) activeFilterChips.push({ label: `Thẻ: #${tagName}`, href: buildBrowseHrefClear(['tag']) });
+  if (filters.audience === 'male' || filters.audience === 'female') {
+    activeFilterChips.push({ label: filters.audience === 'male' ? 'Truyện Nam' : 'Truyện Nữ', href: buildBrowseHrefClear(['audience']) });
+  }
+  if (filters.workType && filters.workType !== 'all') {
+    activeFilterChips.push({
+      label: filters.workType === 'convert' ? 'Convert' : filters.workType === 'translated' ? 'Truyện dịch' : 'Sáng tác',
+      href: buildBrowseHrefClear(['work_type']),
+    });
+  }
+  if (filters.status) {
+    activeFilterChips.push({ label: `Trạng thái: ${formatStoryStatusVi(filters.status as StoryRow['status'])}`, href: buildBrowseHrefClear(['status']) });
+  }
+  if (filters.rating) activeFilterChips.push({ label: `Độ tuổi: ${formatRatingShortVi(filters.rating as StoryRow['rating'])}`, href: buildBrowseHrefClear(['rating']) });
+  if (filters.minChapters != null || filters.maxChapters != null) {
+    activeFilterChips.push({
+      label: `Số chương: ${filters.minChapters ?? 0} – ${filters.maxChapters ?? '∞'}`,
+      href: buildBrowseHrefClear(['min_chapters', 'max_chapters']),
+    });
+  }
+  if (filters.sort && filters.sort !== 'updated') {
+    activeFilterChips.push({ label: `Sắp xếp: ${filters.sort}`, href: buildBrowseHrefClear(['sort']) });
+  }
+  const hasActiveBrowseFilters = activeFilterChips.length > 0;
+
   return (
-  <Layout title="Kho Truyện & Tìm Kiếm" user={user} activePath="/browse">
+  <Layout title="Kho Truyện & Tìm Kiếm" user={user} activePath="/browse" description="Kho truyện với bộ lọc thể loại, trạng thái, độ tuổi và tìm kiếm không dấu." canonicalUrl="https://thegioimoiomninovel.id.vn/browse" noIndex={Boolean(filters.q || filters.tag || curPage > 1)} jsonLd={breadcrumbJsonLd(undefined, [{ name: 'Trang chủ', path: '/' }, { name: 'Kho truyện', path: '/browse' }])}>
     <div class="section-head">
       <h2>Kho Truyện &amp; Tìm Kiếm Nâng Cao</h2>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -997,6 +1288,25 @@ export const BrowsePage: FC<{
         </span>
       </div>
     </div>
+
+    {activeFilterChips.length > 0 && (
+      <div class="active-filter-chips" aria-label="Bộ lọc đang áp dụng">
+        <strong style="font-size:0.86rem;">Đang lọc ({totalStoriesCount.toLocaleString()} kết quả):</strong>
+        {activeFilterChips.map((chip) => (
+          <a href={chip.href} class="active-filter-chip" title="Xóa bộ lọc này">{chip.label} <span aria-hidden="true">×</span></a>
+        ))}
+        <a href="/browse" class="active-filter-chip" style="border-color:var(--danger);color:var(--danger);">Xóa tất cả</a>
+      </div>
+    )}
+
+    <button
+      type="button"
+      class="btn browse-filter-toggle"
+      onclick="document.getElementById('browse-filter-form').classList.toggle('open')"
+      aria-label="Mở hoặc đóng bộ lọc kho truyện"
+    >
+      ⚙ Bộ lọc & sắp xếp{hasActiveBrowseFilters ? ` (${activeFilterChips.length} đang áp dụng)` : ''}
+    </button>
 
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
       <a
@@ -1053,7 +1363,7 @@ export const BrowsePage: FC<{
       </a>
     </div>
 
-    <form method="get" action="/browse" class="card browse-filter-grid" style="margin-bottom:20px;">
+    <form id="browse-filter-form" method="get" action="/browse" class={`card browse-filter-grid browse-filter-form ${hasActiveBrowseFilters ? 'open' : ''}`} style="margin-bottom:20px;">
       {filters.audience && filters.audience !== 'all' && (
         <input type="hidden" name="audience" value={filters.audience} />
       )}
@@ -1062,13 +1372,21 @@ export const BrowsePage: FC<{
         <label class="muted">Từ khóa tìm kiếm</label>
         <input
           class="input"
-          name="q"
+          name="keyword"
           value={filters.q || ''}
-          placeholder={aiSearchActive ? 'Tên truyện, tác giả, cốt truyện...' : 'Tên truyện, tác giả, thẻ...'}
+          placeholder="Tên truyện, tác giả gốc, người đăng… (gõ không dấu cũng được)"
         />
       </div>
       <div>
         <label class="muted">Danh mục thể loại</label>
+        <input
+          class="input"
+          type="search"
+          placeholder="Tìm thể loại…"
+          aria-label="Tìm trong danh sách thể loại"
+          style="margin-bottom:6px;height:38px;"
+          oninput="var q=this.value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();var sel=this.nextElementSibling;Array.prototype.forEach.call(sel.options,function(o){var t=(o.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();o.hidden=Boolean(q&&t.indexOf(q)===-1&&o.value);});"
+        />
         <select name="category">
           <option value="">Tất cả danh mục</option>
           {categories.map((c) => (
@@ -1208,7 +1526,7 @@ export const BrowsePage: FC<{
             id="browse-tag-filter"
             class="input"
             placeholder="🔍 Tìm nhanh tên thẻ (ví dụ: Hệ Thống, Trọng Sinh, Sảng Văn...)..."
-            oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('#browse-tags-list a').forEach(function(a){a.style.display=(!q||(a.getAttribute('data-t')||'').indexOf(q)!==-1)?'':'none';});"
+            oninput="var norm=function(x){return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();};var q=norm(this.value.trim());document.querySelectorAll('#browse-tags-list a').forEach(function(a){a.style.display=(!q||norm(a.getAttribute('data-t')||'').indexOf(q)!==-1)?'':'none';});"
             style="margin-bottom:10px;max-width:420px;height:38px;"
           />
           <div id="browse-tags-list" style="display:flex;gap:7px;flex-wrap:wrap;">
@@ -1228,7 +1546,14 @@ export const BrowsePage: FC<{
     )}
 
     {stories.length === 0 ? (
-      <div class="card muted">Không tìm thấy truyện phù hợp với bộ lọc hiện tại.</div>
+      <div class="card">
+        <strong>Không tìm thấy truyện phù hợp.</strong>
+        <p class="muted" style="margin:6px 0 12px;">Thử bỏ bớt bộ lọc, tìm bằng tên ngắn hơn hoặc gõ không dấu.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a href="/browse" class="btn btn-primary btn-sm">Xóa tất cả bộ lọc</a>
+          <a href="/browse?sort=updated" class="btn btn-sm">Xem truyện mới cập nhật</a>
+        </div>
+      </div>
     ) : (
       <>
         <div class="grid grid-2">
@@ -1279,6 +1604,9 @@ export const RankingPage: FC<{
   period: RankingPeriodType;
   workType: 'all' | 'original' | 'translated' | 'convert';
   audience: 'all' | 'male' | 'female';
+  category?: string;
+  status?: string;
+  categories?: CategoryItem[];
   stories: RankedStoryItem[];
   topNominatedPreview?: RankedStoryItem[];
   topRatedPreview: RankedStoryItem[];
@@ -1291,6 +1619,9 @@ export const RankingPage: FC<{
   period,
   workType,
   audience,
+  category = '',
+  status = '',
+  categories = [],
   stories,
   topNominatedPreview = [],
   topRatedPreview,
@@ -1303,11 +1634,15 @@ export const RankingPage: FC<{
     period?: RankingPeriodType;
     workType?: 'all' | 'original' | 'translated' | 'convert';
     audience?: 'all' | 'male' | 'female';
+    category?: string;
+    status?: string;
   }) => {
     const nextBoard = patch.board || board;
     const nextPeriod = patch.period || period;
     const nextType = patch.workType || workType;
     const nextAud = patch.audience || audience;
+    const nextCategory = patch.category !== undefined ? patch.category : category;
+    const nextStatus = patch.status !== undefined ? patch.status : status;
     const params = new URLSearchParams();
     if (nextBoard !== 'views') params.set('board', nextBoard);
     if ((nextBoard === 'views' || nextBoard === 'nominations') && nextPeriod !== 'day') {
@@ -1315,6 +1650,8 @@ export const RankingPage: FC<{
     }
     if (nextAud !== 'all') params.set('audience', nextAud);
     if (nextType !== 'all') params.set('work_type', nextType);
+    if (nextCategory) params.set('category', nextCategory);
+    if (nextStatus) params.set('status', nextStatus);
     const qs = params.toString();
     return qs ? `/ranking?${qs}` : '/ranking';
   };
@@ -1345,7 +1682,7 @@ export const RankingPage: FC<{
   const curBoardMeta = boardTitles[board] || boardTitles.views;
 
   return (
-    <Layout title="Bảng Xếp Hạng" user={user} activePath="/ranking" unreadNotifications={unreadNotifications}>
+    <Layout title="Bảng Xếp Hạng" user={user} activePath="/ranking" unreadNotifications={unreadNotifications} description="Bảng xếp hạng truyện theo lượt đọc, đề cử, đánh giá và tủ sách." canonicalUrl="https://thegioimoiomninovel.id.vn/ranking" jsonLd={breadcrumbJsonLd(undefined, [{ name: 'Trang chủ', path: '/' }, { name: 'Bảng xếp hạng', path: '/ranking' }])}>
       <div class="section-head">
         <div>
           <h2 style="margin:0;">🏆 Bảng Xếp Hạng Thế Giới Mới</h2>
@@ -1436,7 +1773,8 @@ export const RankingPage: FC<{
         <div class="bxh-controls" style="margin-bottom:0;">
           {(board === 'views' || board === 'nominations') && (
             <div class="bxh-pill-group" role="tablist" aria-label="Thời gian xếp hạng">
-              <a href={buildRankHref({ period: 'day' })} class={`bxh-tab ${period === 'day' ? 'active' : ''}`}>📅 Theo Ngày</a>
+              <a href={buildRankHref({ period: 'hour' })} class={`bxh-tab ${period === 'hour' ? 'active' : ''}`}>🕐 1 giờ</a>
+              <a href={buildRankHref({ period: 'day' })} class={`bxh-tab ${period === 'day' ? 'active' : ''}`}>📅 24 giờ</a>
               <a href={buildRankHref({ period: 'week' })} class={`bxh-tab ${period === 'week' ? 'active' : ''}`}>📆 Theo Tuần</a>
               <a href={buildRankHref({ period: 'month' })} class={`bxh-tab ${period === 'month' ? 'active' : ''}`}>🗓 Theo Tháng</a>
               <a href={buildRankHref({ period: 'all' })} class={`bxh-tab ${period === 'all' ? 'active' : ''}`}>♾ Toàn thời gian</a>
@@ -1457,6 +1795,37 @@ export const RankingPage: FC<{
           </div>
         </div>
       </div>
+
+      <form method="get" action="/ranking" class="card" style="padding:12px 16px;margin-bottom:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:end;">
+        {board !== 'views' && <input type="hidden" name="board" value={board} />}
+        {(board === 'views' || board === 'nominations') && period !== 'day' && <input type="hidden" name="period" value={period} />}
+        {audience !== 'all' && <input type="hidden" name="audience" value={audience} />}
+        {workType !== 'all' && <input type="hidden" name="work_type" value={workType} />}
+        <div style="flex:1;min-width:190px;">
+          <label class="muted">Thể loại</label>
+          <select name="category">
+            <option value="">Tất cả thể loại</option>
+            {categories.map((cat) => (
+              <option value={cat.slug} selected={category === cat.slug}>{cat.name}</option>
+            ))}
+          </select>
+        </div>
+        <div style="flex:1;min-width:170px;">
+          <label class="muted">Trạng thái</label>
+          <select name="status">
+            <option value="" selected={!status}>Tất cả trạng thái</option>
+            <option value="ongoing" selected={status === 'ongoing'}>Đang ra</option>
+            <option value="completed" selected={status === 'completed'}>Hoàn thành</option>
+            <option value="hiatus" selected={status === 'hiatus'}>Tạm ngưng</option>
+            <option value="oneshot" selected={status === 'oneshot'}>Truyện ngắn</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary" style="min-height:44px;">Áp dụng</button>
+        {(category || status) && <a href={buildRankHref({ category: '', status: '' })} class="btn" style="min-height:44px;">Xóa lọc</a>}
+        <p class="muted" style="flex-basis:100%;margin:0;font-size:0.8rem;">
+          Cách tính: bảng theo kỳ chỉ gồm truyện có lượt đọc/phiếu thật trong kỳ; bảng đánh giá dùng điểm Bayesian để truyện ít review không dễ đứng đầu; truyện metric 0 không được lấp vào bảng.
+        </p>
+      </form>
 
       <section style="margin-bottom:24px;">
         <div class="section-head" style="margin-top:0;">
@@ -1517,13 +1886,17 @@ export const RankingPage: FC<{
                     </p>
 
                     <div class="meta-row" style="font-size:0.79rem;">
-                      <span>✍ {s.author_name || 'Ẩn danh'}</span>
-                      <span>📖 {s.chapter_count} chương</span>
-                      <span>👁 {s.views.toLocaleString()} đọc</span>
-                      <span>🎫 {(s.nominations_count || 0).toLocaleString()} đề cử</span>
-                      <span>🔖 {s.bookmarks_count.toLocaleString()} tủ sách</span>
-                      <span>❤ {s.kudos_count.toLocaleString()} thích</span>
-                      <span>★ {ratingScore > 0 ? ratingScore.toFixed(1) : '—'}</span>
+                      <span>✍ {formatStoryCreatorLineVi(s)}</span>
+                      {s.chapter_count > 0 && <span>📖 {s.chapter_count.toLocaleString()} chương</span>}
+                      {s.views > 0 && <span>👁 {s.views.toLocaleString()} đọc</span>}
+                      {(s.nominations_count || 0) > 0 && (
+                        <span>🎫 {(s.nominations_count || 0).toLocaleString()} đề cử</span>
+                      )}
+                      {s.bookmarks_count > 0 && <span>🔖 {s.bookmarks_count.toLocaleString()} tủ sách</span>}
+                      {s.kudos_count > 0 && <span>❤ {s.kudos_count.toLocaleString()} thích</span>}
+                      {ratingScore > 0 && (s.review_count || 0) > 0 && (
+                        <span>★ {ratingScore.toFixed(1)} ({s.review_count} đánh giá)</span>
+                      )}
                     </div>
                   </div>
 
@@ -1547,7 +1920,7 @@ export const RankingPage: FC<{
                     ) : board === 'rating' ? (
                       <>
                         <strong style="display:block;font-size:1.22rem;color:#fbbf24;">
-                          ★ {ratingScore > 0 ? ratingScore.toFixed(1) : '0.0'}
+                          ★ {ratingScore > 0 ? ratingScore.toFixed(1) : '—'}
                         </strong>
                         <span class="muted" style="font-size:0.74rem;">
                           {s.review_count || 0} đánh giá · {s.kudos_count} thích
@@ -1610,7 +1983,7 @@ export const RankingPage: FC<{
                     {s.title}
                   </a>
                   <div class="muted" style="font-size:0.78rem;">
-                    {s.author_name} · tổng {(s.nominations_count || 0).toLocaleString()} đề cử
+                    {formatStoryCreatorLineVi(s)} · tổng {(s.nominations_count || 0).toLocaleString()} đề cử
                   </div>
                 </div>
                 <span class="pill pill-fandom">
@@ -1641,11 +2014,11 @@ export const RankingPage: FC<{
                     {s.title}
                   </a>
                   <div class="muted" style="font-size:0.78rem;">
-                    {s.author_name} · {s.review_count || 0} nhận xét · {s.views} lượt đọc
+                    {formatStoryCreatorLineVi(s)} · {s.review_count || 0} nhận xét{s.views > 0 ? ` · ${s.views.toLocaleString()} lượt đọc` : ''}
                   </div>
                 </div>
                 <span class="pill pill-warning">
-                  ★ {s.rating_avg ? Number(s.rating_avg).toFixed(1) : '0.0'}
+                  ★ {s.rating_avg ? Number(s.rating_avg).toFixed(1) : '—'}
                 </span>
               </div>
             ))
@@ -1672,7 +2045,7 @@ export const RankingPage: FC<{
                     {s.title}
                   </a>
                   <div class="muted" style="font-size:0.78rem;">
-                    {s.author_name} · {s.follows_count} theo dõi · {s.chapter_count} chương
+                    {formatStoryCreatorLineVi(s)}{s.follows_count > 0 ? ` · ${s.follows_count} theo dõi` : ''} · {s.chapter_count} chương
                   </div>
                 </div>
                 <span class="pill pill-fandom">🔖 {s.bookmarks_count}</span>
@@ -1694,12 +2067,20 @@ export const StoryDetailPage: FC<{
   chapterPagination?: import('../lib/novel-service').PaginatedChaptersResult;
   readChapterIds: Set<string>;
   lastReadChapterNum: number | null;
+  lastReadScrollPercent?: number;
+  lastReadParagraphIndex?: number | null;
+  activeTab?: 'intro' | 'toc' | 'reviews' | 'comments';
+  storyComments?: CommentRow[];
+  storyCommentPage?: CommentPage;
+  reviewEligibility?: ReviewEligibility | null;
+  storyCategories?: Array<{ id: string; slug: string; name: string }>;
+  relatedStories?: { story: StoryRow; reason: string }[];
   isFollowing: boolean;
   isBookmarked: boolean;
   hasKudos: boolean;
   reviews: ReviewRow[];
   seriesList: (SeriesRow & { position: number })[];
-  coauthors: { id: string; display_name: string; email: string }[];
+  coauthors: { id: string; display_name: string; username?: string }[];
   userCollections: CollectionRow[];
   storyCollectionIds?: Set<string>;
   similarStories?: StoryRow[];
@@ -1708,6 +2089,7 @@ export const StoryDetailPage: FC<{
   canManageChapters?: boolean;
   canDeleteStory?: boolean;
   message?: string;
+  error?: string;
 }> = ({
   user,
   unreadNotifications = 0,
@@ -1717,6 +2099,14 @@ export const StoryDetailPage: FC<{
   chapterPagination,
   readChapterIds,
   lastReadChapterNum,
+  lastReadScrollPercent = 0,
+  lastReadParagraphIndex = null,
+  activeTab = 'intro',
+  storyComments = [],
+  storyCommentPage,
+  reviewEligibility = null,
+  storyCategories = [],
+  relatedStories = [],
   isFollowing,
   isBookmarked,
   hasKudos,
@@ -1731,6 +2121,7 @@ export const StoryDetailPage: FC<{
   canManageChapters = false,
   canDeleteStory = false,
   message,
+  error,
 }) => {
   const totalChapters = chapterPagination ? chapterPagination.totalChapters : chapters.length;
   const filteredChaptersCount = chapterPagination ? chapterPagination.filteredCount : chapters.length;
@@ -1742,16 +2133,46 @@ export const StoryDetailPage: FC<{
   const firstChapterNum = chapterPagination
     ? chapterPagination.firstChapterNum
     : chapters[0]?.chapter_number || 1;
+  const tocAccess = chapterPagination ? chapterPagination.access : 'all';
+  const latestChapters = chapterPagination ? chapterPagination.latestChapters : chapters.slice(-5).reverse();
+  const lastChapterNum = chapterPagination ? chapterPagination.lastChapterNum : totalChapters;
+  const overallProgressPercent =
+    lastReadChapterNum && totalChapters > 0
+      ? Math.max(0, Math.min(100, (((lastReadChapterNum - 1) + Math.max(0, Math.min(100, lastReadScrollPercent)) / 100) / totalChapters) * 100))
+      : 0;
+  const reviewDistribution = [5, 4, 3, 2, 1].map((score) => ({
+    score,
+    count: reviews.filter((r) => Number(r.rating_score) === score).length,
+  }));
+  const reviewAverage = reviews.length
+    ? reviews.reduce((sum, r) => sum + Number(r.rating_score || 0), 0) / reviews.length
+    : 0;
+  const reviewBayesian = reviews.length ? (reviewAverage * reviews.length + 3.5 * 5) / (reviews.length + 5) : 0;
+  const topStoryComments = storyComments.filter((c) => !c.parent_id);
+  const storyCommentReplies = new Map<string, CommentRow[]>();
+  for (const c of storyComments) {
+    if (c.parent_id) {
+      const arr = storyCommentReplies.get(c.parent_id) || [];
+      arr.push(c);
+      storyCommentReplies.set(c.parent_id, arr);
+    }
+  }
 
-  const buildTocUrl = (p: number, overrides?: { sort?: 'asc' | 'desc'; q?: string }) => {
+  const buildTocUrl = (
+    p: number,
+    overrides?: { sort?: 'asc' | 'desc'; q?: string; access?: string; focus?: number }
+  ) => {
     const sp = new URLSearchParams();
+    sp.set('tab', 'toc');
     const s = overrides?.sort ?? tocSort;
     const qVal = overrides?.q ?? tocQ;
+    const accessVal = overrides?.access ?? tocAccess;
     if (p > 1) sp.set('page', String(p));
     if (s === 'desc') sp.set('sort', 'desc');
     if (qVal) sp.set('q', qVal);
-    const qs = sp.toString();
-    return `/story/${story.slug}${qs ? `?${qs}` : ''}#story-toc`;
+    if (accessVal && accessVal !== 'all') sp.set('access', accessVal);
+    if (overrides?.focus) sp.set('focus', String(overrides.focus));
+    return `/story/${story.slug}?${sp.toString()}#story-toc`;
   };
 
   const tocWindowPages: (number | 'ellipsis')[] = (() => {
@@ -1767,21 +2188,55 @@ export const StoryDetailPage: FC<{
     return out;
   })();
 
+  const ownReview = user ? reviews.find((review) => review.user_id === user.id) : undefined;
   return (
-  <Layout title={story.title} user={user} unreadNotifications={unreadNotifications}>
+  <Layout
+    title={story.seo_title || story.title}
+    user={user}
+    unreadNotifications={unreadNotifications}
+    description={story.seo_description || story.summary}
+    canonicalUrl={`https://thegioimoiomninovel.id.vn/story/${story.slug}`}
+    ogImage={story.cover_url}
+    ogType="book"
+    preloadImage={story.cover_url}
+    noIndex={Boolean(!story.is_published || (story.moderation_status && story.moderation_status !== 'visible'))}
+    jsonLd={[
+      storyJsonLd(undefined, story, tags),
+      breadcrumbJsonLd(undefined, [
+        { name: 'Trang chủ', path: '/' },
+        ...(story.category_name && story.category_slug ? [{ name: story.category_name, path: `/browse?category=${story.category_slug}` }] : []),
+        { name: story.title, path: `/story/${story.slug}` },
+      ]),
+    ]}
+  >
+    <nav aria-label="Đường dẫn" class="muted" style="margin:14px 0 10px;font-size:0.86rem;">
+      <a href="/">Trang chủ</a>{' / '}
+      {story.category_name && story.category_slug ? <><a href={`/browse?category=${story.category_slug}`}>{story.category_name}</a>{' / '}</> : null}
+      <span aria-current="page">{story.title}</span>
+    </nav>
     {message && (
       <div class="card" style="margin-top:16px;border-color:var(--success);">
         ✓ {message}
+      </div>
+    )}
+    {error && (
+      <div class="card" style="margin-top:16px;border-color:var(--danger);color:var(--danger);">
+        {error}
       </div>
     )}
     <section class="story-banner">
       <div style="display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start;">
         <div class="story-cover-wrap" style="width:185px;height:265px;">
           {story.cover_url ? (
-            <img src={story.cover_url} alt={story.title} class="story-cover" />
+            <img {...coverImageAttrs(story.cover_url, true)!} alt={`Bìa truyện ${story.title}`} class="story-cover" />
           ) : (
-            <div class="story-cover" style="font-size:2.6rem;">
-              <span>{story.title.slice(0, 2).toUpperCase()}</span>
+            <div
+              class="story-cover story-cover-placeholder"
+              style={`background:linear-gradient(145deg,hsl(${storyCoverHue(story)} 58% 34%),hsl(${(storyCoverHue(story) + 48) % 360} 62% 18%));`}
+              role="img"
+              aria-label={`Bìa truyện ${story.title}`}
+            >
+              <span class="story-cover-placeholder-title">{story.title}</span>
               <span class="story-cover-sub">{story.category_name || 'THẾ GIỚI MỚI'}</span>
             </div>
           )}
@@ -1797,35 +2252,61 @@ export const StoryDetailPage: FC<{
             </span>
             <span class={`pill pill-rating-${story.rating}`}>Độ tuổi: {formatRatingShortVi(story.rating)}</span>
             <span class="pill">Trạng thái: {formatStoryStatusVi(story.status)}</span>
-            {story.category_name && <span class="pill pill-fandom">{story.category_name}</span>}
+            {storyCategories.length ? storyCategories.map((category) => <a href={`/browse?category=${category.slug}`} class="pill pill-fandom">{category.name}</a>) : story.category_name && (story.category_slug ? <a href={`/browse?category=${story.category_slug}`} class="pill pill-fandom">{story.category_name}</a> : <span class="pill pill-fandom">{story.category_name}</span>)}
           </div>
           <h1 style="margin:0 0 6px;font-size:clamp(1.5rem,2.6vw,2.1rem);">{story.title}</h1>
           <div class="muted" style="margin-bottom:10px;">
-            {story.original_author && story.work_type !== 'convert' && story.work_type !== 'translated' ? (
+            {story.original_author && (
               <>
-                Tác giả: <strong style="color:var(--text);">{story.original_author}</strong> · Người đăng:{' '}
-                <strong style="color:var(--text);">{story.author_name}</strong>
+                Tác giả gốc: <strong style="color:var(--text);">{story.original_author}</strong>
+                {' · '}
               </>
+            )}
+            {story.work_type === 'original' && !story.original_author ? 'Tác giả: ' : 'Người đăng: '}
+            {story.author_username ? (
+              <a href={`/u/${story.author_username}`} style="font-weight:700;color:var(--accent);">
+                {story.author_name}
+              </a>
             ) : (
-              <>
-                {formatWorkCreatorLabelVi(story.work_type)}: <strong style="color:var(--text);">{story.author_name}</strong>
-                {(story.work_type === 'convert' || story.work_type === 'translated') && story.original_author
-                  ? ` · Tác giả gốc: ${story.original_author}`
-                  : ''}
-              </>
+              <strong style="color:var(--text);">{story.author_name}</strong>
             )}
             {coauthors.length > 0 && ` · Đồng tác giả: ${coauthors.map((c) => c.display_name).join(', ')}`}
           </div>
           <div class="stat-strip">
-            <div class="stat-tile"><strong>{story.chapter_count}</strong><span>Chương</span></div>
-            <div class="stat-tile"><strong>{story.word_count.toLocaleString()}</strong><span>Số từ</span></div>
-            <div class="stat-tile"><strong>{story.views}</strong><span>Lượt đọc</span></div>
-            <div class="stat-tile">
-              <strong id="stat-nominations-val">{(story.nominations_count || 0).toLocaleString()}</strong>
-              <span>Phiếu đề cử</span>
-            </div>
-            <div class="stat-tile"><strong>{story.kudos_count}</strong><span>Yêu thích</span></div>
-            <div class="stat-tile"><strong>★ {story.rating_avg ? story.rating_avg.toFixed(1) : '—'}</strong><span>Đánh giá</span></div>
+            <div class="stat-tile"><strong>{story.chapter_count.toLocaleString()}</strong><span>Chương</span></div>
+            {story.word_count > 0 && (
+              <div class="stat-tile"><strong>{story.word_count.toLocaleString()}</strong><span>Số từ</span></div>
+            )}
+            {story.views > 0 && (
+              <div class="stat-tile"><strong>{story.views.toLocaleString()}</strong><span>Lượt đọc</span></div>
+            )}
+            {(story.nominations_count || 0) > 0 && (
+              <div class="stat-tile">
+                <strong id="stat-nominations-val">{(story.nominations_count || 0).toLocaleString()}</strong>
+                <span>Phiếu đề cử</span>
+              </div>
+            )}
+            {story.kudos_count > 0 && (
+              <div class="stat-tile"><strong>{story.kudos_count.toLocaleString()}</strong><span>Yêu thích</span></div>
+            )}
+            {story.follows_count > 0 && (
+              <div class="stat-tile"><strong>{story.follows_count.toLocaleString()}</strong><span>Theo dõi</span></div>
+            )}
+            {story.bookmarks_count > 0 && (
+              <div class="stat-tile"><strong>{story.bookmarks_count.toLocaleString()}</strong><span>Tủ sách</span></div>
+            )}
+            {reviews.length > 0 && (
+              <div class="stat-tile">
+                <strong>★ {reviewAverage.toFixed(1)}</strong>
+                <span>Đánh giá ({reviews.length})</span>
+              </div>
+            )}
+            {(story.last_chapter_at || story.updated_at) && (
+              <div class="stat-tile">
+                <strong style="font-size:0.92rem;">{formatRelativeTimeVi(story.last_chapter_at || story.updated_at)}</strong>
+                <span>Cập nhật</span>
+              </div>
+            )}
           </div>
           {seriesList.length > 0 && (
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
@@ -1836,7 +2317,7 @@ export const StoryDetailPage: FC<{
               ))}
             </div>
           )}
-          <p style="margin:0 0 14px;white-space:pre-line;">{story.summary}</p>
+          <p class="detail-summary" style="margin:0 0 14px;white-space:pre-line;">{story.summary}</p>
 
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;">
             {tags.map((t) => (
@@ -1850,10 +2331,12 @@ export const StoryDetailPage: FC<{
             {totalChapters > 0 && (
               <>
                 <a
-                  href={`/story/${story.slug}/chapter/${lastReadChapterNum || firstChapterNum}`}
+                  href={`/story/${story.slug}/chapter/${lastReadChapterNum || firstChapterNum}${lastReadChapterNum ? '?resume=1' : ''}`}
                   class="btn btn-primary"
                 >
-                  {lastReadChapterNum ? `Đọc tiếp Chương ${lastReadChapterNum}` : 'Đọc từ Chương 1'}
+                  {lastReadChapterNum
+                    ? `Đọc tiếp Chương ${lastReadChapterNum}${overallProgressPercent > 0 ? ` · ${overallProgressPercent.toFixed(1)}%` : ''}`
+                    : `Đọc từ Chương ${firstChapterNum}`}
                 </a>
                 <a
                   href={`/story/${story.slug}/chapter/${lastReadChapterNum || firstChapterNum}?autoplay_tts=1`}
@@ -1869,6 +2352,9 @@ export const StoryDetailPage: FC<{
                 </a>
               </>
             )}
+            <button type="button" class="btn" onclick="shareStoryDetail()">
+              ↗ Chia sẻ
+            </button>
             <button
               type="button"
               id="btn-open-nominate"
@@ -1915,15 +2401,17 @@ export const StoryDetailPage: FC<{
             ) : (
               <a href="/auth" class="btn">Đăng nhập để Theo dõi & Lưu Tủ sách</a>
             )}
+            {totalChapters > 0 && (
+              <form action={`/api/stories/${story.slug}/export/epub`} method="get" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;" title="Chỉ xuất chương bạn có quyền đọc; tối đa 200 chương mỗi lần">
+                <label class="muted" style="font-size:0.82rem;">EPUB từ <input name="from" type="number" min="1" max={Math.max(1,totalChapters)} defaultValue="1" class="input" style="width:72px;min-height:34px;padding:5px 8px;" /></label>
+                <label class="muted" style="font-size:0.82rem;">đến <input name="to" type="number" min="1" max={Math.max(1,totalChapters)} defaultValue={Math.min(totalChapters, 200)} class="input" style="width:72px;min-height:34px;padding:5px 8px;" /></label>
+                <button type="submit" class="btn btn-sm">⬇ Tải EPUB</button>
+              </form>
+            )}
             {user && isAdminRole(user.role) && (
-              <>
-                <a href={`/api/stories/${story.slug}/export/epub`} class="btn btn-sm" title="Tải sách điện tử định dạng EPUB (Chỉ Quản trị viên)">
-                  ⬇ Tải EPUB
-                </a>
-                <a href={`/api/stories/${story.slug}/export/html`} class="btn btn-sm" title="Tải bản HTML (Chỉ Quản trị viên)">
-                  ⬇ Tải HTML
-                </a>
-              </>
+              <a href={`/api/stories/${story.slug}/export/html`} class="btn btn-sm" title="Tải bản HTML (Chỉ Quản trị viên)">
+                ⬇ Tải HTML
+              </a>
             )}
             {totalChapters > 0 && (
               <button
@@ -2212,13 +2700,134 @@ export const StoryDetailPage: FC<{
       </div>
     </section>
 
-    <section class="card" id="story-toc" style="margin-top:18px;padding:16px 18px;">
+    <nav class="story-tabs" role="tablist" aria-label="Nội dung trang truyện">
+      {([
+        ['intro', 'Giới thiệu'],
+        ['toc', `Mục lục (${totalChapters.toLocaleString()})`],
+        ['reviews', `Đánh giá (${reviews.length})`],
+        ['comments', `Bình luận (${storyCommentPage?.total ?? storyComments.length})`],
+      ] as const).map(([key, label]) => (
+        <a
+          id={`story-tab-${key}`}
+          href={`/story/${story.slug}?tab=${key}${key === 'toc' ? '#story-toc' : key === 'reviews' ? '#reviews' : key === 'comments' ? '#story-comments' : ''}`}
+          class={`story-tab ${activeTab === key ? 'active' : ''}`}
+          role="tab"
+          aria-selected={activeTab === key}
+          data-story-tab={key}
+          onclick={`return switchStoryTab(event, '${key}')`}
+        >
+          {label}
+        </a>
+      ))}
+    </nav>
+
+    <section
+      class="card story-tab-panel"
+      id="story-intro"
+      data-tab-panel="intro"
+      role="tabpanel"
+      aria-labelledby="story-tab-intro"
+      hidden={activeTab !== 'intro'}
+      style="margin-top:18px;"
+    >
+      <h2 style="margin-top:0;">Giới thiệu</h2>
+      <p style="white-space:pre-line;line-height:1.85;">{story.summary || 'Chưa có giới thiệu.'}</p>
+      <div class="story-info-grid">
+        <div><span class="muted">Loại truyện</span><strong>{formatWorkTypeBadgeVi(story.work_type)}</strong></div>
+        <div><span class="muted">Trạng thái</span><strong>{formatStoryStatusVi(story.status)}</strong></div>
+        <div><span class="muted">Thể loại</span><strong>{storyCategories.length ? storyCategories.map((category) => category.name).join(', ') : story.category_name || 'Chưa phân loại'}</strong></div>
+        {story.main_characters && <div><span class="muted">Nhân vật chính</span><strong>{story.main_characters}</strong></div>}
+        <div><span class="muted">Cập nhật</span><strong>{formatRelativeTimeVi(story.last_chapter_at || story.updated_at) || 'Chưa rõ'}</strong></div>
+        {story.original_author && <div><span class="muted">Tác giả gốc</span><strong>{story.original_author}</strong></div>}
+        <div>
+          <span class="muted">Người đăng</span>
+          {story.author_username ? (
+            <a href={`/u/${story.author_username}`} style="font-weight:700;color:var(--accent);">{story.author_name}</a>
+          ) : (
+            <strong>{story.author_name}</strong>
+          )}
+        </div>
+      </div>
+
+      {latestChapters.length > 0 && (
+        <div style="margin-top:18px;">
+          <div class="section-head" style="margin-top:0;">
+            <h3 style="margin:0;">Chương mới nhất</h3>
+            <a href={`/story/${story.slug}?tab=toc&sort=desc#story-toc`} class="muted" style="font-size:0.82rem;text-decoration:underline;">
+              Xem mục lục →
+            </a>
+          </div>
+          <div class="grid" style="gap:7px;">
+            {latestChapters.map((ch) => (
+              <a href={`/story/${story.slug}/chapter/${ch.chapter_number}`} class="latest-chapter-row">
+                <span><strong>C.{ch.chapter_number}</strong> {ch.title}</span>
+                <span class="muted">{formatRelativeTimeVi(ch.published_at)}</span>
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {relatedStories.length > 0 && (
+        <div style="margin-top:22px;">
+          <div class="section-head" style="margin-top:0;">
+            <h3 style="margin:0;">Truyện liên quan</h3>
+          </div>
+          <div class="grid grid-2">
+            {relatedStories.map((item) => (
+              <div>
+                <span class="pill pill-fandom" style="margin-bottom:6px;">{item.reason}</span>
+                <StoryCard story={item.story} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    {similarStories.length > 0 && (
+      <section style="margin-top:22px;">
+        <div class="section-head">
+          <h3 style="margin:0;">✨ Truyện Cùng Gu &amp; Tương Đồng Cốt Truyện</h3>
+        </div>
+        <div class="grid grid-2">
+          {similarStories.map((sim) => (
+            <StoryCard story={sim} />
+          ))}
+        </div>
+      </section>
+    )}
+    <section class="card" style="margin-top:18px;">
+      <details>
+        <summary style="cursor:pointer;font-weight:600;" class="muted">
+          ⚑ Báo cáo vi phạm / Bản quyền DMCA
+        </summary>
+        <form action="/api/reports" method="post" class="grid" style="gap:8px;margin-top:10px;">
+          <input type="hidden" name="target_type" value="story" />
+          <input type="hidden" name="target_id" value={story.id} />
+          <input type="hidden" name="redirect_to" value={`/story/${story.slug}`} />
+          <textarea name="reason" rows={2} required minlength={5} placeholder="Mô tả lý do báo cáo vi phạm hoặc yêu cầu DMCA..." />
+          <div>
+            <button type="submit" class="btn btn-danger btn-sm">Gửi báo cáo tới Ban Quản Trị</button>
+          </div>
+        </form>
+      </details>
+    </section>
+    </section>
+
+    <section
+      class="card story-tab-panel"
+      id="story-toc"
+      data-tab-panel="toc"
+      role="tabpanel"
+      aria-labelledby="story-tab-toc"
+      hidden={activeTab !== 'toc'}
+      style="margin-top:18px;padding:16px 18px;"
+    >
       <div class="toc-head">
         <div class="toc-title-wrap">
           <h3 style="margin:0;font-size:1.08rem;">📑 Mục lục ({totalChapters.toLocaleString()} chương)</h3>
           {lastReadChapterNum && (
             <a
-              href={`/story/${story.slug}/chapter/${lastReadChapterNum}`}
+              href={`/story/${story.slug}/chapter/${lastReadChapterNum}?resume=1`}
               class="pill"
               style="border-color:var(--accent);color:var(--accent);font-size:0.75rem;"
             >
@@ -2228,54 +2837,66 @@ export const StoryDetailPage: FC<{
         </div>
         {totalChapters > 0 && (
           <div class="toc-controls">
-            {tocTotalPages > 1 || tocQ ? (
-              <form
-                action={`/story/${story.slug}#story-toc`}
-                method="get"
-                style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0;"
-              >
-                {tocSort === 'desc' && <input type="hidden" name="sort" value="desc" />}
-                <input
-                  type="search"
-                  name="q"
-                  value={tocQ}
-                  class="input toc-search"
-                  placeholder="🔍 Tìm số / tên chương..."
-                />
-                <button type="submit" class="btn btn-sm" style="padding:4px 9px;min-height:32px;font-size:0.78rem;">
-                  Tìm
-                </button>
-                {tocQ && (
-                  <a href={buildTocUrl(1, { q: '' })} class="btn btn-sm" style="padding:4px 8px;min-height:32px;font-size:0.78rem;">
-                    ✕
-                  </a>
-                )}
-              </form>
-            ) : (
-              chapters.length > 6 && (
-                <input
-                  type="search"
-                  id="toc-filter-input"
-                  class="input toc-search"
-                  placeholder="🔍 Tìm số / tên chương..."
-                  oninput="filterOmniToc()"
-                />
-              )
-            )}
-            {tocTotalPages > 1 ? (
-              <a
-                href={buildTocUrl(1, { sort: tocSort === 'asc' ? 'desc' : 'asc' })}
-                class="btn btn-sm"
-                style="padding:4px 9px;min-height:32px;font-size:0.78rem;"
-              >
-                {tocSort === 'desc' ? '⇅ Cũ nhất' : '⇅ Mới nhất'}
+            <form
+              action={`/story/${story.slug}#story-toc`}
+              method="get"
+              style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0;"
+            >
+              <input type="hidden" name="tab" value="toc" />
+              {tocSort === 'desc' && <input type="hidden" name="sort" value="desc" />}
+              <input
+                type="search"
+                name="q"
+                value={tocQ}
+                class="input toc-search"
+                placeholder="🔍 Tìm số / tên chương (không dấu)..."
+                aria-label="Tìm chương theo số hoặc tên"
+              />
+              <select name="access" class="input" style="width:auto;min-height:36px;padding:5px 8px;font-size:0.8rem;" aria-label="Lọc quyền đọc chương">
+                <option value="all" selected={tocAccess === 'all'}>Tất cả chương</option>
+                <option value="free" selected={tocAccess === 'free'}>Miễn phí</option>
+                <option value="locked" selected={tocAccess === 'locked'}>Có khóa</option>
+                <option value="vip" selected={tocAccess === 'vip'}>Thành viên/VIP</option>
+                <option value="password" selected={tocAccess === 'password'}>Mật khẩu</option>
+              </select>
+              <button type="submit" class="btn btn-sm" style="padding:4px 9px;min-height:36px;font-size:0.78rem;">
+                Lọc
+              </button>
+              {(tocQ || tocAccess !== 'all') && (
+                <a href={buildTocUrl(1, { q: '', access: 'all' })} class="btn btn-sm" style="padding:4px 8px;min-height:36px;font-size:0.78rem;">
+                  ✕ Xóa lọc
+                </a>
+              )}
+            </form>
+            <form
+              method="get"
+              action={`/story/${story.slug}#story-toc`}
+              style="display:inline-flex;gap:6px;align-items:center;margin:0;"
+              onsubmit={`return jumpToStoryChapter(event, '${story.slug}')`}
+            >
+              <input type="hidden" name="tab" value="toc" />
+              <input
+                type="number"
+                name="focus"
+                min={firstChapterNum}
+                max={lastChapterNum}
+                class="input"
+                placeholder="Nhảy tới C."
+                aria-label="Nhảy tới số chương"
+                style="width:104px;min-height:36px;padding:5px 8px;font-size:0.8rem;"
+              />
+              <button type="submit" class="btn btn-sm" style="min-height:36px;">Nhảy</button>
+            </form>
+            <a href={buildTocUrl(1, { sort: tocSort === 'asc' ? 'desc' : 'asc' })} class="btn btn-sm" style="padding:4px 9px;min-height:36px;font-size:0.78rem;">
+              {tocSort === 'desc' ? '⇅ Cũ nhất trước' : '⇅ Mới nhất trước'}
+            </a>
+            <a href={`/story/${story.slug}/chapter/${lastChapterNum}`} class="btn btn-sm" style="min-height:36px;">
+              Chương mới nhất
+            </a>
+            {lastReadChapterNum && (
+              <a href={buildTocUrl(1, { q: '', access: 'all', focus: lastReadChapterNum })} class="btn btn-sm" style="min-height:36px;">
+                Tới chương đang đọc
               </a>
-            ) : (
-              chapters.length > 1 && (
-                <button type="button" id="toc-sort-btn" class="btn btn-sm" onclick="toggleOmniTocSort()" style="padding:4px 9px;min-height:32px;font-size:0.78rem;">
-                  ⇅ Mới nhất
-                </button>
-              )
             )}
             {chapters.length > 12 && (
               <button type="button" id="toc-expand-btn" class="btn btn-sm" onclick="toggleOmniTocExpand()" style="padding:4px 9px;min-height:32px;font-size:0.78rem;">
@@ -2291,10 +2912,23 @@ export const StoryDetailPage: FC<{
         )}
       </div>
 
+      {latestChapters.length > 0 && (
+        <div class="latest-chapters-strip" aria-label="Chương mới nhất">
+          <strong>Chương mới nhất:</strong>
+          {latestChapters.map((ch) => (
+            <a href={`/story/${story.slug}/chapter/${ch.chapter_number}`} class="pill">
+              C.{ch.chapter_number}
+              {ch.is_vip ? ' · VIP' : ''}
+              {ch.password_hash ? ' · 🔒' : ''}
+            </a>
+          ))}
+        </div>
+      )}
+
       {totalChapters === 0 ? (
         <p class="muted" style="margin:0;font-size:0.88rem;">Truyện chưa có chương nào.</p>
       ) : chapters.length === 0 ? (
-        <p class="muted" style="margin:8px 0 0;font-size:0.88rem;">Không tìm thấy chương nào khớp với từ khóa "{tocQ}".</p>
+        <p class="muted" style="margin:8px 0 0;font-size:0.88rem;">Không tìm thấy chương nào khớp bộ lọc hiện tại.</p>
       ) : (
         <>
           {tocTotalPages > 1 && !tocQ ? (
@@ -2367,7 +3001,9 @@ export const StoryDetailPage: FC<{
                       {isRead && <span class="toc-read-mark">✓</span>}
                       <span class="toc-ch-num">C.{ch.chapter_number}</span>
                       <span class="toc-ch-title">{ch.title}</span>
-                      {Boolean(ch.is_vip) && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">Thành viên</span>}
+                      {Boolean(ch.is_vip) && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">Thành viên/VIP</span>}
+                      {ch.password_hash && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">🔒 Mật khẩu</span>}
+                      {isCurrent && <span class="pill" style="padding:1px 5px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);">Đang đọc</span>}
                       {!ch.is_published && (
                         <span class="pill pill-warning" style="padding:1px 5px;font-size:0.68rem;">Ẩn</span>
                       )}
@@ -2380,7 +3016,7 @@ export const StoryDetailPage: FC<{
                       >
                         🔊
                       </a>
-                      <span>{ch.views} đọc</span>
+                      {ch.views > 0 && <span>{ch.views.toLocaleString()} đọc</span>}
                       {canManageChapters && (
                         <span class="toc-manage-actions">
                           <a href={`/studio/chapter/${ch.id}`} class="toc-mini-btn" title="Chỉnh sửa chương">
@@ -2439,37 +3075,17 @@ export const StoryDetailPage: FC<{
       )}
     </section>
 
-    {user && userCollections.length > 0 && (
-      <section class="card" style="margin-top:18px;">
-        <h3 style="margin-top:0;">Thêm truyện vào Bộ Sưu Tập của bạn</h3>
-        <form
-          action="/api/collections/items"
-          method="post"
-          class="grid grid-3"
-          style="align-items:end;"
-        >
-          <input type="hidden" name="story_id" value={story.id} />
-          <input type="hidden" name="redirect_to" value={`/story/${story.slug}`} />
-          <div>
-            <label class="muted">Chọn bộ sưu tập</label>
-            <select name="collection_id">
-              {userCollections.map((col) => (
-                <option value={col.id}>{col.title}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label class="muted">Lời bình tuyển chọn (tùy chọn)</label>
-            <input class="input" name="curator_note" placeholder="Vì sao bạn đề cử truyện này?" />
-          </div>
-          <button type="submit" class="btn btn-primary">+ Thêm vào bộ sưu tập</button>
-        </form>
-      </section>
-    )}
-
-    <section class="card" id="reviews" style="margin-top:18px;">
+    <section
+      class="card story-tab-panel"
+      id="reviews"
+      data-tab-panel="reviews"
+      role="tabpanel"
+      aria-labelledby="story-tab-reviews"
+      hidden={activeTab !== 'reviews'}
+      style="margin-top:18px;"
+    >
       <div class="section-head" style="margin-top:0;">
-        <h2>Đánh giá truyện ({reviews.length}) · ★ {story.rating_avg ? story.rating_avg.toFixed(1) : '0.0'}</h2>
+        <h2>Đánh giá truyện ({reviews.length})</h2>
         {reviews.length > 1 && (
           <div style="display:inline-flex;gap:6px;align-items:center;">
             <button
@@ -2493,21 +3109,50 @@ export const StoryDetailPage: FC<{
           </div>
         )}
       </div>
+      {reviews.length > 0 ? (
+        <div class="review-summary">
+          <div class="review-summary-score">
+            <strong>★ {reviewAverage.toFixed(1)}</strong>
+            <span class="muted">{reviews.length} đánh giá · điểm tin cậy {reviewBayesian.toFixed(2)}</span>
+          </div>
+          <div class="review-distribution" aria-label="Phân bố sao đánh giá">
+            {reviewDistribution.map((item) => (
+              <div class="review-distribution-row">
+                <span>{item.score}★</span>
+                <span class="review-distribution-bar">
+                  <span style={`width:${reviews.length ? Math.round((item.count / reviews.length) * 100) : 0}%;`} />
+                </span>
+                <span class="muted">{item.count}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p class="muted">Chưa có đánh giá nào nên chưa hiển thị điểm sao.</p>
+      )}
       {user ? (
         <form action={`/api/stories/${story.id}/reviews`} method="post" class="grid" style="gap:10px;margin-bottom:16px;">
+          {reviewEligibility ? (
+            <p class="muted" style="margin:0;">
+              Tiến độ đọc của bạn: {reviewEligibility.chaptersRead}/{reviewEligibility.totalChapters} chương
+              ({reviewEligibility.progressPercent}%). Điều kiện mềm: đọc ít nhất {reviewEligibility.requiredChapters} chương
+              {reviewEligibility.hasExistingReview ? ' — bạn đang sửa đánh giá cũ nên luôn được phép.' : reviewEligibility.eligible ? ' — bạn đã đủ điều kiện.' : ' — hãy đọc thêm để đánh giá đáng tin hơn.'}
+            </p>
+          ) : null}
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <select name="rating_score" style="width:160px;">
-              <option value="5">★★★★★ (5 sao)</option>
-              <option value="4">★★★★☆ (4 sao)</option>
-              <option value="3">★★★☆☆ (3 sao)</option>
-              <option value="2">★★☆☆☆ (2 sao)</option>
-              <option value="1">★☆☆☆☆ (1 sao)</option>
+              {[5,4,3,2,1].map((score) => (
+                <option value={score} selected={(ownReview?.rating_score || 5) === score}>{'★'.repeat(score)} ({score} sao)</option>
+              ))}
             </select>
-            <input class="input" name="title" placeholder="Tiêu đề đánh giá (tùy chọn)" style="flex:1;" />
+            <input class="input" name="title" value={ownReview?.title || ''} placeholder="Tiêu đề đánh giá (tùy chọn)" style="flex:1;" />
           </div>
-          <textarea name="body" rows={3} required minlength={5} placeholder="Viết cảm nhận chi tiết của bạn về tác phẩm..." />
-          <div>
-            <button type="submit" class="btn btn-primary btn-sm">Gửi / Cập nhật đánh giá</button>
+          <textarea name="body" rows={3} required minlength={5} placeholder="Viết cảm nhận chi tiết của bạn về tác phẩm...">{ownReview?.body || ''}</textarea>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+            <label class="muted"><input type="checkbox" name="is_spoiler" value="1" checked={Boolean(ownReview?.is_spoiler)} /> Đánh giá có spoiler</label>
+            <button type="submit" class="btn btn-primary btn-sm" disabled={Boolean(reviewEligibility && !reviewEligibility.eligible)}>
+              {ownReview ? 'Cập nhật đánh giá' : 'Gửi đánh giá'}
+            </button>
           </div>
         </form>
       ) : (
@@ -2544,7 +3189,15 @@ export const StoryDetailPage: FC<{
                     <span class="pill">{'★'.repeat(r.rating_score)} ({r.rating_score}/5)</span>
                   </div>
                 </div>
-                <p style="margin:0 0 10px;white-space:pre-line;">{r.body}</p>
+                {r.is_spoiler ? (
+                  <div style="margin-bottom:10px;">
+                    <button type="button" class="btn btn-sm" onclick="revealOmniSpoiler(this)">⚠ Spoiler — bấm để hiện</button>
+                    <p data-spoiler-body style="margin:6px 0;white-space:pre-line;filter:blur(6px);user-select:none;">{r.body}</p>
+                  </div>
+                ) : <p style="margin:0 0 10px;white-space:pre-line;">{r.body}</p>}
+                {(r.chapters_read_at_review || r.progress_percent) ? (
+                  <p class="muted" style="font-size:.78rem;">Đã đọc {r.chapters_read_at_review || 0} chương ({r.progress_percent || 0}%) khi đánh giá{r.updated_at ? ` · sửa ${String(r.updated_at).slice(0, 10)}` : ''}</p>
+                ) : null}
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <button
                     type="button"
@@ -2581,39 +3234,138 @@ export const StoryDetailPage: FC<{
       )}
     </section>
 
-    {similarStories.length > 0 && (
-      <section style="margin-top:22px;">
-        <div class="section-head">
-          <h3 style="margin:0;">✨ Truyện Cùng Gu &amp; Tương Đồng Cốt Truyện</h3>
-        </div>
-        <div class="grid grid-2">
-          {similarStories.map((sim) => (
-            <StoryCard story={sim} />
-          ))}
-        </div>
-      </section>
-    )}
-
-    <section class="card" style="margin-top:18px;">
-      <details>
-        <summary style="cursor:pointer;font-weight:600;" class="muted">
-          ⚑ Báo cáo vi phạm / Bản quyền DMCA
-        </summary>
-        <form action="/api/reports" method="post" class="grid" style="gap:8px;margin-top:10px;">
-          <input type="hidden" name="target_type" value="story" />
-          <input type="hidden" name="target_id" value={story.id} />
-          <input type="hidden" name="redirect_to" value={`/story/${story.slug}`} />
-          <textarea name="reason" rows={2} required minlength={5} placeholder="Mô tả lý do báo cáo vi phạm hoặc yêu cầu DMCA..." />
-          <div>
-            <button type="submit" class="btn btn-danger btn-sm">Gửi báo cáo tới Ban Quản Trị</button>
+    <section
+      class="card story-tab-panel"
+      id="story-comments"
+      data-tab-panel="comments"
+      role="tabpanel"
+      aria-labelledby="story-tab-comments"
+      hidden={activeTab !== 'comments'}
+      style="margin-top:18px;"
+    >
+      <div class="section-head" style="margin-top:0;">
+        <h2>Bình luận truyện ({storyCommentPage?.total ?? storyComments.length})</h2>
+        <span style="display:flex;gap:6px;flex-wrap:wrap;">
+          <a class={`btn btn-sm ${storyCommentPage?.sort !== 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}?tab=comments&comment_sort=best#story-comments`}>Hay nhất</a>
+          <a class={`btn btn-sm ${storyCommentPage?.sort === 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}?tab=comments&comment_sort=newest#story-comments`}>Mới nhất</a>
+        </span>
+      </div>
+      {user ? (
+        <form action={`/api/stories/${story.id}/comments`} method="post" class="grid" style="gap:8px;margin-bottom:16px;">
+          <input type="hidden" name="redirect_to" value={`/story/${story.slug}?tab=comments#story-comments`} />
+          <textarea name="body" rows={3} required placeholder="Viết bình luận về truyện này..." />
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="display:flex;gap:12px;flex-wrap:wrap;">
+              <label class="muted" style="font-size:0.84rem;"><input type="checkbox" name="is_private" value="1" /> Riêng tư</label>
+              <label class="muted" style="font-size:0.84rem;"><input type="checkbox" name="is_spoiler" value="1" /> Spoiler</label>
+            </span>
+            <button type="submit" class="btn btn-primary btn-sm">Gửi bình luận</button>
           </div>
         </form>
-      </details>
+      ) : (
+        <p class="muted"><a href="/auth" style="text-decoration:underline;">Đăng nhập</a> để bình luận.</p>
+      )}
+      {topStoryComments.length === 0 ? (
+        <p class="muted">Chưa có bình luận truyện nào.</p>
+      ) : (
+        <div class="grid" style="gap:10px;">
+          {topStoryComments.map((cmt) => (
+            <div class="comment-item">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <strong>{cmt.author_name} {cmt.is_private ? '🔒' : ''}</strong>
+                <span class="muted" style="font-size:0.78rem;">{cmt.created_at}</span>
+              </div>
+              <CommentBody comment={cmt} />
+              <CommentActions comment={cmt} user={user} />
+              {(storyCommentReplies.get(cmt.id) || []).map((rep) => (
+                <div class="comment-item comment-reply" style="margin-top:6px;">
+                  <strong>{rep.author_name}</strong>
+                  <CommentBody comment={rep} />
+                  <CommentActions comment={rep} user={user} />
+                </div>
+              ))}
+              {user && (
+                <form action={`/api/stories/${story.id}/comments`} method="post" style="display:flex;gap:6px;margin-top:8px;">
+                  <input type="hidden" name="parent_id" value={cmt.id} />
+                  <input type="hidden" name="redirect_to" value={`/story/${story.slug}?tab=comments#story-comments`} />
+                  <input class="input" name="body" required placeholder="Trả lời bình luận này..." style="padding:6px 10px;" />
+                  <label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" value="1" /> Spoiler</label>
+                  <button type="submit" class="btn btn-sm">Trả lời</button>
+                </form>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {storyCommentPage && storyCommentPage.totalPages > 1 ? (
+        <nav style="display:flex;gap:8px;justify-content:center;margin-top:16px;">
+          {storyCommentPage.page > 1 ? <a class="btn btn-sm" href={`/story/${story.slug}?tab=comments&comment_sort=${storyCommentPage.sort}&comment_page=${storyCommentPage.page - 1}#story-comments`}>← Trước</a> : null}
+          <span class="pill">Trang {storyCommentPage.page}/{storyCommentPage.totalPages}</span>
+          {storyCommentPage.page < storyCommentPage.totalPages ? <a class="btn btn-sm" href={`/story/${story.slug}?tab=comments&comment_sort=${storyCommentPage.sort}&comment_page=${storyCommentPage.page + 1}#story-comments`}>Sau →</a> : null}
+        </nav>
+      ) : null}
     </section>
 
+    <script dangerouslySetInnerHTML={{ __html: COMMENT_ACTIONS_SCRIPT }} />
     <script
       dangerouslySetInnerHTML={{
         __html: `
+window.switchStoryTab = function(event, key) {
+  if (event) event.preventDefault();
+  var tabs = document.querySelectorAll('[data-story-tab]');
+  var panels = document.querySelectorAll('[data-tab-panel]');
+  tabs.forEach(function(tab) {
+    var active = tab.getAttribute('data-story-tab') === key;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  panels.forEach(function(panel) {
+    panel.hidden = panel.getAttribute('data-tab-panel') !== key;
+  });
+  try {
+    var url = new URL(window.location.href);
+    url.searchParams.set('tab', key);
+    url.hash = key === 'toc' ? 'story-toc' : key === 'reviews' ? 'reviews' : key === 'comments' ? 'story-comments' : '';
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  } catch(e) {}
+  return false;
+};
+window.shareStoryDetail = async function() {
+  var url = window.location.origin + window.location.pathname;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: document.title, url: url });
+      return;
+    }
+    await navigator.clipboard.writeText(url);
+    alert('Đã sao chép liên kết truyện.');
+  } catch(e) {}
+};
+window.jumpToStoryChapter = function(event, slug) {
+  var form = event && event.target;
+  var input = form ? form.querySelector('input[name="focus"]') : null;
+  var num = Math.floor(Number(input ? input.value : 0));
+  if (!num || num < 1) return false;
+  if (event && event.shiftKey) return true;
+  event.preventDefault();
+  window.location.href = '/story/' + encodeURIComponent(slug) + '/chapter/' + num;
+  return false;
+};
+(function initStoryTabFromHash() {
+  var hash = window.location.hash;
+  var key = hash === '#story-toc' ? 'toc' : hash === '#reviews' ? 'reviews' : hash === '#story-comments' || hash === '#comments' ? 'comments' : '';
+  if (key) window.switchStoryTab(null, key);
+  document.querySelectorAll('[data-story-tab]').forEach(function(tab, idx, all) {
+    tab.addEventListener('keydown', function(e) {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      var next = all[(idx + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length];
+      next.focus();
+      window.switchStoryTab(null, next.getAttribute('data-story-tab'));
+    });
+  });
+})();
+
 async function toggleAction(url, btnId, label) {
   const res = await fetch(url, { method: 'POST' });
   const data = await res.json();
@@ -2769,11 +3521,14 @@ window.sortOmniReviews = function(mode) {
 var _omniTocDesc = false;
 var _omniTocRange = 'all';
 
+function normalizeOmniSearch(value) {
+  return String(value || '').replace(/[đĐ]/g, 'd').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
 function applyOmniTocVisibility() {
   var grid = document.getElementById('toc-grid');
   if (!grid) return;
   var qEl = document.getElementById('toc-filter-input');
-  var q = qEl ? String(qEl.value || '').trim().toLowerCase() : '';
+  var q = qEl ? normalizeOmniSearch(qEl.value) : '';
   var minIdx = 1;
   var maxIdx = 999999;
   if (_omniTocRange !== 'all') {
@@ -2785,7 +3540,7 @@ function applyOmniTocVisibility() {
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i];
     var idx = Number(r.getAttribute('data-idx')) || (i + 1);
-    var hay = r.getAttribute('data-search') || '';
+    var hay = normalizeOmniSearch(r.getAttribute('data-search') || '');
     var numStr = r.getAttribute('data-num') || '';
     var matchQ = !q || hay.indexOf(q) !== -1 || numStr === q;
     var matchRange = q ? true : (idx >= minIdx && idx <= maxIdx);
@@ -2899,7 +3654,9 @@ export const ReaderPage: FC<{
   nextNum: number | null;
   totalChapters: number;
   comments: CommentRow[];
+  commentPage?: CommentPage;
   paragraphCounts: Record<number, number>;
+  ttsPreferences?: TtsPreferences | null;
   viewToken: string;
   viewConfig: {
     minReadSeconds: number;
@@ -2909,6 +3666,17 @@ export const ReaderPage: FC<{
   nominationStatus?: UserNominationStatus | null;
   canManage?: boolean;
   r2CdnUrl?: string;
+  serverProgress?: {
+    last_chapter_number: number;
+    scroll_percent: number;
+    paragraph_index: number | null;
+    paragraph_hash: string | null;
+    paragraph_offset: number;
+    listening_chapter_id?: string | null;
+    listening_chapter_number?: number | null;
+    listening_paragraph_index?: number | null;
+    listening_paragraph_id?: string | null;
+  } | null;
 }> = ({
   user,
   unreadNotifications = 0,
@@ -2918,12 +3686,15 @@ export const ReaderPage: FC<{
   nextNum,
   totalChapters,
   comments,
+  commentPage,
   paragraphCounts,
+  ttsPreferences = null,
   viewToken,
   viewConfig,
   nominationStatus = null,
   canManage = false,
   r2CdnUrl = 'https://cdn.thegioimoiomninovel.id.vn',
+  serverProgress = null,
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
   const renderedHtml = renderChapterMarkdown(chapter.content_md);
@@ -2937,10 +3708,31 @@ export const ReaderPage: FC<{
     }
   }
   return (
-    <Layout title={`${chapter.title} — ${story.title}`} user={user} unreadNotifications={unreadNotifications}>
+    <Layout
+      title={`${chapter.title} — ${story.title}`}
+      user={user}
+      unreadNotifications={unreadNotifications}
+      description={story.seo_description || story.summary}
+      canonicalUrl={`https://thegioimoiomninovel.id.vn/story/${story.slug}/chapter/${chapter.chapter_number}`}
+      ogImage={story.cover_url}
+      ogType="article"
+      noIndex={!story.is_published || !chapter.is_published || Boolean(chapter.is_vip) || Boolean(chapter.password_hash) || story.rating === 'M' || story.rating === 'E'}
+      jsonLd={[
+        chapterJsonLd(undefined, story, chapter, { locked: Boolean(chapter.is_vip || chapter.password_hash || !chapter.is_published) }),
+        breadcrumbJsonLd(undefined, [
+          { name: 'Trang chủ', path: '/' },
+          { name: story.title, path: `/story/${story.slug}` },
+          { name: `Chương ${chapter.chapter_number}`, path: `/story/${story.slug}/chapter/${chapter.chapter_number}` },
+        ]),
+      ]}
+    >
       <div class="read-progress" id="read-progress" />
+      <div class="read-progress-label" id="read-progress-label">0%</div>
       <div class="reader-shell" id="reader-shell">
-        <div style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <nav aria-label="Đường dẫn" class="muted" style="margin-bottom:8px;font-size:0.84rem;">
+          <a href="/">Trang chủ</a>{' / '}<a href={`/story/${story.slug}`}>{story.title}</a>{' / '}<span aria-current="page">Chương {chapter.chapter_number}</span>
+        </nav>
+        <div class="reader-top-actions" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <a href={`/story/${story.slug}`} class="muted">
             ← Quay lại {story.title}
           </a>
@@ -3018,9 +3810,9 @@ export const ReaderPage: FC<{
                   class="reader-tab-btn"
                   id="rt-tab-bgm"
                   onclick="toggleReaderToolPanel('bgm')"
-                  title="Đóng/mở trình phát nhạc nền"
+                  title="Tìm trong chương, nhạc nền, chia sẻ, báo lỗi và phím tắt"
                 >
-                  <span id="rt-bgm-tab-label">🎵 Nhạc nền</span>
+                  <span id="rt-bgm-tab-label">⋯ Thêm</span>
                   <span id="rt-arrow-bgm">▾</span>
                 </button>
               </div>
@@ -3092,6 +3884,34 @@ export const ReaderPage: FC<{
                     title="Chuyển đổi giữa chế độ Cuộn dọc và Lật trang"
                   >
                     📖 Lật trang
+                  </button>
+                  <select id="r-width" class="input" style="width:auto;min-height:36px;padding:5px 8px;font-size:0.82rem;" onchange="applyReaderPrefs()" aria-label="Độ rộng cột đọc">
+                    <option value="640">Cột hẹp</option>
+                    <option value="720" selected>Cột vừa</option>
+                    <option value="760">Cột rộng</option>
+                    <option value="840">Cột rất rộng</option>
+                  </select>
+                  <select id="r-align" class="input" style="width:auto;min-height:36px;padding:5px 8px;font-size:0.82rem;" onchange="applyReaderPrefs()" aria-label="Căn lề">
+                    <option value="left">Căn trái</option>
+                    <option value="justify">Căn đều</option>
+                  </select>
+                  <select id="r-bg" class="input" style="width:auto;min-height:36px;padding:5px 8px;font-size:0.82rem;" onchange="applyReaderPrefs()" aria-label="Màu nền đọc">
+                    <option value="theme">Nền theo giao diện</option>
+                    <option value="light">Sáng</option>
+                    <option value="paper">Giấy</option>
+                    <option value="sepia">Sepia</option>
+                    <option value="dark-blue">Xanh tối</option>
+                    <option value="dark">Tối</option>
+                  </select>
+                  <button type="button" id="reader-autoscroll-btn" class="btn btn-sm" onclick="toggleReaderAutoscroll()">
+                    ▶ Tự cuộn
+                  </button>
+                  <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:5px;">
+                    Tốc độ
+                    <input id="r-autoscroll-speed" type="range" min="10" max="120" step="10" value="40" oninput="applyReaderPrefs()" style="width:70px;" />
+                  </label>
+                  <button type="button" id="reader-focus-btn" class="btn btn-sm" onclick="toggleReaderFocusMode()">
+                    ◎ Tập trung
                   </button>
                   <button type="button" id="offline-save-btn" class="btn btn-sm" onclick="saveChapterOffline()">
                     📥 Lưu ngoại tuyến
@@ -3167,7 +3987,7 @@ export const ReaderPage: FC<{
                     min="0.6"
                     max="2.0"
                     step="0.1"
-                    value="1.0"
+                    value={ttsPreferences?.rate || 1}
                     oninput="onTtsPrefChange(false)"
                     style="width:68px;vertical-align:middle;"
                   />
@@ -3179,13 +3999,21 @@ export const ReaderPage: FC<{
                     type="range"
                     min="10"
                     max="100"
-                    value="100"
+                    value={Math.round((ttsPreferences?.volume || 1) * 100)}
                     oninput="onTtsPrefChange(false)"
                     style="width:66px;vertical-align:middle;"
                   />
                 </label>
-                <span class="muted" style="font-size:0.75rem;">
-                  💡 Bấm trực tiếp vào đoạn văn bất kỳ để nghe từ đoạn đó
+                <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;" title="Cao độ giọng hệ thống; giọng trực tuyến không đổi cao độ thật">
+                  🎚 Cao độ <span id="tts-pitch-label">{(ttsPreferences?.pitch || 1).toFixed(1)}</span>
+                  <input id="tts-pitch" type="range" min="0.5" max="1.8" step="0.1" value={ttsPreferences?.pitch || 1} oninput="onTtsPrefChange(false)" style="width:66px;vertical-align:middle;" />
+                </label>
+                <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:5px;">
+                  <input id="tts-continue-next" type="checkbox" checked={ttsPreferences?.continueNext !== false} onchange="onTtsPrefChange(false)" />
+                  Nghe tiếp chương sau
+                </label>
+                <span class="muted" id="tts-status" style="font-size:0.75rem;">
+                  💡 Bấm đoạn văn để nghe từ đó; vị trí nghe được lưu theo đoạn.
                 </span>
                 <button
                   type="button"
@@ -3199,6 +4027,28 @@ export const ReaderPage: FC<{
             </div>
 
             <div class="reader-tool-panel" id="rt-panel-bgm">
+              <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;width:100%;">
+                <input
+                  id="reader-find-input"
+                  type="search"
+                  class="input"
+                  placeholder="Tìm trong chương (không dấu)..."
+                  style="flex:1;min-width:190px;min-height:36px;padding:6px 10px;"
+                  onkeydown="if(event.key==='Enter'){event.preventDefault();findInReaderChapter();}"
+                />
+                <button type="button" class="btn btn-sm" onclick="findInReaderChapter()">Tìm tiếp</button>
+                <span class="muted" id="reader-find-status" style="font-size:0.78rem;"></span>
+                <button type="button" class="btn btn-sm" onclick="shareReaderChapter()">↗ Chia sẻ</button>
+                <a
+                  href={`/feedback?type=chapter&chapter_id=${encodeURIComponent(chapter.id)}&story_id=${encodeURIComponent(story.id)}&story_slug=${encodeURIComponent(story.slug)}&chapter_num=${chapter.chapter_number}`}
+                  class="btn btn-sm"
+                >
+                  🛠 Báo lỗi
+                </a>
+              </span>
+              <span class="muted" style="width:100%;font-size:0.78rem;">
+                Phím tắt: ←/→ chương hoặc trang · Space tự cuộn · F tập trung · Esc đóng mục lục/công cụ
+              </span>
               <button type="button" id="bgm-btn" class="btn btn-sm" onclick="toggleBGM()">
                 🎵 Nhạc nền: Tắt
               </button>
@@ -3252,7 +4102,7 @@ export const ReaderPage: FC<{
           </button>
         </div>
 
-        <article class="card reader-paper">
+        <article class="card reader-paper" id="reader-paper" data-reader-bg="theme">
           <header style="margin-bottom:20px;border-bottom:1px solid var(--border);padding-bottom:14px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <div class="muted" id="reader-ch-stats">
@@ -3404,6 +4254,24 @@ export const ReaderPage: FC<{
           </span>
         </div>
 
+        <nav class="reader-mobile-bar" aria-label="Điều hướng đọc trên điện thoại">
+          {prevNum ? (
+            <a id="reader-mobile-prev" href={`/story/${story.slug}/chapter/${prevNum}`} class="js-chapter-nav" data-target-ch={prevNum}>← Trước</a>
+          ) : (
+            <span class="is-disabled">← Trước</span>
+          )}
+          <button type="button" onclick="openReaderTocDrawer()">📑 Mục lục</button>
+          {nextNum ? (
+            <a id="reader-mobile-next" href={`/story/${story.slug}/chapter/${nextNum}`} class="js-chapter-nav" data-target-ch={nextNum}>Sau →</a>
+          ) : (
+            <span class="is-disabled">Mới nhất</span>
+          )}
+          <button type="button" onclick="setReaderToolbarCollapsed(false);toggleReaderToolPanel('font');">Aa Cài đặt</button>
+        </nav>
+        <button type="button" class="btn btn-primary reader-focus-exit" onclick="toggleReaderFocusMode(false)">
+          Thoát tập trung
+        </button>
+
         <div
           id="reader-nominate-box"
           class="card"
@@ -3464,8 +4332,12 @@ export const ReaderPage: FC<{
 
         <section class="card" id="comments" style="margin-top:24px;">
           <div class="section-head" style="margin-top:0;">
-            <h2 id="reader-cmts-heading">Bình luận chương ({comments.length})</h2>
-            <span class="muted">Mẹo: Bấm biểu tượng 💬 cạnh mỗi đoạn văn để bình luận theo đoạn</span>
+            <h2 id="reader-cmts-heading">Bình luận chương ({commentPage?.total ?? comments.length})</h2>
+            <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <a class={`btn btn-sm ${commentPage?.sort !== 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=best#comments`}>Hay nhất</a>
+              <a class={`btn btn-sm ${commentPage?.sort === 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=newest#comments`}>Mới nhất</a>
+              <span class="muted">Bấm 💬 cạnh đoạn để bình luận theo đoạn</span>
+            </span>
           </div>
 
           {user ? (
@@ -3480,9 +4352,10 @@ export const ReaderPage: FC<{
               <input type="hidden" name="redirect_to" id="reader-cmt-redirect" value={`/story/${story.slug}/chapter/${chapter.chapter_number}#comments`} />
               <textarea name="body" rows={3} required placeholder="Viết bình luận về chương này..." />
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-                <label class="muted" style="font-size:0.84rem;">
-                  <input type="checkbox" name="is_private" value="1" /> Bình luận riêng tư (chỉ tác giả thấy)
-                </label>
+                <span style="display:flex;gap:12px;flex-wrap:wrap;">
+                  <label class="muted" style="font-size:0.84rem;"><input type="checkbox" name="is_private" value="1" /> Riêng tư</label>
+                  <label class="muted" style="font-size:0.84rem;"><input type="checkbox" name="is_spoiler" value="1" /> Spoiler</label>
+                </span>
                 <button type="submit" class="btn btn-primary btn-sm">Gửi bình luận</button>
               </div>
             </form>
@@ -3504,11 +4377,13 @@ export const ReaderPage: FC<{
                   </strong>
                   <span class="muted" style="font-size:0.78rem;">{cmt.created_at}</span>
                 </div>
-                <p style="margin:0 0 8px;white-space:pre-line;">{cmt.body}</p>
+                <CommentBody comment={cmt} />
+                <CommentActions comment={cmt} user={user} />
                 {(repliesByParent.get(cmt.id) || []).map((rep) => (
                   <div class="comment-item comment-reply" style="margin-top:6px;">
                     <strong>{rep.author_name}</strong>
-                    <p style="margin:4px 0 0;white-space:pre-line;">{rep.body}</p>
+                    <CommentBody comment={rep} />
+                    <CommentActions comment={rep} user={user} />
                   </div>
                 ))}
                 {user && (
@@ -3521,6 +4396,7 @@ export const ReaderPage: FC<{
                     <input type="hidden" name="parent_id" value={cmt.id} />
                     <input type="hidden" name="redirect_to" value={`/story/${story.slug}/chapter/${chapter.chapter_number}#comments`} />
                     <input class="input" name="body" required placeholder="Trả lời bình luận này..." style="padding:6px 10px;" />
+                    <label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" value="1" /> Spoiler</label>
                     <button type="submit" class="btn btn-sm">Trả lời</button>
                   </form>
                 )}
@@ -3528,8 +4404,16 @@ export const ReaderPage: FC<{
             ))
           )}
           </div>
+          {commentPage && commentPage.totalPages > 1 ? (
+            <nav style="display:flex;gap:8px;justify-content:center;margin-top:16px;">
+              {commentPage.page > 1 ? <a class="btn btn-sm" href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=${commentPage.sort}&comment_page=${commentPage.page - 1}#comments`}>← Trước</a> : null}
+              <span class="pill">Trang {commentPage.page}/{commentPage.totalPages}</span>
+              {commentPage.page < commentPage.totalPages ? <a class="btn btn-sm" href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=${commentPage.sort}&comment_page=${commentPage.page + 1}#comments`}>Sau →</a> : null}
+            </nav>
+          ) : null}
         </section>
       </div>
+      <script dangerouslySetInnerHTML={{ __html: COMMENT_ACTIONS_SCRIPT }} />
 
       <div class="tts-floating-bar" id="tts-floating-bar" aria-label="Điều khiển nhanh trình nghe">
         <button type="button" class="btn btn-sm" onclick="stepTtsParagraph(-1)" title="Đoạn trước" style="padding:5px 9px;">
@@ -3575,7 +4459,7 @@ export const ReaderPage: FC<{
             id="rtoc-search"
             class="input"
             placeholder="🔍 Tìm số hoặc tên chương..."
-            oninput="renderReaderTocItems()"
+            oninput="scheduleReaderTocSearch()"
             style="flex:1;min-width:140px;min-height:34px;padding:5px 10px;font-size:0.83rem;"
           />
           <button
@@ -3589,7 +4473,7 @@ export const ReaderPage: FC<{
             ⇅ Mới nhất
           </button>
           <a
-            href={`/story/${story.slug}#story-toc`}
+            href={`/story/${story.slug}?tab=toc#story-toc`}
             class="btn btn-sm"
             style="padding:5px 9px;min-height:34px;font-size:0.78rem;"
             title="Xem trang thông tin truyện"
@@ -3597,12 +4481,26 @@ export const ReaderPage: FC<{
             ↗ Truyện
           </a>
         </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <select id="rtoc-access" class="input" style="width:auto;min-height:36px;padding:5px 8px;font-size:0.8rem;" onchange="loadReaderTocPage(1)" aria-label="Lọc quyền đọc chương">
+            <option value="all">Tất cả</option>
+            <option value="free">Miễn phí</option>
+            <option value="locked">Có khóa</option>
+            <option value="vip">VIP</option>
+            <option value="password">Mật khẩu</option>
+          </select>
+          <input id="rtoc-jump" type="number" min="1" class="input" placeholder="Nhảy C." style="width:92px;min-height:36px;padding:5px 8px;" aria-label="Nhảy tới số chương" />
+          <button type="button" class="btn btn-sm" onclick="jumpReaderTocChapter()">Nhảy</button>
+          <button type="button" class="btn btn-sm" onclick="loadReaderTocLatest()">Mới nhất</button>
+          <button type="button" class="btn btn-sm" onclick="loadReaderTocCurrent()">Đang đọc</button>
+        </div>
 
         <div class="toc-ranges" id="rtoc-ranges" style="margin-bottom:2px;display:none;" />
 
         <div class="toc-drawer-list" id="rtoc-list">
           <div class="muted" style="padding:12px 4px;">Đang tải danh sách chương...</div>
         </div>
+        <div id="rtoc-pagination" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;" />
       </aside>
 
       <aside class="p-drawer" id="p-drawer">
@@ -3610,10 +4508,16 @@ export const ReaderPage: FC<{
           <h3 id="p-drawer-title" style="margin:0;">Bình luận đoạn văn</h3>
           <button type="button" class="btn btn-sm" onclick="closeParagraphDrawer()">Đóng ×</button>
         </div>
+        <p id="p-drawer-excerpt" class="muted" style="font-size:.86rem;line-height:1.5;"></p>
+        <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+          <a id="p-drawer-report" class="btn btn-sm" href={`/feedback?type=chapter&chapter_id=${chapter.id}&story_id=${story.id}&story_slug=${story.slug}&chapter_num=${chapter.chapter_number}`}>⚠️ Báo lỗi đoạn này</a>
+          <button type="button" class="btn btn-sm" onclick="playTtsFromActiveParagraph()">🔊 Nghe từ đoạn này</button>
+        </div>
         <div id="p-drawer-list" style="margin-bottom:14px;"></div>
         {user ? (
           <form onsubmit="submitParagraphComment(event)" class="grid" style="gap:8px;">
-            <textarea id="p-drawer-input" rows={3} required placeholder="Bình luận về đoạn văn này..." />
+            <textarea id="p-drawer-input" rows={3} required maxlength={3000} placeholder="Bình luận về đoạn văn này..." />
+            <label class="muted" style="font-size:.84rem;"><input id="p-drawer-spoiler" type="checkbox" /> Spoiler</label>
             <button type="submit" class="btn btn-primary btn-sm">Gửi bình luận đoạn</button>
           </form>
         ) : (
@@ -3630,7 +4534,10 @@ const TOTAL_CHAPTERS = ${Number(totalChapters) || 1};
 const R2_CDN_URL = ${JSON.stringify((r2CdnUrl || 'https://cdn.thegioimoiomninovel.id.vn').replace(/\/+$/, ''))};
 const STORY_VER = ${JSON.stringify(`${story.chapter_count || 0}-${(story.updated_at || '').replace(/[^0-9]/g, '')}`)};
 const IS_LOGGED_IN = ${user ? 'true' : 'false'};
+const SERVER_PROGRESS = ${JSON.stringify(serverProgress)};
 const CAN_MANAGE = ${canManage ? 'true' : 'false'};
+const SERVER_TTS_PREFS = ${JSON.stringify(ttsPreferences)};
+const SERVER_LISTENING = ${JSON.stringify(serverProgress ? { chapterId: serverProgress.listening_chapter_id || null, chapterNumber: serverProgress.listening_chapter_number || null, paragraphIndex: serverProgress.listening_paragraph_index ?? null, paragraphId: serverProgress.listening_paragraph_id || null } : null)};
 const CHAPTER_META = ${JSON.stringify({
   storySlug: story.slug,
   storyTitle: story.title,
@@ -3642,6 +4549,8 @@ let VIEW_TOKEN = ${JSON.stringify(viewToken)};
 const VIEW_CFG = ${JSON.stringify(viewConfig)};
 let P_COUNTS = ${JSON.stringify(paragraphCounts)};
 let activePIndex = null;
+let activePId = null;
+let activePExcerpt = '';
 
 // --- PAGINATED PAGE-FLIP MODE + VALID VIEW TRACKING (Active Dwell + True Scroll / Page-Flip + Anti-Cheat + Offline Queue) ---
 let readerPaginationMode = 'scroll'; // 'scroll' | 'paged'
@@ -4354,19 +5263,53 @@ function updateReaderPrevNextDom(curNum) {
       : '<span class="btn btn-sm" style="opacity:0.45;cursor:default;">Chương mới nhất</span>';
   }
   if (topToc) topToc.textContent = '📑 ' + curNum + '/' + TOTAL_CHAPTERS;
+  const mobileBar = document.querySelector('.reader-mobile-bar');
+  if (mobileBar && mobileBar.children.length >= 4) {
+    mobileBar.children[0].outerHTML = curNum > 1
+      ? '<a id="reader-mobile-prev" href="/story/' + slugEnc + '/chapter/' + (curNum - 1) + '" class="js-chapter-nav" data-target-ch="' + (curNum - 1) + '">← Trước</a>'
+      : '<span class="is-disabled">← Trước</span>';
+    mobileBar.children[2].outerHTML = curNum < TOTAL_CHAPTERS
+      ? '<a id="reader-mobile-next" href="/story/' + slugEnc + '/chapter/' + (curNum + 1) + '" class="js-chapter-nav" data-target-ch="' + (curNum + 1) + '">Sau →</a>'
+      : '<span class="is-disabled">Mới nhất</span>';
+  }
 }
 
+
+function renderClientComment(c, isReply) {
+  const spoiler = c.is_spoiler ? ' style="filter:blur(5px);cursor:pointer;" title="Bấm để hiện spoiler" onclick="this.style.filter=\'none\'"' : '';
+  const likeCount = Number(c.likes_count || 0);
+  const actions = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">' +
+    '<button type="button" class="btn btn-sm" onclick="toggleCommentLike(\'' + c.id + '\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
+    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportCommentClient(\'' + c.id + '\')">Báo cáo</button>' : '') +
+    '</div>';
+  return '<div class="comment-item' + (isReply ? ' comment-reply' : '') + '" style="margin-top:6px;"><div style="display:flex;justify-content:space-between;gap:8px;"><strong>' +
+    escapeHtmlClient(c.author_name) + (c.is_private ? ' 🔒' : '') + (c.is_spoiler ? ' <span class="pill">Spoiler</span>' : '') +
+    '</strong><span class="muted" style="font-size:.78rem;">' + escapeHtmlClient(c.created_at || '') + '</span></div>' +
+    '<p style="margin:4px 0 0;white-space:pre-line;"><span' + spoiler + '>' + escapeHtmlClient(c.body) + '</span></p>' + actions + '</div>';
+}
+async function refreshParagraphCounts() {
+  try {
+    const res = await fetch('/api/stories/' + encodeURIComponent(STORY_ID) + '/comments?chapter_id=' + encodeURIComponent(CHAPTER_ID) + '&page_size=50');
+    const data = await res.json();
+    const counts = {};
+    (data.comments || []).forEach((c) => {
+      if (!c.parent_id && c.paragraph_index !== null && c.paragraph_index !== undefined) counts[c.paragraph_index] = (counts[c.paragraph_index] || 0) + 1;
+    });
+    P_COUNTS = counts;
+    mountParagraphButtons();
+  } catch (e) {}
+}
 async function loadChapterCommentsOnDemand(chapterId) {
   const listEl = document.getElementById('reader-cmts-list');
   const headEl = document.getElementById('reader-cmts-heading');
   if (!listEl) return;
   listEl.innerHTML = '<p class="muted">⏳ Đang tải bình luận chương...</p>';
   try {
-    const res = await fetch('/api/stories/' + encodeURIComponent(STORY_ID) + '/comments?chapter_id=' + encodeURIComponent(chapterId));
+    const res = await fetch('/api/stories/' + encodeURIComponent(STORY_ID) + '/comments?chapter_id=' + encodeURIComponent(chapterId) + '&page_size=50&sort=best');
     const data = await res.json();
     const all = Array.isArray(data.comments) ? data.comments : [];
-    const top = all.filter((c) => !c.parent_id && c.paragraph_index === null);
-    if (headEl) headEl.textContent = 'Bình luận chương (' + all.length + ')';
+    const top = all.filter((c) => !c.parent_id && (c.paragraph_index === null || c.paragraph_index === undefined));
+    if (headEl) headEl.textContent = 'Bình luận chương (' + (data.total ?? top.length) + ')';
     if (top.length === 0) {
       listEl.innerHTML = '<p class="muted">Chưa có bình luận nào cho chương này.</p>';
       return;
@@ -4379,10 +5322,8 @@ async function loadChapterCommentsOnDemand(chapterId) {
       }
     });
     listEl.innerHTML = top.map((cmt) => {
-      const reps = (repliesMap[cmt.id] || []).map((r) =>
-        '<div class="comment-item comment-reply" style="margin-top:6px;"><strong>' + escapeHtmlClient(r.author_name) + '</strong><p style="margin:4px 0 0;white-space:pre-line;">' + escapeHtmlClient(r.body) + '</p></div>'
-      ).join('');
-      return '<div class="comment-item"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><strong>' + escapeHtmlClient(cmt.author_name) + (cmt.is_private ? ' 🔒' : '') + '</strong><span class="muted" style="font-size:0.78rem;">' + escapeHtmlClient(cmt.created_at || '') + '</span></div><p style="margin:0 0 8px;white-space:pre-line;">' + escapeHtmlClient(cmt.body) + '</p>' + reps + '</div>';
+      const reps = (repliesMap[cmt.id] || []).map((r) => renderClientComment(r, true)).join('');
+      return renderClientComment(cmt, false).replace(/<\/div>$/, reps + '</div>');
     }).join('');
   } catch (e) {
     listEl.innerHTML = '<p class="muted">Không thể tải bình luận lúc này.</p>';
@@ -4418,6 +5359,8 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   }
   closeReaderTocDrawer();
   closeParagraphDrawer();
+  if (typeof saveReaderProgress === 'function') saveReaderProgress();
+  stopReaderAutoscroll();
 
   const pIdx = getPackIndexForChapter(num);
   const pack = await ensureReaderPackLoaded(pIdx);
@@ -4494,6 +5437,7 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   readerHasFlippedPage = false;
   renderReaderPageView();
   mountParagraphButtons();
+  refreshParagraphCounts();
   checkOfflineSaved();
   updateReaderPrevNextDom(chItem.n);
   updatePackCacheIndicator(pack);
@@ -4522,6 +5466,9 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   }
 
   window.scrollTo({ top: 0, behavior: 'auto' });
+  readerProgressRestored = false;
+  setTimeout(restoreReaderProgress, 60);
+  scheduleReaderProgressSave();
 
   if (keepTtsPlaying) {
     ttsQueue = buildTtsQueue();
@@ -4596,44 +5543,86 @@ window.addEventListener('popstate', () => {
 
 async function openParagraphDrawer(idx) {
   activePIndex = idx;
+  const el = document.querySelector('#reader-content [data-p-index="' + idx + '"]');
+  activePId = el ? el.getAttribute('data-p-id') : null;
+  activePExcerpt = el ? String(el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 280) : '';
   document.getElementById('p-drawer-title').textContent = 'Bình luận đoạn #' + (idx + 1);
+  const excerptEl = document.getElementById('p-drawer-excerpt');
+  if (excerptEl) excerptEl.textContent = activePExcerpt ? '“' + activePExcerpt + '”' : '';
+  const reportEl = document.getElementById('p-drawer-report');
+  if (reportEl) {
+    reportEl.href = '/feedback?type=chapter&chapter_id=' + encodeURIComponent(CHAPTER_ID) +
+      '&story_id=' + encodeURIComponent(STORY_ID) +
+      '&story_slug=' + encodeURIComponent(CHAPTER_META.storySlug) +
+      '&chapter_num=' + encodeURIComponent(String(CHAPTER_META.chapterNumber)) +
+      '&paragraph_index=' + encodeURIComponent(String(idx)) +
+      (activePId ? '&paragraph_id=' + encodeURIComponent(activePId) : '') +
+      (activePExcerpt ? '&paragraph_excerpt=' + encodeURIComponent(activePExcerpt) : '');
+  }
   document.getElementById('p-drawer').classList.add('open');
   const list = document.getElementById('p-drawer-list');
   list.innerHTML = '<div class="muted">Đang tải...</div>';
-  const res = await fetch('/api/stories/' + STORY_ID + '/comments?chapter_id=' + encodeURIComponent(CHAPTER_ID) + '&paragraph_index=' + idx);
+  const params = new URLSearchParams({ chapter_id: CHAPTER_ID, paragraph_index: String(idx), sort: 'best', page_size: '50' });
+  if (activePId) params.set('paragraph_id', activePId);
+  const res = await fetch('/api/stories/' + encodeURIComponent(STORY_ID) + '/comments?' + params.toString());
   const data = await res.json();
   const cmts = data.comments || [];
   if (cmts.length === 0) {
     list.innerHTML = '<div class="muted">Chưa có bình luận nào cho đoạn này.</div>';
     return;
   }
-  list.innerHTML = cmts.map((c) => '<div class="comment-item"><strong>' + escapeHtmlClient(c.author_name) + '</strong><p style="margin:4px 0 0;">' + escapeHtmlClient(c.body) + '</p></div>').join('');
+  const replies = {};
+  cmts.forEach((c) => { if (c.parent_id) { replies[c.parent_id] = replies[c.parent_id] || []; replies[c.parent_id].push(c); } });
+  list.innerHTML = cmts.filter((c) => !c.parent_id).map((c) => {
+    const reps = (replies[c.id] || []).map((r) => renderClientComment(r, true)).join('');
+    const replyForm = IS_LOGGED_IN
+      ? '<form onsubmit="submitParagraphReply(event,\'' + c.id + '\')" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><input class="input" name="body" required maxlength="3000" placeholder="Trả lời..." style="flex:1;min-width:160px;padding:6px 10px;" /><label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" /> Spoiler</label><button class="btn btn-sm" type="submit">Trả lời</button></form>'
+      : '';
+    return renderClientComment(c, false).replace(/<\/div>$/, reps + replyForm + '</div>');
+  }).join('');
+}
+function playTtsFromActiveParagraph() {
+  const el = activePIndex === null ? null : document.querySelector('#reader-content [data-p-index="' + activePIndex + '"]');
+  if (el && typeof playTtsFromParagraphEl === 'function') playTtsFromParagraphEl(el);
+}
+async function submitParagraphReply(e, parentId) {
+  e.preventDefault();
+  const form = e.target;
+  const body = form.body.value;
+  const spoiler = form.is_spoiler && form.is_spoiler.checked;
+  const res = await fetch('/api/stories/' + encodeURIComponent(STORY_ID) + '/comments', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chapter_id: CHAPTER_ID, paragraph_index: activePIndex, paragraph_id: activePId, paragraph_excerpt: activePExcerpt, parent_id: parentId, body, is_spoiler: spoiler ? 1 : 0 })
+  });
+  if (!res.ok) { const err = await res.json().catch(() => ({})); alert(err.error || 'Lỗi gửi trả lời'); return; }
+  openParagraphDrawer(activePIndex);
 }
 
 function closeParagraphDrawer() {
   document.getElementById('p-drawer').classList.remove('open');
 }
 
-// --- READER TABLE OF CONTENTS (MỤC LỤC) DRAWER ---
+// --- READER TABLE OF CONTENTS (server-paginated drawer) ---
 let rtocData = null;
 let rtocLoading = false;
 let rtocDesc = false;
 let rtocRange = 'all';
+let rtocPage = 1;
+let rtocTotalPages = 1;
+let rtocTotal = TOTAL_CHAPTERS;
+let rtocFiltered = TOTAL_CHAPTERS;
+let rtocSearchTimer = null;
+let rtocAbort = null;
 
 function syncReaderTocTabActive(isOpen) {
   const tab = document.getElementById('rt-tab-toc');
   if (tab) tab.classList.toggle('active', Boolean(isOpen));
 }
-
 function toggleReaderTocDrawer() {
   const drawer = document.getElementById('reader-toc-drawer');
-  if (drawer && drawer.classList.contains('open')) {
-    closeReaderTocDrawer();
-  } else {
-    openReaderTocDrawer();
-  }
+  if (drawer && drawer.classList.contains('open')) closeReaderTocDrawer();
+  else openReaderTocDrawer();
 }
-
 async function openReaderTocDrawer() {
   const drawer = document.getElementById('reader-toc-drawer');
   const backdrop = document.getElementById('reader-toc-backdrop');
@@ -4642,49 +5631,9 @@ async function openReaderTocDrawer() {
   drawer.classList.add('open');
   if (backdrop) backdrop.classList.add('open');
   syncReaderTocTabActive(true);
-
-  if (rtocData) {
-    scrollToCurrentReaderTocItem();
-    return;
-  }
-  if (rtocLoading) return;
-  rtocLoading = true;
-  const listEl = document.getElementById('rtoc-list');
-  if (listEl) listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">⏳ Đang tải mục lục...</div>';
-  try {
-    let data = null;
-    // 1) For guests, load full TOC .json.gz straight from Cloudflare R2 CDN (0 Worker calls, 0 D1 reads!)
-    if (!IS_LOGGED_IN && !CAN_MANAGE && R2_CDN_URL) {
-      try {
-        const cdnTocRes = await fetch(
-          R2_CDN_URL + '/toc/' + encodeURIComponent(STORY_ID) + '.json.gz?v=' + encodeURIComponent(STORY_VER)
-        );
-        if (cdnTocRes.ok) {
-          data = await cdnTocRes.json();
-        }
-      } catch (cdnTocErr) {}
-    }
-    // 2) Fallback (or logged-in user needing personal read checkmarks)
-    if (!data || !Array.isArray(data.chapters)) {
-      const res = await fetch('/api/stories/' + encodeURIComponent(CHAPTER_META.storySlug) + '/toc');
-      data = await res.json();
-      if (!res.ok || !Array.isArray(data.chapters)) {
-        if (listEl) listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">Không thể tải mục lục. <a href="/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '#story-toc" style="color:var(--accent);text-decoration:underline;">Mở trang truyện</a></div>';
-        rtocLoading = false;
-        return;
-      }
-    }
-    rtocData = data.chapters;
-    initReaderTocRanges();
-    renderReaderTocItems();
-    scrollToCurrentReaderTocItem();
-  } catch (e) {
-    if (listEl) listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">Lỗi kết nối khi tải mục lục.</div>';
-  } finally {
-    rtocLoading = false;
-  }
+  if (!rtocData) await loadReaderTocPage(1, { focus: CHAPTER_META.chapterNumber });
+  else scrollToCurrentReaderTocItem();
 }
-
 function closeReaderTocDrawer() {
   const drawer = document.getElementById('reader-toc-drawer');
   const backdrop = document.getElementById('reader-toc-backdrop');
@@ -4692,121 +5641,140 @@ function closeReaderTocDrawer() {
   if (backdrop) backdrop.classList.remove('open');
   syncReaderTocTabActive(false);
 }
-
+async function loadReaderTocPage(page, opts) {
+  opts = opts || {};
+  const listEl = document.getElementById('rtoc-list');
+  if (rtocAbort) rtocAbort.abort();
+  rtocAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  rtocLoading = true;
+  if (listEl) listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">⏳ Đang tải mục lục...</div>';
+  const qEl = document.getElementById('rtoc-search');
+  const accessEl = document.getElementById('rtoc-access');
+  const params = new URLSearchParams();
+  params.set('page', String(Math.max(1, Number(page) || 1)));
+  params.set('page_size', '50');
+  params.set('sort', rtocDesc ? 'desc' : 'asc');
+  if (qEl && qEl.value.trim()) params.set('q', qEl.value.trim());
+  if (accessEl && accessEl.value !== 'all') params.set('access', accessEl.value);
+  if (opts.focus) params.set('focus', String(opts.focus));
+  try {
+    const res = await fetch(
+      '/api/stories/' + encodeURIComponent(CHAPTER_META.storySlug) + '/toc?' + params.toString(),
+      rtocAbort ? { signal: rtocAbort.signal } : undefined
+    );
+    const data = await res.json();
+    if (!res.ok || !Array.isArray(data.chapters)) throw new Error('toc');
+    rtocData = data.chapters;
+    rtocPage = data.page || 1;
+    rtocTotalPages = data.totalPages || 1;
+    rtocTotal = data.total || TOTAL_CHAPTERS;
+    rtocFiltered = data.filtered ?? rtocTotal;
+    initReaderTocRanges();
+    renderReaderTocItems();
+    if (opts.focus) scrollToCurrentReaderTocItem();
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    if (listEl) {
+      listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">Không thể tải mục lục. <a href="/story/' +
+        encodeURIComponent(CHAPTER_META.storySlug) + '?tab=toc#story-toc" style="color:var(--accent);text-decoration:underline;">Mở trang truyện</a></div>';
+    }
+  } finally {
+    rtocLoading = false;
+  }
+}
+function scheduleReaderTocSearch() {
+  clearTimeout(rtocSearchTimer);
+  rtocSearchTimer = setTimeout(() => loadReaderTocPage(1), 260);
+}
+function jumpReaderTocChapter() {
+  const input = document.getElementById('rtoc-jump');
+  const num = Math.floor(Number(input ? input.value : 0));
+  if (!num || num < 1) return;
+  window.location.href = '/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '/chapter/' + num;
+}
+function loadReaderTocLatest() {
+  rtocDesc = true;
+  const btn = document.getElementById('rtoc-sort-btn');
+  if (btn) btn.textContent = '⇅ Cũ nhất';
+  loadReaderTocPage(1);
+}
+function loadReaderTocCurrent() {
+  const qEl = document.getElementById('rtoc-search');
+  const accessEl = document.getElementById('rtoc-access');
+  if (qEl) qEl.value = '';
+  if (accessEl) accessEl.value = 'all';
+  loadReaderTocPage(1, { focus: CHAPTER_META.chapterNumber });
+}
 function initReaderTocRanges() {
   const box = document.getElementById('rtoc-ranges');
-  if (!box || !Array.isArray(rtocData)) return;
-  const total = rtocData.length;
-  if (total <= 100) {
+  if (!box) return;
+  if (rtocTotalPages <= 1) {
     box.style.display = 'none';
-    rtocRange = 'all';
+    box.innerHTML = '';
     return;
   }
-  const chunkSize = 100;
-  const curNum = Number(CHAPTER_META.chapterNumber) || 1;
-  let defaultRange = 'all';
   const buttons = [];
-  buttons.push('<button type="button" class="toc-range-btn" data-range="all" onclick="selectReaderTocRange(\\'all\\')">Tất cả (' + total + ')</button>');
-  const groups = Math.ceil(total / chunkSize);
-  for (let g = 0; g < groups; g++) {
-    const sIdx = g * chunkSize;
-    const eIdx = Math.min((g + 1) * chunkSize, total) - 1;
-    const startNum = rtocData[sIdx].n;
-    const endNum = rtocData[eIdx].n;
-    const key = sIdx + '-' + eIdx;
-    if (curNum >= startNum && curNum <= endNum) {
-      defaultRange = key;
-    }
-    buttons.push('<button type="button" class="toc-range-btn" data-range="' + key + '" onclick="selectReaderTocRange(\\'' + key + '\\')">' + startNum + '–' + endNum + '</button>');
+  const step = rtocTotalPages > 40 ? Math.ceil(rtocTotalPages / 40) : 1;
+  for (let page = 1; page <= rtocTotalPages; page += step) {
+    const startNum = rtocDesc
+      ? Math.max(1, rtocFiltered - (page - 1) * 50)
+      : (page - 1) * 50 + 1;
+    const endNum = rtocDesc
+      ? Math.max(1, rtocFiltered - page * 50 + 1)
+      : Math.min(page * 50, rtocFiltered);
+    buttons.push(
+      '<button type="button" class="toc-range-btn' + (page === rtocPage ? ' active' : '') +
+      '" onclick="loadReaderTocPage(' + page + ')">' +
+      Math.min(startNum, endNum) + '–' + Math.max(startNum, endNum) + '</button>'
+    );
   }
-  rtocRange = defaultRange;
   box.innerHTML = buttons.join('');
   box.style.display = 'flex';
-  syncReaderTocRangeButtons();
 }
-
-function syncReaderTocRangeButtons() {
-  const btns = document.querySelectorAll('#rtoc-ranges .toc-range-btn');
-  let activeBtn = null;
-  btns.forEach((b) => {
-    const isAct = b.getAttribute('data-range') === rtocRange;
-    b.classList.toggle('active', isAct);
-    if (isAct) activeBtn = b;
-  });
-  if (activeBtn && activeBtn.scrollIntoView) {
-    try { activeBtn.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {}
-  }
-}
-
 function selectReaderTocRange(range) {
   rtocRange = range;
-  syncReaderTocRangeButtons();
-  renderReaderTocItems();
+  loadReaderTocPage(1);
 }
-
 function toggleReaderTocSort() {
   rtocDesc = !rtocDesc;
   const btn = document.getElementById('rtoc-sort-btn');
   if (btn) btn.textContent = rtocDesc ? '⇅ Cũ nhất' : '⇅ Mới nhất';
-  renderReaderTocItems();
+  loadReaderTocPage(1);
 }
-
 function renderReaderTocItems() {
   const listEl = document.getElementById('rtoc-list');
+  const pagerEl = document.getElementById('rtoc-pagination');
   if (!listEl || !Array.isArray(rtocData)) return;
-  const qEl = document.getElementById('rtoc-search');
-  const q = qEl ? String(qEl.value || '').trim().toLowerCase() : '';
   const curNum = Number(CHAPTER_META.chapterNumber) || 1;
   const slugEnc = encodeURIComponent(CHAPTER_META.storySlug);
-
-  let slice = rtocData;
-  if (!q && rtocRange !== 'all') {
-    const parts = rtocRange.split('-');
-    const sIdx = Number(parts[0]) || 0;
-    const eIdx = Number(parts[1]) || (rtocData.length - 1);
-    slice = rtocData.slice(sIdx, eIdx + 1);
-  } else if (q) {
-    slice = rtocData.filter((ch) => {
-      const nStr = String(ch.n);
-      if (nStr === q || ('c.' + nStr) === q || ('chuong ' + nStr).indexOf(q) !== -1) return true;
-      return String(ch.t || '').toLowerCase().indexOf(q) !== -1;
-    });
-  }
-
-  if (rtocDesc) {
-    slice = slice.slice().reverse();
-  }
-
-  if (slice.length === 0) {
+  if (!rtocData.length) {
     listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">Không tìm thấy chương phù hợp.</div>';
-    return;
-  }
-
-  const limit = q ? 300 : slice.length;
-  const html = [];
-  for (let i = 0; i < Math.min(slice.length, limit); i++) {
-    const ch = slice[i];
-    const isCur = ch.n === curNum;
-    const cls = 'toc-drawer-item' + (ch.r ? ' is-read' : '') + (isCur ? ' is-current' : '');
-    const badges =
-      (ch.v ? '<span class="pill" style="padding:1px 5px;font-size:0.68rem;">VIP</span>' : '') +
-      (ch.h ? '<span class="pill pill-warning" style="padding:1px 5px;font-size:0.68rem;">Ẩn</span>' : '') +
-      (isCur ? '<span class="pill" style="padding:1px 6px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);">Đang đọc</span>' : '');
-    html.push(
-      '<a href="/story/' + slugEnc + '/chapter/' + ch.n + '" class="' + cls + '"' + (isCur ? ' id="rtoc-current-item"' : '') + '>' +
+  } else {
+    listEl.innerHTML = rtocData.map((ch) => {
+      const isCur = ch.n === curNum;
+      const cls = 'toc-drawer-item' + (ch.r ? ' is-read' : '') + (isCur ? ' is-current' : '');
+      const badges =
+        (ch.v ? '<span class="pill" style="padding:1px 5px;font-size:0.68rem;">VIP</span>' : '') +
+        (ch.p ? '<span class="pill" style="padding:1px 5px;font-size:0.68rem;">🔒 Mật khẩu</span>' : '') +
+        (ch.h ? '<span class="pill pill-warning" style="padding:1px 5px;font-size:0.68rem;">Ẩn</span>' : '') +
+        (isCur ? '<span class="pill" style="padding:1px 6px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);">Đang đọc</span>' : '');
+      return '<a href="/story/' + slugEnc + '/chapter/' + ch.n + '" class="' + cls + '"' +
+        (isCur ? ' id="rtoc-current-item"' : '') + '>' +
         (ch.r ? '<span class="toc-read-mark">✓</span>' : '') +
         '<span class="toc-ch-num">C.' + ch.n + '</span>' +
-        '<span class="toc-ch-title">' + escapeHtmlClient(ch.t) + '</span>' +
-        badges +
-      '</a>'
-    );
+        '<span class="toc-ch-title">' + escapeHtmlClient(ch.t) + '</span>' + badges + '</a>';
+    }).join('');
   }
-  if (slice.length > limit) {
-    html.push('<div class="muted" style="padding:6px 4px;font-size:0.78rem;">Hiển thị ' + limit + ' / ' + slice.length + ' kết quả — gõ cụ thể hơn để lọc tiếp.</div>');
+  if (pagerEl) {
+    pagerEl.innerHTML =
+      '<button type="button" class="btn btn-sm" ' + (rtocPage <= 1 ? 'disabled' : '') +
+      ' onclick="loadReaderTocPage(' + (rtocPage - 1) + ')">← Trước</button>' +
+      '<span class="muted" style="font-size:0.8rem;">Trang ' + rtocPage + '/' + rtocTotalPages +
+      ' · ' + rtocFiltered.toLocaleString() + ' chương</span>' +
+      '<button type="button" class="btn btn-sm" ' + (rtocPage >= rtocTotalPages ? 'disabled' : '') +
+      ' onclick="loadReaderTocPage(' + (rtocPage + 1) + ')">Sau →</button>';
   }
-  listEl.innerHTML = html.join('');
 }
-
 function scrollToCurrentReaderTocItem() {
   setTimeout(() => {
     const cur = document.getElementById('rtoc-current-item');
@@ -4815,7 +5783,6 @@ function scrollToCurrentReaderTocItem() {
     }
   }, 40);
 }
-
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     const drawer = document.getElementById('reader-toc-drawer');
@@ -4833,10 +5800,11 @@ async function submitParagraphComment(e) {
   const res = await fetch('/api/stories/' + STORY_ID + '/comments', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chapter_id: CHAPTER_ID, paragraph_index: activePIndex, body: input.value })
+    body: JSON.stringify({ chapter_id: CHAPTER_ID, paragraph_index: activePIndex, paragraph_id: activePId, paragraph_excerpt: activePExcerpt, body: input.value, is_spoiler: document.getElementById('p-drawer-spoiler')?.checked ? 1 : 0 })
   });
   if (!res.ok) { const err = await res.json(); alert(err.error || 'Lỗi gửi bình luận'); return; }
   input.value = '';
+  const sp = document.getElementById('p-drawer-spoiler'); if (sp) sp.checked = false;
   P_COUNTS[activePIndex] = (P_COUNTS[activePIndex] || 0) + 1;
   openParagraphDrawer(activePIndex);
 }
@@ -4900,7 +5868,7 @@ function syncReaderMiniIndicators() {
   }
   if (bgmTab) bgmTab.classList.toggle('is-playing', bgmActive);
   if (bgmLbl) {
-    bgmLbl.textContent = bgmActive ? '🎵 Đang phát' : '🎵 Nhạc nền';
+    bgmLbl.textContent = bgmActive ? '⋯ Thêm · 🎵' : '⋯ Thêm';
   }
   if (miniLbl) {
     const tags = ['⚙ Công cụ'];
@@ -4922,46 +5890,290 @@ function setReaderTheme(t) {
 }
 window.addEventListener('scroll', () => {
   const bar = document.getElementById('read-progress');
-  if (bar) {
-    const max = document.documentElement.scrollHeight - window.innerHeight;
-    bar.style.width = (max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0) + '%';
-  }
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  const pct = max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0;
+  if (bar) bar.style.width = pct + '%';
+  const label = document.getElementById('read-progress-label');
+  if (label) label.textContent = Math.round(pct) + '%';
   if (activeReaderPanel && Math.abs(window.scrollY - panelOpenedAtScrollY) > 110) {
     toggleReaderToolPanel(null);
   }
 }, { passive: true });
+let readerPrefsSyncTimer = null;
+let readerPrefsHydratedFromServer = false;
+function collectReaderPrefs() {
+  const val = (id, fallback) => {
+    const el = document.getElementById(id);
+    return el ? el.value : fallback;
+  };
+  return {
+    font: val('r-font', '"Noto Serif", Georgia, serif'),
+    size: Number(val('r-size', 19)) || 19,
+    lh: Number(val('r-lh', 1.85)) || 1.85,
+    lineHeight: Number(val('r-lh', 1.85)) || 1.85,
+    width: Number(val('r-width', 720)) || 720,
+    align: val('r-align', 'left'),
+    background: val('r-bg', 'theme'),
+    autoscrollSpeed: Number(val('r-autoscroll-speed', 40)) || 40,
+    focusMode: document.body.classList.contains('reader-focus-mode'),
+    mode: typeof readerPaginationMode !== 'undefined' ? readerPaginationMode : 'scroll',
+  };
+}
+function setReaderPrefsControls(saved) {
+  if (!saved) return;
+  const setVal = (id, value) => {
+    const el = document.getElementById(id);
+    if (!el || value === undefined || value === null) return;
+    if (el.tagName === 'SELECT' && !Array.from(el.options).some((o) => o.value === String(value))) return;
+    el.value = String(value);
+  };
+  setVal('r-font', saved.font);
+  setVal('r-size', saved.size);
+  setVal('r-lh', saved.lh || saved.lineHeight);
+  setVal('r-width', saved.width);
+  setVal('r-align', saved.align);
+  setVal('r-bg', saved.background);
+  setVal('r-autoscroll-speed', saved.autoscrollSpeed);
+  if (saved.mode === 'paged' || saved.mode === 'scroll') {
+    try { localStorage.setItem('omni_reader_mode', saved.mode); } catch(e) {}
+  }
+  if (saved.focusMode) document.body.classList.add('reader-focus-mode');
+}
 function applyReaderPrefs() {
   const fontEl = document.getElementById('r-font');
   const sizeEl = document.getElementById('r-size');
   const lhEl = document.getElementById('r-lh');
   const content = document.getElementById('reader-content');
   if (!fontEl || !sizeEl || !content) return;
-  const font = fontEl.value;
-  const size = sizeEl.value;
-  const lhNum = lhEl ? Math.max(1.4, Math.min(2.4, Number(lhEl.value) || 1.9)) : 1.9;
-  const lh = lhNum.toFixed(1);
-  content.style.setProperty('--reader-font', font);
-  content.style.setProperty('--reader-size', size + 'px');
+  const prefs = collectReaderPrefs();
+  const lh = Math.max(1.4, Math.min(2.4, prefs.lineHeight)).toFixed(2).replace(/0$/, '');
+  content.style.setProperty('--reader-font', prefs.font);
+  content.style.setProperty('--reader-size', prefs.size + 'px');
   content.style.setProperty('--reader-lh', lh);
+  content.style.setProperty('--reader-align', prefs.align);
+  const shell = document.getElementById('reader-shell');
+  if (shell) shell.style.setProperty('--reader-width', prefs.width + 'px');
+  const paper = document.getElementById('reader-paper');
+  if (paper) paper.setAttribute('data-reader-bg', prefs.background);
   const badge = document.getElementById('rt-size-badge');
-  if (badge) badge.textContent = size + 'px';
+  if (badge) badge.textContent = prefs.size + 'px';
   const lhLbl = document.getElementById('r-lh-label');
   if (lhLbl) lhLbl.textContent = lh;
-  localStorage.setItem('omni_reader_prefs', JSON.stringify({ font, size, lh }));
+  try { localStorage.setItem('omni_reader_prefs', JSON.stringify(prefs)); } catch(e) {}
+  if (IS_LOGGED_IN && readerPrefsHydratedFromServer) {
+    clearTimeout(readerPrefsSyncTimer);
+    readerPrefsSyncTimer = setTimeout(() => {
+      fetch('/api/reader/preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(prefs),
+        keepalive: true,
+      }).catch(() => {});
+    }, 700);
+  }
 }
 (function initPrefs(){
   try {
     const saved = JSON.parse(localStorage.getItem('omni_reader_prefs') || '{}');
-    const fontEl = document.getElementById('r-font');
-    if (saved.font && fontEl) {
-      const hasOpt = Array.from(fontEl.options).some((o) => o.value === saved.font);
-      if (hasOpt) fontEl.value = saved.font;
-    }
-    if (saved.size && document.getElementById('r-size')) document.getElementById('r-size').value = saved.size;
-    if (saved.lh && document.getElementById('r-lh')) document.getElementById('r-lh').value = saved.lh;
+    setReaderPrefsControls(saved);
     applyReaderPrefs();
   } catch(e){}
+  if (IS_LOGGED_IN) {
+    fetch('/api/reader/preferences')
+      .then((res) => res.ok ? res.json() : null)
+      .then((data) => {
+        if (data && data.preferences) {
+          setReaderPrefsControls(data.preferences);
+          readerPrefsHydratedFromServer = true;
+          applyReaderPrefs();
+          if (data.preferences.mode && typeof readerPaginationMode !== 'undefined' && data.preferences.mode !== readerPaginationMode && typeof toggleReaderPaginationMode === 'function') {
+            toggleReaderPaginationMode();
+          }
+        } else {
+          readerPrefsHydratedFromServer = true;
+        }
+      })
+      .catch(() => { readerPrefsHydratedFromServer = true; });
+  } else {
+    readerPrefsHydratedFromServer = true;
+  }
 })();
+
+let readerAutoscrollTimer = null;
+function stopReaderAutoscroll() {
+  if (readerAutoscrollTimer) clearInterval(readerAutoscrollTimer);
+  readerAutoscrollTimer = null;
+  const btn = document.getElementById('reader-autoscroll-btn');
+  if (btn) btn.textContent = '▶ Tự cuộn';
+}
+function toggleReaderAutoscroll() {
+  if (readerAutoscrollTimer) { stopReaderAutoscroll(); return; }
+  const btn = document.getElementById('reader-autoscroll-btn');
+  if (btn) btn.textContent = '⏸ Dừng cuộn';
+  readerAutoscrollTimer = setInterval(() => {
+    const speedEl = document.getElementById('r-autoscroll-speed');
+    const speed = Math.max(10, Math.min(120, Number(speedEl ? speedEl.value : 40) || 40));
+    window.scrollBy(0, Math.max(1, speed / 20));
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) stopReaderAutoscroll();
+  }, 50);
+}
+['wheel', 'touchstart'].forEach((eventName) => {
+  window.addEventListener(eventName, () => { if (readerAutoscrollTimer) stopReaderAutoscroll(); }, { passive: true });
+});
+function toggleReaderFocusMode(force) {
+  const next = typeof force === 'boolean' ? force : !document.body.classList.contains('reader-focus-mode');
+  document.body.classList.toggle('reader-focus-mode', next);
+  const btn = document.getElementById('reader-focus-btn');
+  if (btn) btn.textContent = next ? '◎ Đang tập trung' : '◎ Tập trung';
+  applyReaderPrefs();
+}
+async function shareReaderChapter() {
+  const url = window.location.origin + '/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '/chapter/' + CHAPTER_META.chapterNumber;
+  try {
+    if (navigator.share) { await navigator.share({ title: document.title, url }); return; }
+    await navigator.clipboard.writeText(url);
+    alert('Đã sao chép liên kết chương.');
+  } catch(e) {}
+}
+let readerFindIndex = -1;
+function normalizeReaderFindText(value) {
+  return String(value || '').replace(/[đĐ]/g, 'd').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+function findInReaderChapter() {
+  const input = document.getElementById('reader-find-input');
+  const status = document.getElementById('reader-find-status');
+  const q = normalizeReaderFindText(input ? input.value : '').trim();
+  const paragraphs = Array.from(document.querySelectorAll('#reader-content [data-p-index]'));
+  paragraphs.forEach((el) => el.classList.remove('find-hit'));
+  if (!q) { if (status) status.textContent = ''; return; }
+  const hits = paragraphs.filter((el) => normalizeReaderFindText(el.textContent).includes(q));
+  if (!hits.length) {
+    readerFindIndex = -1;
+    if (status) status.textContent = 'Không thấy đoạn khớp.';
+    return;
+  }
+  readerFindIndex = (readerFindIndex + 1) % hits.length;
+  const hit = hits[readerFindIndex];
+  hit.classList.add('find-hit');
+  hit.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (status) status.textContent = 'Đoạn khớp ' + (readerFindIndex + 1) + '/' + hits.length;
+}
+
+// --- PARAGRAPH PROGRESS: localStorage for guests, server sync for members ---
+let readerProgressTimer = null;
+let readerProgressRestored = false;
+function readerProgressStorageKey() {
+  return 'omni_progress:' + CHAPTER_META.storySlug;
+}
+function currentReaderParagraph() {
+  const paragraphs = Array.from(document.querySelectorAll('#reader-content [data-p-index]'));
+  if (!paragraphs.length) return null;
+  const anchor = window.innerHeight * 0.32;
+  let current = paragraphs[0];
+  for (const el of paragraphs) {
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= anchor) current = el;
+    else break;
+  }
+  const rect = current.getBoundingClientRect();
+  const offset = rect.height > 0 ? Math.max(0, Math.min(1, (anchor - rect.top) / rect.height)) : 0;
+  return {
+    index: Number(current.getAttribute('data-p-index')) || 0,
+    hash: current.getAttribute('data-p-id') || null,
+    offset,
+  };
+}
+function currentReaderScrollPercent() {
+  const el = document.getElementById('reader-content');
+  if (!el) return 0;
+  const rect = el.getBoundingClientRect();
+  const total = Math.max(1, rect.height - window.innerHeight * 0.5);
+  return Math.max(0, Math.min(100, ((-rect.top + window.innerHeight * 0.32) / total) * 100));
+}
+function saveReaderProgress() {
+  const para = currentReaderParagraph();
+  const progress = {
+    storyId: STORY_ID,
+    storySlug: CHAPTER_META.storySlug,
+    chapterId: CHAPTER_ID,
+    chapterNumber: CHAPTER_META.chapterNumber,
+    paragraphIndex: para ? para.index : null,
+    paragraphHash: para ? para.hash : null,
+    paragraphOffset: para ? para.offset : 0,
+    scrollPercent: currentReaderScrollPercent(),
+    updatedAt: Date.now(),
+  };
+  try { localStorage.setItem(readerProgressStorageKey(), JSON.stringify(progress)); } catch(e) {}
+  if (IS_LOGGED_IN) {
+    fetch('/api/reader/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        story_id: progress.storyId,
+        chapter_id: progress.chapterId,
+        chapter_number: progress.chapterNumber,
+        paragraph_index: progress.paragraphIndex,
+        paragraph_hash: progress.paragraphHash,
+        paragraph_offset: progress.paragraphOffset,
+        scroll_percent: progress.scrollPercent,
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  }
+}
+function scheduleReaderProgressSave() {
+  clearTimeout(readerProgressTimer);
+  readerProgressTimer = setTimeout(saveReaderProgress, 1500);
+}
+function restoreReaderProgress() {
+  if (readerProgressRestored) return;
+  readerProgressRestored = true;
+  const params = new URLSearchParams(window.location.search);
+  let progress = null;
+  try { progress = JSON.parse(localStorage.getItem(readerProgressStorageKey()) || 'null'); } catch(e) {}
+  if (SERVER_PROGRESS && Number(SERVER_PROGRESS.last_chapter_number) === Number(CHAPTER_META.chapterNumber)) {
+    progress = {
+      chapterNumber: SERVER_PROGRESS.last_chapter_number,
+      paragraphIndex: SERVER_PROGRESS.paragraph_index,
+      paragraphHash: SERVER_PROGRESS.paragraph_hash,
+      paragraphOffset: SERVER_PROGRESS.paragraph_offset,
+      scrollPercent: SERVER_PROGRESS.scroll_percent,
+    };
+  }
+  if (!progress || Number(progress.chapterNumber) !== Number(CHAPTER_META.chapterNumber)) return;
+  if (params.get('resume') !== '1' && !(Number(progress.scrollPercent) > 2 && Number(progress.scrollPercent) < 96)) return;
+  let target = null;
+  if (progress.paragraphHash) {
+    target = document.querySelector('#reader-content [data-p-id="' + CSS.escape(String(progress.paragraphHash)) + '"]');
+  }
+  if (!target && progress.paragraphIndex !== null && progress.paragraphIndex !== undefined) {
+    target = document.querySelector('#reader-content [data-p-index="' + Number(progress.paragraphIndex) + '"]');
+  }
+  if (target) {
+    const rect = target.getBoundingClientRect();
+    const y = window.scrollY + rect.top - window.innerHeight * 0.32 + rect.height * (Number(progress.paragraphOffset) || 0);
+    window.scrollTo({ top: Math.max(0, y), behavior: 'auto' });
+  }
+}
+window.addEventListener('scroll', scheduleReaderProgressSave, { passive: true });
+window.addEventListener('beforeunload', saveReaderProgress);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveReaderProgress();
+});
+setTimeout(restoreReaderProgress, 80);
+window.addEventListener('keydown', (e) => {
+  const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+  if (e.key === ' ' && readerPaginationMode !== 'paged') {
+    e.preventDefault();
+    toggleReaderAutoscroll();
+  } else if (e.key.toLowerCase() === 'f') {
+    toggleReaderFocusMode();
+  } else if (e.key === 'Escape') {
+    if (document.body.classList.contains('reader-focus-mode')) toggleReaderFocusMode(false);
+    toggleReaderToolPanel(null);
+  }
+});
 
 // --- VIETNAMESE TTS ENGINE (PARAGRAPH CLICK, PREV/NEXT SEGMENT, SLEEP TIMER, AUTOPLAY) ---
 let ttsState = 'idle'; // 'idle' | 'playing' | 'paused'
@@ -4976,13 +6188,123 @@ let ttsSleepDeadlineMs = 0;
 let ttsSleepInterval = null;
 let ttsAutoplayPending = false;
 
+let ttsPrefSaveTimer = null;
+let ttsPositionSaveTimer = null;
 function getTtsPrefs() {
-  try { return JSON.parse(localStorage.getItem('omni_tts_prefs') || '{}'); } catch(e) { return {}; }
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem('omni_tts_prefs') || '{}'); } catch(e) {}
+  const server = SERVER_TTS_PREFS || {};
+  return Object.assign({}, {
+    voice: server.voice,
+    rate: server.rate,
+    pitch: server.pitch,
+    vol: server.volume ? Math.round(server.volume * 100) : undefined,
+    continueNext: server.continueNext,
+  }, local);
+}
+function setTtsStatus(text) {
+  const el = document.getElementById('tts-status');
+  if (el) el.textContent = text;
 }
 function saveTtsPrefs(patch) {
+  let cur = {};
   try {
-    const cur = getTtsPrefs();
+    cur = JSON.parse(localStorage.getItem('omni_tts_prefs') || '{}');
     localStorage.setItem('omni_tts_prefs', JSON.stringify(Object.assign(cur, patch)));
+  } catch(e) {}
+  if (!IS_LOGGED_IN) return;
+  clearTimeout(ttsPrefSaveTimer);
+  ttsPrefSaveTimer = setTimeout(() => {
+    const prefs = getTtsPrefs();
+    fetch('/api/reader/tts-preferences', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+      body: JSON.stringify({
+        voice: prefs.voice || 'online-vi', rate: prefs.rate || 1, pitch: prefs.pitch || 1,
+        volume: Math.max(0.1, Math.min(1, (Number(prefs.vol) || 100) / 100)),
+        continueNext: prefs.continueNext !== false,
+      }),
+    }).catch(() => {});
+  }, 700);
+}
+function classifyTtsVoice(voice) {
+  const name = String(voice.name || '');
+  const lower = name.toLowerCase();
+  const lang = String(voice.lang || '').toLowerCase();
+  const vietnamese = lang.startsWith('vi') || lower.includes('vietnam') || lower.includes('tiếng việt') || lower.includes('hoaimy') || lower.includes('namminh');
+  let region = '';
+  if (/hoaimy|hoai my/.test(lower)) region = 'Miền Nam';
+  else if (/namminh|nam minh/.test(lower)) region = 'Miền Bắc';
+  else if (lower.includes('south')) region = 'Miền Nam';
+  else if (lower.includes('north')) region = 'Miền Bắc';
+  let gender = '';
+  if (/female|woman|hoaimy|hoai my/.test(lower)) gender = 'Nữ';
+  else if (/male|man|namminh|nam minh/.test(lower)) gender = 'Nam';
+  return { vietnamese, region, gender };
+}
+function ttsVoiceValue(voice) {
+  return 'sys:' + encodeURIComponent(String(voice.name || '')) + '|' + encodeURIComponent(String(voice.lang || ''));
+}
+function findTtsVoice(value) {
+  if (!value || !String(value).startsWith('sys:')) return null;
+  const raw = String(value).slice(4);
+  if (/^\d+$/.test(raw)) return ttsSysVoices[Number(raw)] || null;
+  const parts = raw.split('|');
+  const name = decodeURIComponent(parts[0] || '');
+  const lang = decodeURIComponent(parts[1] || '');
+  return ttsSysVoices.find((v) => v.name === name && String(v.lang || '') === lang) || ttsSysVoices.find((v) => v.name === name) || null;
+}
+function saveListeningPosition() {
+  const item = ttsQueue[ttsIndex];
+  const el = item && item.el;
+  const paragraphIndex = el ? Number(el.getAttribute('data-p-index')) : (item && item.paragraphIndex !== undefined ? item.paragraphIndex : 0);
+  const paragraphId = el ? el.getAttribute('data-p-id') : (item ? item.paragraphId : null);
+  const payload = {
+    storyId: STORY_ID, chapterId: CHAPTER_ID, chapterNumber: CHAPTER_META.chapterNumber,
+    paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : 0, paragraphId: paragraphId || null,
+  };
+  try { localStorage.setItem('omni_listening_' + STORY_ID, JSON.stringify(payload)); } catch(e) {}
+  if (!IS_LOGGED_IN) return;
+  clearTimeout(ttsPositionSaveTimer);
+  ttsPositionSaveTimer = setTimeout(() => {
+    fetch('/api/reader/listening-position', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+      body: JSON.stringify({ story_id: payload.storyId, chapter_id: payload.chapterId, chapter_number: payload.chapterNumber, paragraph_index: payload.paragraphIndex, paragraph_id: payload.paragraphId }),
+    }).catch(() => {});
+  }, 600);
+}
+function restoreListeningPosition() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('omni_listening_' + STORY_ID) || 'null'); } catch(e) {}
+  if ((!saved || saved.chapterId !== CHAPTER_ID) && SERVER_LISTENING && SERVER_LISTENING.chapterId === CHAPTER_ID) saved = SERVER_LISTENING;
+  if (!saved || saved.chapterId !== CHAPTER_ID) return false;
+  let target = null;
+  if (saved.paragraphId && window.CSS && CSS.escape) target = document.querySelector('#reader-content [data-p-id="' + CSS.escape(String(saved.paragraphId)) + '"]');
+  if (!target && saved.paragraphIndex !== null && saved.paragraphIndex !== undefined) target = document.querySelector('#reader-content [data-p-index="' + Number(saved.paragraphIndex) + '"]');
+  if (!target) return false;
+  ttsQueue = buildTtsQueue();
+  const idx = ttsQueue.findIndex((q) => q.el === target);
+  if (idx < 0) return false;
+  ttsIndex = idx;
+  clearTtsHighlight();
+  target.classList.add('tts-reading');
+  updateTtsSegmentBadges();
+  setTtsStatus('Đã khôi phục vị trí nghe ở đoạn ' + (Number(target.getAttribute('data-p-index')) + 1) + '. Bấm Nghe đọc để tiếp tục.');
+  return true;
+}
+function updateMediaSession() {
+  if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: CHAPTER_META.chapterTitle,
+      artist: CHAPTER_META.storyTitle,
+      album: 'OmniNovel · Chương ' + CHAPTER_META.chapterNumber,
+    });
+    navigator.mediaSession.playbackState = ttsState === 'playing' ? 'playing' : ttsState === 'paused' ? 'paused' : 'none';
+    navigator.mediaSession.setActionHandler('play', () => { if (ttsState !== 'playing') toggleTTS(); });
+    navigator.mediaSession.setActionHandler('pause', () => { if (ttsState === 'playing') toggleTTS(); });
+    navigator.mediaSession.setActionHandler('stop', () => stopTTS());
+    navigator.mediaSession.setActionHandler('previoustrack', () => stepTtsParagraph(-1));
+    navigator.mediaSession.setActionHandler('nexttrack', () => stepTtsParagraph(1));
   } catch(e) {}
 }
 
@@ -4991,25 +6313,40 @@ function populateTtsVoices() {
   if (!sel) return;
   const prefs = getTtsPrefs();
   const prevVal = sel.value || prefs.voice || 'online-vi';
-  sel.innerHTML = '<option value="online-vi">🇻🇳 Giọng Việt chuẩn (Trực tuyến)</option>';
-  if ('speechSynthesis' in window) {
-    const all = window.speechSynthesis.getVoices() || [];
-    ttsSysVoices = all.filter((v) => {
-      const lang = (v.lang || '').toLowerCase();
-      const name = (v.name || '').toLowerCase();
-      return lang.startsWith('vi') || name.includes('vietnam') || name.includes('tiếng việt') || name.includes('hoaimy') || name.includes('namminh');
-    });
-    ttsSysVoices.forEach((v, idx) => {
-      const opt = document.createElement('option');
-      opt.value = 'sys:' + idx;
-      opt.textContent = '🇻🇳 ' + v.name.replace('Microsoft ', '').replace('Google ', '').replace('Online (Natural) - ', '');
-      sel.appendChild(opt);
-    });
+  sel.innerHTML = '';
+  const online = document.createElement('option');
+  online.value = 'online-vi';
+  online.textContent = '🇻🇳 Giọng Việt trực tuyến';
+  sel.appendChild(online);
+  if (!('speechSynthesis' in window)) {
+    setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống; vẫn có thể dùng giọng Việt trực tuyến.');
+    sel.value = 'online-vi';
+    return;
   }
+  const all = window.speechSynthesis.getVoices() || [];
+  ttsSysVoices = all;
+  if (all.length === 0) {
+    setTtsStatus('Giọng hệ thống chưa tải xong; đang chờ trình duyệt cung cấp danh sách giọng.');
+  }
+  const viGroup = document.createElement('optgroup');
+  viGroup.label = 'Giọng tiếng Việt trên thiết bị';
+  const otherGroup = document.createElement('optgroup');
+  otherGroup.label = 'Giọng khác trên thiết bị';
+  all.forEach((v) => {
+    const meta = classifyTtsVoice(v);
+    const opt = document.createElement('option');
+    opt.value = ttsVoiceValue(v);
+    const cleanName = v.name.replace('Microsoft ', '').replace('Google ', '').replace('Online (Natural) - ', '');
+    const labels = [meta.region, meta.gender].filter(Boolean).join(' · ');
+    opt.textContent = (meta.vietnamese ? '🇻🇳 ' : '') + cleanName + (labels ? ' (' + labels + ')' : '') + (v.lang ? ' · ' + v.lang : '');
+    (meta.vietnamese ? viGroup : otherGroup).appendChild(opt);
+  });
+  if (viGroup.children.length) sel.appendChild(viGroup);
+  else if (all.length) setTtsStatus('Thiết bị chưa có giọng tiếng Việt; giọng trực tuyến được chọn mặc định.');
+  if (otherGroup.children.length) sel.appendChild(otherGroup);
   const hasPrev = Array.from(sel.options).some((o) => o.value === prevVal);
   sel.value = hasPrev ? prevVal : 'online-vi';
 }
-
 (function initTtsUI() {
   const prefs = getTtsPrefs();
   const rateEl = document.getElementById('tts-rate');
@@ -5022,6 +6359,14 @@ function populateTtsVoices() {
   if (prefs.vol && volEl) {
     volEl.value = String(prefs.vol);
   }
+  const pitchEl = document.getElementById('tts-pitch');
+  const pitchLbl = document.getElementById('tts-pitch-label');
+  if (prefs.pitch && pitchEl) {
+    pitchEl.value = String(prefs.pitch);
+    if (pitchLbl) pitchLbl.textContent = Number(prefs.pitch).toFixed(1);
+  }
+  const continueEl = document.getElementById('tts-continue-next');
+  if (continueEl && prefs.continueNext !== undefined) continueEl.checked = prefs.continueNext !== false;
   populateTtsVoices();
   if ('speechSynthesis' in window && typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
     window.speechSynthesis.onvoiceschanged = populateTtsVoices;
@@ -5035,6 +6380,14 @@ function getTtsRate() {
 function getTtsVol() {
   const el = document.getElementById('tts-vol');
   return el ? Math.max(0.1, Math.min(1.0, (Number(el.value) || 100) / 100)) : 1.0;
+}
+function getTtsPitch() {
+  const el = document.getElementById('tts-pitch');
+  return el ? Math.max(0.5, Math.min(1.8, Number(el.value) || 1)) : 1;
+}
+function getTtsContinueNext() {
+  const el = document.getElementById('tts-continue-next');
+  return el ? el.checked : getTtsPrefs().continueNext !== false;
 }
 function getTtsVoiceMode() {
   const el = document.getElementById('tts-voice');
@@ -5156,6 +6509,7 @@ function updateTtsButtons() {
   }
   updateTtsSegmentBadges();
   updateTtsSleepBadges();
+  updateMediaSession();
   if (typeof syncReaderMiniIndicators === 'function') syncReaderMiniIndicators();
 }
 
@@ -5261,7 +6615,7 @@ function buildTtsQueue() {
         const curSeg = segCounter++;
         const disp = ++paraDisplayCounter;
         chunks.forEach((chunk) => {
-          queue.push({ text: chunk, el: p, segIdx: curSeg, displaySeg: disp });
+          queue.push({ text: chunk, el: p, segIdx: curSeg, displaySeg: disp, paragraphIndex: Number(p.getAttribute('data-p-index')), paragraphId: p.getAttribute('data-p-id') });
         });
       }
     });
@@ -5316,6 +6670,7 @@ function stopCurrentPlaybackOnly() {
 }
 
 function stopTTS() {
+  saveListeningPosition();
   hideAutoplayPromptBanner();
   stopCurrentPlaybackOnly();
   ttsState = 'idle';
@@ -5334,7 +6689,7 @@ function handleTtsChapterFinished() {
     }
     return;
   }
-  if (CHAPTER_META.chapterNumber < TOTAL_CHAPTERS) {
+  if (getTtsContinueNext() && CHAPTER_META.chapterNumber < TOTAL_CHAPTERS) {
     const nextNum = CHAPTER_META.chapterNumber + 1;
     const nextHref = '/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '/chapter/' + nextNum;
     navigateReaderChapterInstant(nextNum, nextHref, true, { continueTts: true });
@@ -5361,6 +6716,8 @@ function playTtsStep(runId, fromAutoplayQuery) {
   const item = ttsQueue[ttsIndex];
   highlightParagraph(item.el);
   updateTtsSegmentBadges();
+  saveListeningPosition();
+  setTtsStatus('Đang đọc đoạn ' + (item.displaySeg || 1) + '/' + (ttsTotalSegs || item.displaySeg || 1) + (getTtsVoiceMode() === 'online-vi' ? ' · cao độ chỉ áp dụng cho giọng hệ thống.' : '.'));
   const mode = getTtsVoiceMode();
   const rate = getTtsRate();
   const vol = getTtsVol();
@@ -5380,7 +6737,7 @@ function playTtsStep(runId, fromAutoplayQuery) {
     audio.onerror = () => {
       if (runId !== ttsRunId || ttsState !== 'playing') return;
       if (ttsSysVoices.length > 0) {
-        speakWithSystemVoice(item.text, ttsSysVoices[0], rate, vol, runId);
+        speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId);
       } else {
         ttsIndex++;
         playTtsStep(runId, false);
@@ -5397,14 +6754,20 @@ function playTtsStep(runId, fromAutoplayQuery) {
         return;
       }
       if (ttsSysVoices.length > 0) {
-        speakWithSystemVoice(item.text, ttsSysVoices[0], rate, vol, runId);
+        speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId);
       } else {
         stopTTS();
       }
     });
   } else {
-    const idx = Number(mode.replace('sys:', ''));
-    const voice = ttsSysVoices[idx] || ttsSysVoices[0] || null;
+    const voice = findTtsVoice(mode) || ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || null;
+    if (!voice) {
+      setTtsStatus('Không tìm thấy giọng hệ thống đã chọn; chuyển sang giọng trực tuyến.');
+      const sel = document.getElementById('tts-voice');
+      if (sel) sel.value = 'online-vi';
+      playTtsStep(runId, false);
+      return;
+    }
     speakWithSystemVoice(item.text, voice, rate, vol, runId);
   }
 }
@@ -5466,9 +6829,11 @@ function playTtsFromParagraphEl(pEl) {
   });
 })();
 
+restoreListeningPosition();
 updateTtsSegmentBadges();
+updateMediaSession();
 
-// Auto-start TTS when navigated via "🔊 Nghe ngay" (?autoplay_tts=1)
+// Prompt-first TTS when navigated via "🔊 Nghe ngay" (?autoplay_tts=1)
 (function checkAutoplayTtsQuery() {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -5482,18 +6847,21 @@ updateTtsSegmentBadges();
     if (localStorage.getItem('omni_reader_tb_collapsed') !== '1') {
       toggleReaderToolPanel('tts');
     }
-    ttsQueue = buildTtsQueue();
+    if (!restoreListeningPosition()) {
+      ttsQueue = buildTtsQueue();
+      ttsIndex = 0;
+    }
     if (ttsQueue.length === 0) return;
-    ttsIndex = 0;
-    ttsState = 'playing';
-    ttsRunId++;
+    ttsState = 'paused';
     updateTtsButtons();
-    playTtsStep(ttsRunId, true);
+    showAutoplayPromptBanner();
+    setTtsStatus('Sẵn sàng nghe. Bấm nút phát để bắt đầu; trang không tự phát âm thanh.');
   } catch (e) {}
 })();
 
 function speakWithSystemVoice(text, voice, rate, vol, runId) {
   if (!('speechSynthesis' in window)) {
+    setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống. Hãy chọn giọng Việt trực tuyến.');
     stopTTS();
     return;
   }
@@ -5503,6 +6871,7 @@ function speakWithSystemVoice(text, voice, rate, vol, runId) {
   if (voice) utter.voice = voice;
   utter.rate = rate;
   utter.volume = vol;
+  utter.pitch = getTtsPitch();
   utter.onend = () => {
     if (runId !== ttsRunId || ttsState !== 'playing') return;
     ttsIndex++;
@@ -5521,6 +6890,7 @@ function toggleTTS() {
   const mode = getTtsVoiceMode();
   const audio = document.getElementById('tts-audio');
   if (ttsState === 'playing') {
+    saveListeningPosition();
     ttsState = 'paused';
     if (mode === 'online-vi' && audio) {
       audio.pause();
@@ -5544,12 +6914,17 @@ function toggleTTS() {
     }
     return;
   }
-  ttsQueue = buildTtsQueue();
+  if (ttsQueue.length === 0 || !ttsQueue.some((q) => !q.el || q.el.isConnected)) {
+    if (!restoreListeningPosition()) {
+      ttsQueue = buildTtsQueue();
+      ttsIndex = 0;
+    }
+  }
   if (ttsQueue.length === 0) {
     alert('Không tìm thấy nội dung chương để đọc.');
     return;
   }
-  ttsIndex = 0;
+  if (ttsIndex < 0 || ttsIndex >= ttsQueue.length) ttsIndex = 0;
   ttsState = 'playing';
   ttsRunId++;
   updateTtsButtons();
@@ -5562,7 +6937,9 @@ function onTtsPrefChange(voiceChanged) {
   const volPct = volEl ? Number(volEl.value) : 100;
   const rateLbl = document.getElementById('tts-rate-label');
   if (rateLbl) rateLbl.textContent = rate.toFixed(1) + 'x';
-  saveTtsPrefs({ voice: getTtsVoiceMode(), rate, vol: volPct });
+  const pitchLbl = document.getElementById('tts-pitch-label');
+  if (pitchLbl) pitchLbl.textContent = getTtsPitch().toFixed(1);
+  saveTtsPrefs({ voice: getTtsVoiceMode(), rate, pitch: getTtsPitch(), vol: volPct, continueNext: getTtsContinueNext() });
 
   const audio = document.getElementById('tts-audio');
   if (ttsState === 'playing') {
@@ -5570,15 +6947,18 @@ function onTtsPrefChange(voiceChanged) {
       audio.playbackRate = rate;
       audio.volume = volPct / 100;
     } else {
-      // Restart current sentence cleanly with the new voice/speed/volume
+      // Restart current chunk cleanly; ttsIndex/paragraph position is preserved.
       stopCurrentPlaybackOnly();
       playTtsStep(ttsRunId);
     }
+  } else if (ttsState === 'paused' && audio) {
+    audio.playbackRate = rate;
+    audio.volume = volPct / 100;
   }
 }
 
 window.addEventListener('beforeunload', () => {
-  try { stopCurrentPlaybackOnly(); } catch(e) {}
+  try { saveListeningPosition(); stopCurrentPlaybackOnly(); } catch(e) {}
 });
 
 // --- NATIVE HTML5 MP3 BACKGROUND MUSIC + BUILT-IN AMBIENT FALLBACK (NO YOUTUBE NEEDED) ---
@@ -6570,8 +7950,8 @@ export const AuthPage: FC<{
                       type="email"
                       name="email"
                       required
-                      placeholder="trungykh2017@gmail.com"
-                      value="trungykh2017@gmail.com"
+                      placeholder="email@example.com"
+                      value=""
                     />
                     <button type="submit" class="btn btn-primary btn-sm" style="white-space:nowrap;">
                       Vào ngay
@@ -6870,10 +8250,13 @@ export const StudioPage: FC<{
   categories: CategoryItem[];
   pseuds: PseudRow[];
   seriesList: SeriesRow[];
+  studioFilters?: { q: string; status: string; workType: string; sort: string };
+  studioPagination?: { total: number; page: number; totalPages: number; pageSize: number };
   minChapterWords?: number;
+  tagSuggestions?: Array<{ name: string; slug: string; usage_count: number }>;
   message?: string;
   error?: string;
-}> = ({ user, unreadNotifications = 0, stories, categories, pseuds, seriesList, minChapterWords = 500, message, error }) => {
+}> = ({ user, unreadNotifications = 0, stories, categories, pseuds, seriesList, studioFilters, studioPagination, minChapterWords = 500, tagSuggestions = [], message, error }) => {
   const isAdmin = isAdminRole(user.role);
   return (
   <Layout title="Phòng Sáng Tác" user={user} activePath="/studio" unreadNotifications={unreadNotifications}>
@@ -6903,11 +8286,11 @@ export const StudioPage: FC<{
         <form action="/api/stories" method="post" enctype="multipart/form-data" class="grid" style="gap:10px;">
           <div>
             <label class="muted">Tên truyện *</label>
-            <input class="input" name="title" required placeholder="Nhập tên tiểu thuyết..." />
+            <input class="input" id="studio-story-title" name="title" required placeholder="Nhập tên tiểu thuyết..." oninput="scheduleStoryDuplicateCheck();updateStoryPreview();" /><div id="studio-duplicate-result" class="muted" style="font-size:.8rem;margin-top:4px;"></div>
           </div>
           <div>
             <label class="muted">Tóm tắt nội dung *</label>
-            <textarea name="summary" rows={4} required placeholder="Giới thiệu hấp dẫn về tác phẩm..." />
+            <textarea id="studio-story-summary" name="summary" rows={4} required placeholder="Giới thiệu hấp dẫn về tác phẩm..." oninput="updateStoryPreview()" />
           </div>
           <div class="grid grid-3" style="gap:10px;">
             <div>
@@ -6918,8 +8301,8 @@ export const StudioPage: FC<{
               </select>
             </div>
             <div>
-              <label class="muted">Danh mục thể loại</label>
-              <select name="category_id">
+              <label class="muted">Thể loại chính</label>
+              <select name="category_id" id="studio-primary-category">
                 {categories.map((c) => (
                   <option value={c.id}>{c.name}</option>
                 ))}
@@ -6950,13 +8333,42 @@ export const StudioPage: FC<{
             </div>
           </div>
           <div>
+            <label class="muted">Thể loại bổ sung (giữ Ctrl/Cmd để chọn nhiều)</label>
+            <select name="category_ids" multiple size={Math.min(6, Math.max(3, categories.length))}>
+              {categories.map((c) => <option value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          <div class="grid grid-2" style="gap:10px;">
+            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} placeholder="Tên nhân vật chính, phân cách bằng dấu phẩy" /></div>
+            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" /><div class="muted" style="font-size:.76rem;">Để trống để đăng ngay hoặc lưu nháp bên dưới.</div></div>
+            <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} placeholder="Tiêu đề tìm kiếm (tùy chọn)" /></div>
+            <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} placeholder="Mô tả tìm kiếm (tùy chọn)" /></div>
+          </div>
+          <div>
             <label class="muted">Thẻ phân loại (phân cách bằng dấu phẩy)</label>
-            <input class="input" name="tags" placeholder="Huyền Huyễn, Hệ Thống, Slow Burn, LitRPG, Nhân Vật Chính Thông Minh" />
+            <input class="input" name="tags" list="studio-tag-suggestions" placeholder="Huyền Huyễn, Hệ Thống, Slow Burn, LitRPG" />
+            <datalist id="studio-tag-suggestions">
+              {tagSuggestions.map((t) => <option value={t.name}>{`${t.usage_count} truyện`}</option>)}
+            </datalist>
+            {tagSuggestions.length > 0 && <div class="muted" style="font-size:.78rem;margin-top:4px;">Gợi ý: {tagSuggestions.slice(0, 8).map((t) => t.name).join(' · ')}</div>}
           </div>
           <div>
             <label class="muted">Ảnh bìa truyện</label>
-            <input class="input" type="file" name="cover" accept="image/*" />
+            <input class="input" id="studio-cover-file" type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onchange="previewStudioCover(this)" />
+            <input type="hidden" id="studio-cover-crop" name="cover_crop_json" value="" />
+            <div class="grid grid-3" style="gap:10px;margin-top:10px;align-items:start;">
+              <div><div class="muted" style="font-size:.78rem;">Card 2:3</div><div style="aspect-ratio:2/3;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="studio-cover-card" alt="Xem trước bìa card" style="width:100%;height:100%;object-fit:cover;object-position:center;display:none;" /></div></div>
+              <div><div class="muted" style="font-size:.78rem;">Chi tiết</div><div style="aspect-ratio:4/5;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="studio-cover-detail" alt="Xem trước bìa chi tiết" style="width:100%;height:100%;object-fit:cover;object-position:center;display:none;" /></div></div>
+              <div class="card" style="padding:10px;"><strong id="studio-preview-title">Tên truyện</strong><p id="studio-preview-summary" class="muted" style="font-size:.84rem;">Tóm tắt sẽ hiện tại đây.</p><span class="pill">Xem trước card/chi tiết</span></div>
+            </div>
+            <div class="grid grid-3" style="gap:8px;margin-top:8px;">
+              <label class="muted" style="font-size:.8rem;">Crop X <input id="cover-crop-x" type="range" min="0" max="100" value="50" oninput="updateCoverCrop()" /></label>
+              <label class="muted" style="font-size:.8rem;">Crop Y <input id="cover-crop-y" type="range" min="0" max="100" value="50" oninput="updateCoverCrop()" /></label>
+              <label class="muted" style="font-size:.8rem;">Zoom <input id="cover-crop-zoom" type="range" min="1" max="2" step="0.05" value="1" oninput="updateCoverCrop()" /></label>
+            </div>
+            <div class="muted" style="font-size:.76rem;">Crop được lưu dạng metadata và áp dụng bằng CSS object-position; chưa tạo biến thể ảnh phía server.</div>
           </div>
+          <label class="muted"><input type="checkbox" name="is_draft" value="1" /> Lưu nháp, chưa công khai/SEO</label>
           <button type="submit" class="btn btn-primary">Tạo truyện mới</button>
         </form>
       </section>
@@ -6996,9 +8408,10 @@ export const StudioPage: FC<{
                   : '0 từ'}
               </div>
             </div>
-            <div>
-              <label class="muted">Lời tác giả đầu chương (tùy chọn)</label>
-              <input class="input" name="author_note_top" placeholder="Ghi chú gửi độc giả..." />
+            <div class="grid grid-2" style="gap:10px;">
+              <div><label class="muted">Lời tác giả đầu chương</label><input class="input" name="author_note_top" placeholder="Ghi chú gửi độc giả..." /></div>
+              <div><label class="muted">Lời tác giả cuối chương</label><input class="input" name="author_note_bottom" placeholder="Lời nhắn cuối chương..." /></div>
+              <div><label class="muted">Hẹn giờ xuất bản</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
             </div>
             <div class="grid grid-2" style="gap:10px;align-items:center;">
               <input class="input" type="password" name="chapter_password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
@@ -7037,6 +8450,57 @@ function updateStudioWordMeter(txt) {
     el.style.color = 'var(--success)';
     el.textContent = words + ' từ · Đạt chuẩn tính lượt đọc hợp lệ (≥ ' + minW + ' từ)';
   }
+}
+let storyDuplicateTimer = null;
+function scheduleStoryDuplicateCheck() {
+  clearTimeout(storyDuplicateTimer);
+  storyDuplicateTimer = setTimeout(checkStoryDuplicate, 450);
+}
+async function checkStoryDuplicate() {
+  const title = document.getElementById('studio-story-title')?.value.trim() || '';
+  const box = document.getElementById('studio-duplicate-result');
+  if (!box || title.length < 3) { if (box) box.textContent = ''; return; }
+  box.textContent = 'Đang kiểm tra trùng tên/slug...';
+  try {
+    const res = await fetch('/api/studio/story-duplicate?title=' + encodeURIComponent(title));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Không kiểm tra được');
+    const matches = [...(data.exactTitle || []), ...(data.similarTitle || [])];
+    box.textContent = data.slugTaken
+      ? '⚠ Slug dự kiến đã tồn tại: ' + data.slug
+      : matches.length
+        ? '⚠ Có truyện tương tự: ' + matches.slice(0, 3).map((m) => m.title).join(' · ')
+        : '✓ Chưa thấy truyện trùng tên; slug dự kiến: ' + data.slug;
+  } catch (e) { box.textContent = 'Chưa kiểm tra được trùng tên lúc này.'; }
+}
+function updateStoryPreview() {
+  const title = document.getElementById('studio-story-title')?.value.trim();
+  const summary = document.getElementById('studio-story-summary')?.value.trim();
+  const t = document.getElementById('studio-preview-title');
+  const s = document.getElementById('studio-preview-summary');
+  if (t) t.textContent = title || 'Tên truyện';
+  if (s) s.textContent = summary || 'Tóm tắt sẽ hiện tại đây.';
+}
+function previewStudioCover(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  ['studio-cover-card','studio-cover-detail'].forEach((id) => {
+    const img = document.getElementById(id);
+    if (img) { img.src = url; img.style.display = 'block'; }
+  });
+  updateCoverCrop();
+}
+function updateCoverCrop() {
+  const x = Number(document.getElementById('cover-crop-x')?.value || 50);
+  const y = Number(document.getElementById('cover-crop-y')?.value || 50);
+  const zoom = Number(document.getElementById('cover-crop-zoom')?.value || 1);
+  ['studio-cover-card','studio-cover-detail'].forEach((id) => {
+    const img = document.getElementById(id);
+    if (img) { img.style.objectPosition = x + '% ' + y + '%'; img.style.transform = 'scale(' + zoom + ')'; }
+  });
+  const hidden = document.getElementById('studio-cover-crop');
+  if (hidden) hidden.value = JSON.stringify({ x, y, zoom, ratio: '2:3' });
 }
 `,
         }}
@@ -7154,8 +8618,28 @@ function updateStudioWordMeter(txt) {
     </section>
 
     <div class="section-head">
-      <h2>Quản lý tác phẩm đã đăng của bạn ({stories.length})</h2>
+      <h2>Quản lý tác phẩm đã đăng của bạn ({studioPagination?.total ?? stories.length})</h2>
     </div>
+    <form method="get" action="/studio" class="grid grid-4" style="gap:8px;margin-bottom:14px;">
+      <input class="input" name="q" value={studioFilters?.q || ''} placeholder="Tìm truyện/tác giả gốc/người đăng không dấu..." />
+      <select name="status">
+        {[['all', 'Mọi trạng thái'], ['published', 'Công khai'], ['hidden', 'Tạm ẩn'], ['ongoing', 'Đang ra'], ['completed', 'Hoàn thành'], ['hiatus', 'Tạm ngưng'], ['oneshot', 'Truyện ngắn']].map(([v, label]) => (
+          <option value={v} selected={(studioFilters?.status || 'all') === v}>{label}</option>
+        ))}
+      </select>
+      <select name="work_type">
+        {[['all', 'Mọi loại'], ['original', 'Sáng tác'], ['translated', 'Dịch'], ['convert', 'Convert']].map(([v, label]) => (
+          <option value={v} selected={(studioFilters?.workType || 'all') === v}>{label}</option>
+        ))}
+      </select>
+      <select name="sort">
+        {[['newest', 'Mới cập nhật'], ['oldest', 'Cũ nhất'], ['title', 'Tên A–Z'], ['views', 'Lượt đọc'], ['chapters', 'Số chương']].map(([v, label]) => (
+          <option value={v} selected={(studioFilters?.sort || 'newest') === v}>{label}</option>
+        ))}
+      </select>
+      <button class="btn btn-primary btn-sm" type="submit">Lọc tác phẩm</button>
+      <a class="btn btn-sm" href="/studio">Xóa lọc</a>
+    </form>
     {stories.length === 0 ? (
       <div class="card muted">Bạn chưa đăng tác phẩm nào.</div>
     ) : (
@@ -7165,6 +8649,7 @@ function updateStudioWordMeter(txt) {
             <StoryCard story={s} />
             <div style="display:flex;gap:6px;flex-wrap:wrap;padding:8px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);align-items:center;">
               {!s.is_published && <span class="pill pill-warning">🔒 Tạm ẩn</span>}
+              {((s as any).data_issues || []).map((issue: string) => <span class="pill pill-warning">⚠ {issue}</span>)}
               <a href={`/studio/story/${s.id}`} class="btn btn-primary btn-sm">
                 ⚙ Sửa thông tin truyện
               </a>
@@ -7187,6 +8672,17 @@ function updateStudioWordMeter(txt) {
             </div>
           </div>
         ))}
+      </div>
+    )}
+    {studioPagination && studioPagination.totalPages > 1 && (
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px;">
+        <span class="muted">Trang {studioPagination.page}/{studioPagination.totalPages} · {studioPagination.total} tác phẩm</span>
+        {studioPagination.page > 1 && (
+          <a class="btn btn-sm" href={`/studio?q=${encodeURIComponent(studioFilters?.q || '')}&status=${studioFilters?.status || 'all'}&work_type=${studioFilters?.workType || 'all'}&sort=${studioFilters?.sort || 'newest'}&page=${studioPagination.page - 1}`}>← Trước</a>
+        )}
+        {studioPagination.page < studioPagination.totalPages && (
+          <a class="btn btn-sm" href={`/studio?q=${encodeURIComponent(studioFilters?.q || '')}&status=${studioFilters?.status || 'all'}&work_type=${studioFilters?.workType || 'all'}&sort=${studioFilters?.sort || 'newest'}&page=${studioPagination.page + 1}`}>Sau →</a>
+        )}
       </div>
     )}
   </Layout>
@@ -7236,6 +8732,7 @@ export const AdminPage: FC<{
   chatThreads: AdminChatThreadSummary[];
   trollBoxSettings: TrollBoxSettingsRow;
   trollBoxDoBound: boolean;
+  operations?: AdminOperationsData;
   message?: string;
 }> = ({
   user,
@@ -7272,6 +8769,7 @@ export const AdminPage: FC<{
   chatThreads,
   trollBoxSettings,
   trollBoxDoBound,
+  operations,
   message,
 }) => {
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
@@ -7343,6 +8841,10 @@ export const AdminPage: FC<{
         <span>📊 Tổng quan &amp; Lượt đọc</span>
         {viewStats.pendingCount > 0 && <span class="admin-tab-badge">{viewStats.pendingCount}</span>}
       </button>
+      <button type="button" class="admin-tab-btn" data-admin-tab="operations" onclick="switchAdminTab('operations')">
+        <span>🛡 Kiểm duyệt &amp; Hàng loạt</span>
+        {operations && operations.moderation.total > 0 && <span class="admin-tab-badge">{operations.moderation.total}</span>}
+      </button>
       <button type="button" class="admin-tab-btn" data-admin-tab="content" onclick="switchAdminTab('content')">
         <span>📚 Truyện &amp; Nội dung</span>
         <span class="admin-tab-badge">{allStories.length}</span>
@@ -7359,6 +8861,10 @@ export const AdminPage: FC<{
         <span class="admin-tab-badge">{activeServicesCount}/6</span>
       </button>
     </nav>
+
+    <div class="admin-pane" id="admin-pane-operations">
+      {operations ? <AdminOperationsPanel data={operations} /> : <section class="card">Chưa tải được dữ liệu vận hành.</section>}
+    </div>
 
     <div class="admin-pane active" id="admin-pane-overview">
     <AdminAnnouncementAndSupportPanel
@@ -7540,7 +9046,7 @@ export const AdminPage: FC<{
               <tbody>
                 {auditLogs.map((l) => (
                   <tr>
-                    <td class="muted">{l.actor_email}</td>
+                    <td class="muted">Quản trị viên</td>
                     <td><strong>{l.action}</strong></td>
                     <td class="muted">{l.target}</td>
                   </tr>
@@ -7558,7 +9064,7 @@ export const AdminPage: FC<{
     <section class="card">
       <h3 style="margin:0 0 6px;font-size:0.98rem;">🔑 Quản Trị Viên Gmail ({whitelist.length})</h3>
       <p class="muted" style="margin:0 0 10px;font-size:0.78rem;overflow-wrap:anywhere;">
-        Mặc định (ENV): {envAdmins.length > 0 ? envAdmins.join(', ') : '(chưa thiết lập)'}
+        Mặc định (ENV): {envAdmins.length > 0 ? `${envAdmins.length} tài khoản quản trị gốc (đã ẩn địa chỉ)` : '(chưa thiết lập)'}
       </p>
 
       <form action="/api/admin/whitelist" method="post" class="grid grid-2" style="gap:8px;margin-bottom:10px;align-items:end;">
@@ -7593,7 +9099,7 @@ export const AdminPage: FC<{
           <tbody>
             {whitelist.map((w) => (
               <tr>
-                <td><strong>{w.email}</strong></td>
+                <td><strong>{user.role === 'super_admin' ? w.email : maskEmail(w.email)}</strong></td>
                 <td><span class="pill">{formatRoleVi(w.role)}</span></td>
                 <td class="muted">{w.note || '—'}</td>
                 <td>
@@ -7624,7 +9130,7 @@ export const AdminPage: FC<{
               <tr>
                 <td>
                   <strong>{u.display_name}</strong>
-                  <div class="muted" style="font-size:0.76rem;overflow-wrap:anywhere;">{u.email}</div>
+                  <div class="muted" style="font-size:0.76rem;overflow-wrap:anywhere;">{user.role === 'super_admin' ? u.email : maskEmail(u.email)}</div>
                 </td>
                 <td><span class="pill">{formatRoleVi(u.role)}</span></td>
               </tr>
@@ -7697,7 +9203,7 @@ export const AdminPage: FC<{
           <span class={`pill ${emailConfig.apiKey ? (emailConfig.enabled ? 'pill-genre' : 'pill-warning') : 'pill-warning'}`}>
             {emailConfig.apiKey
               ? emailConfig.enabled
-                ? `🟢 Đã kết nối (${emailConfig.maskedKey})`
+                ? '🟢 Đã cấu hình'
                 : `⏸ Đang TẮT`
               : '🟠 Chưa cấu hình'}
           </span>
@@ -7710,7 +9216,7 @@ export const AdminPage: FC<{
         <div class="grid grid-3" style="gap:10px;align-items:start;">
           <div>
             <label class="muted" style="font-size:0.8rem;">
-              RESEND_API_KEY {emailConfig.apiKey ? `(Đang có: ${emailConfig.maskedKey})` : '*'}
+              RESEND_API_KEY {emailConfig.apiKey ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -7851,7 +9357,7 @@ export const AdminPage: FC<{
         <div class="grid grid-3" style="gap:10px;align-items:start;">
           <div class="col-span-2">
             <label class="muted" style="font-size:0.8rem;">
-              SENTRY_DSN {sentryConfig.dsn ? `(Đang lưu: ${sentryConfig.maskedDsn})` : '*'}
+              SENTRY_DSN {sentryConfig.dsn ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -7989,7 +9495,7 @@ export const AdminPage: FC<{
         <div class="grid grid-2" style="gap:10px;">
           <div>
             <label class="muted" style="font-size:0.8rem;">
-              CLERK_PUBLISHABLE_KEY {clerkConfig.publishableKey ? `(Đang có: ${clerkConfig.maskedPublishableKey})` : '*'}
+              CLERK_PUBLISHABLE_KEY {clerkConfig.publishableKey ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -8004,7 +9510,7 @@ export const AdminPage: FC<{
           </div>
           <div>
             <label class="muted" style="font-size:0.8rem;">
-              CLERK_SECRET_KEY {clerkConfig.secretKey ? `(Đang có: ${clerkConfig.maskedSecretKey})` : '*'}
+              CLERK_SECRET_KEY {clerkConfig.secretKey ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -8077,7 +9583,7 @@ export const AdminPage: FC<{
           <div>
             <label class="muted" style="font-size:0.8rem;">
               POSTHOG PROJECT API KEY{' '}
-              {posthogConfig.projectApiKey ? `(Đang lưu: ${posthogConfig.maskedApiKey})` : '*'}
+              {posthogConfig.projectApiKey ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -8277,7 +9783,7 @@ export const AdminPage: FC<{
           </div>
           <div>
             <label class="muted" style="font-size:0.8rem;">
-              UPSTASH_REDIS_REST_TOKEN {upstashConfig.restToken ? `(Đang lưu: ${upstashConfig.maskedToken})` : '*'}
+              UPSTASH_REDIS_REST_TOKEN {upstashConfig.restToken ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -8392,7 +9898,7 @@ export const AdminPage: FC<{
         <div class="grid grid-2" style="gap:12px;">
           <div>
             <label class="muted" style="font-size:0.8rem;">
-              PINECONE_API_KEY {pineconeConfig.apiKey ? `(Đang lưu: ${pineconeConfig.maskedApiKey})` : '*'}
+              PINECONE_API_KEY {pineconeConfig.apiKey ? '(Đã cấu hình — để trống để giữ nguyên)' : '*'}
             </label>
             <input
               class="input"
@@ -8817,7 +10323,7 @@ export const AdminPage: FC<{
           <thead>
             <tr>
               <th>Tác phẩm</th>
-              <th>Tác giả</th>
+              <th>Tác giả gốc / Người đăng</th>
               <th>Ảnh bìa</th>
               <th>Thống kê</th>
               <th>Thao tác</th>
@@ -8825,12 +10331,21 @@ export const AdminPage: FC<{
           </thead>
           <tbody>
             {allStories.map((s) => (
-              <tr data-story-q={`${s.title} ${s.author_name || ''} ${s.slug}`.toLowerCase()}>
+              <tr data-story-q={`${s.title} ${s.original_author || ''} ${s.author_name || ''} ${s.slug}`.toLowerCase()}>
                 <td>
                   <a href={`/story/${s.slug}`} style="font-weight:700;">{s.title}</a>
                   {s.is_featured ? <span class="pill pill-fandom" style="margin-left:6px;">★ Đề cử</span> : null}
                 </td>
-                <td class="muted">{s.author_name}</td>
+                <td class="muted">
+                  {s.original_author ? (
+                    <>
+                      <div>Tác giả gốc: {s.original_author}</div>
+                      <div>Người đăng: {s.author_name || 'Ẩn danh'}</div>
+                    </>
+                  ) : (
+                    <div>{formatStoryCreatorLineVi(s)}</div>
+                  )}
+                </td>
                 <td>
                   {s.cover_url ? (
                     <span class="pill pill-genre">Có bìa</span>
@@ -9165,7 +10680,9 @@ const ADMIN_HASH_MAP = {
   'view-system': 'overview',
   'challenges-manage': 'content',
   'collections-manage': 'content',
-  'moderation': 'users',
+  'moderation': 'operations',
+  'moderation-queue': 'operations',
+  'admin-data-table': 'operations',
   'd1-sharding': 'storage',
   'r2-storage': 'storage',
   'resend-email': 'integrations',
@@ -9177,7 +10694,7 @@ const ADMIN_HASH_MAP = {
 };
 
 window.switchAdminTab = function(tab, keepHash) {
-  const valid = ['overview', 'content', 'users', 'storage', 'integrations'];
+  const valid = ['overview', 'operations', 'content', 'users', 'storage', 'integrations'];
   const next = valid.includes(tab) ? tab : 'overview';
   document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-admin-tab') === next);

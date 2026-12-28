@@ -23,7 +23,6 @@ export interface PineconeSettingsRow {
 export interface ResolvedPineconeConfig {
   apiKey: string;
   keySource: 'db' | 'env' | 'none';
-  maskedApiKey: string;
   indexHost: string;
   indexUrl: string;
   indexName: string;
@@ -108,11 +107,6 @@ export function normalizePineconeHost(rawHost?: string): { host: string; url: st
   }
 }
 
-function maskKey(key: string): string {
-  if (!key) return '';
-  if (key.length <= 12) return `${key.slice(0, 5)}••••`;
-  return `${key.slice(0, 9)}••••••${key.slice(-4)}`;
-}
 
 export async function getPineconeConfig(env: Env): Promise<ResolvedPineconeConfig> {
   if (_pineconeConfigCache && Date.now() < _pineconeConfigCache.expiresAt) {
@@ -148,7 +142,6 @@ export async function getPineconeConfig(env: Env): Promise<ResolvedPineconeConfi
   const resolved: ResolvedPineconeConfig = {
     apiKey,
     keySource,
-    maskedApiKey: maskKey(apiKey),
     indexHost,
     indexUrl,
     indexName,
