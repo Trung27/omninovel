@@ -20,8 +20,7 @@ APP_URL = "https://thegioimoiomninovel.id.vn"
 APP_ENV = "production"
 NOINDEX_SITE = "false"
 R2_CDN_URL = "https://cdn.thegioimoiomninovel.id.vn"
-# Thêm các tài khoản Gmail quản trị viên mặc định (phân tách bởi dấu phẩy)
-ADMIN_EMAILS = "trungykh2017@gmail.com,phamanhphuc1vt123@gmail.com"
+# ADMIN_EMAILS là Cloudflare secret (không ghi vào repo): npx wrangler versions secret put ADMIN_EMAILS
 ALLOW_DEV_AUTH = "false"
 # Dịch vụ gửi email Resend: có thể nhập trực tiếp RESEND_API_KEY tại trang /admin hoặc chạy:
 # npx wrangler secret put RESEND_API_KEY
