@@ -163,3 +163,41 @@ test('ranking supports hour period plus category/status filters and metric note'
   assert.match(svc, /category\?: string/);
   assert.match(svc, /status\?: string/);
 });
+
+test('hotfix3: personalized grid cells are equal height with reason pinned to bottom', () => {
+  const pages = read('src/ui/pages.tsx');
+  const layout = read('src/ui/layout.tsx');
+  assert.match(pages, /id="home-personalized-list" class="grid grid-2 reco-grid"/);
+  assert.match(pages, /<div class="reco-item" data-recommendation-id=\{item\.story\.id\}>/);
+  assert.match(pages, /<div class="reco-actions">\s*<span class="pill reco-reason"/);
+  assert.doesNotMatch(pages, /justify-content:space-between;gap:8px;align-items:center;margin-top:6px/);
+  assert.match(layout, /\.reco-grid \{ grid-auto-rows: 1fr; \}/);
+  assert.match(layout, /\.reco-item \{ display: flex; flex-direction: column; height: 100%;/);
+  assert.match(layout, /\.reco-item > \.story-card \{ flex: 1; \}/);
+  assert.match(layout, /\.story-grid \{ grid-auto-rows: 1fr; \}/);
+  assert.match(layout, /\.story-card-badges \{[^}]*height: 58px; overflow: hidden;/);
+  assert.match(layout, /\.story-card-title \{[^}]*min-height: 2\.64em;/);
+  assert.match(layout, /\.story-card-summary \{[^}]*min-height: 4\.65em;/);
+});
+
+test('hotfix3: client inline scripts have no single-backslash escapes eaten by template literals', () => {
+  // Inside `__html: \`...\`` template literals, a single \' or \/ or \d is
+  // consumed by the template, producing invalid client JS (this killed
+  // switchOmniTheme: the whole layout script failed to parse).
+  for (const file of ['src/ui/layout.tsx', 'src/ui/pages.tsx']) {
+    const src = read(file);
+    const bad = [];
+    src.split('\n').forEach((line, i) => {
+      // Server-side regexes (outside client templates) are fine; only flag
+      // lines that are clearly client script (var/function/window/document
+      // or string-concatenated HTML with onclick handlers).
+      if (!/(window\.|document\.|var |function |onclick=|onsubmit=|activePExcerpt|ttsSysVoices|renderClientComment|spoiler)/.test(line)) return;
+      if (/(?<!\\)\\['/sd]/.test(line)) bad.push(`${file}:${i + 1}: ${line.trim().slice(0, 120)}`);
+    });
+    assert.deepEqual(bad, [], bad.join('\n'));
+  }
+  const layout = read('src/ui/layout.tsx');
+  assert.match(layout, /function switchOmniTheme\(theme\)/);
+  assert.match(layout, /localStorage\.setItem\('omni_theme', theme\)/);
+  assert.match(layout, /data-set-theme="light" onclick="switchOmniTheme\('light'\)"/);
+});

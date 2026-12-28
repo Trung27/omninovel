@@ -319,12 +319,12 @@ export const HomePage: FC<{
         </div>
         <a href="/settings" class="muted">Quản lý gợi ý →</a>
       </div>
-      <div id="home-personalized-list" class="grid grid-2">
+      <div id="home-personalized-list" class="grid grid-2 reco-grid">
         {recommendations.length ? recommendations.map((item) => (
-          <div data-recommendation-id={item.story.id}>
+          <div class="reco-item" data-recommendation-id={item.story.id}>
             <StoryCard story={item.story} />
-            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-top:6px;">
-              <span class="pill" title="Lý do gợi ý">{item.reason}</span>
+            <div class="reco-actions">
+              <span class="pill reco-reason" title={item.reason}>{item.reason}</span>
               <button type="button" class="btn btn-sm" onclick={`hideOmniRecommendation('${item.story.id}', this)`}>Không quan tâm</button>
             </div>
           </div>
@@ -362,7 +362,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       list.innerHTML = data.items.map(function(item){
         var s = item.story;
         var esc = function(v){ return String(v || '').replace(/[&<>"']/g, function(ch){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]; }); };
-        return '<article class="card card-hover story-card" data-recommendation-id="' + esc(s.id) + '"><div class="story-card-body"><h3 class="story-card-title"><a href="/story/' + esc(s.slug) + '">' + esc(s.title) + '</a></h3><p class="muted story-card-summary">' + esc(s.summary) + '</p><div class="meta-row"><span>' + esc(item.reason) + '</span>' + (s.chapter_count ? '<span>' + s.chapter_count + ' chương</span>' : '') + '</div><button type="button" class="btn btn-sm" onclick="hideOmniRecommendation(\'' + esc(s.id) + '\', this)">Không quan tâm</button></div></article>';
+        return '<div class="reco-item" data-recommendation-id="' + esc(s.id) + '"><article class="card card-hover story-card"><div class="story-card-body"><h3 class="story-card-title"><a href="/story/' + esc(s.slug) + '">' + esc(s.title) + '</a></h3><p class="muted story-card-summary">' + esc(s.summary) + '</p><div class="meta-row">' + (s.chapter_count ? '<span>' + s.chapter_count + ' chương</span>' : '') + '</div></div></article><div class="reco-actions"><span class="pill reco-reason" title="' + esc(item.reason) + '">' + esc(item.reason) + '</span><button type="button" class="btn btn-sm" onclick="hideOmniRecommendation(\\'' + esc(s.id) + '\\', this)">Không quan tâm</button></div></div>';
       }).join('');
     }).catch(function(){ list.innerHTML = '<div class="card muted">Chưa tải được gợi ý lúc này.</div>'; });
 })();
@@ -577,7 +577,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       {latest.length === 0 ? (
         <div class="card muted">Chưa có truyện mới cập nhật.</div>
       ) : (
-        <div class="grid grid-2">
+        <div class="grid grid-2 story-grid">
           {latest.map((s) => <StoryCard story={s} />)}
         </div>
       )}
@@ -591,7 +591,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       {newestStories.length === 0 ? (
         <div class="card muted">Chưa có truyện mới đăng.</div>
       ) : (
-        <div class="grid grid-2">
+        <div class="grid grid-2 story-grid">
           {newestStories.map((s) => <StoryCard story={s} />)}
         </div>
       )}
@@ -605,7 +605,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       {completedStories.length === 0 ? (
         <div class="card muted">Chưa có tác phẩm nào được đánh dấu Hoàn thành.</div>
       ) : (
-        <div class="grid grid-2">
+        <div class="grid grid-2 story-grid">
           {completedStories.map((s) => <StoryCard story={s} />)}
         </div>
       )}
@@ -1555,7 +1555,7 @@ export const BrowsePage: FC<{
       </div>
     ) : (
       <>
-        <div class="grid grid-2">
+        <div class="grid grid-2 story-grid">
           {stories.map((s) => (
             <StoryCard story={s} aiMatched={semanticStoryIds.has(s.id)} />
           ))}
@@ -2772,10 +2772,10 @@ export const StoryDetailPage: FC<{
           <div class="section-head" style="margin-top:0;">
             <h3 style="margin:0;">Truyện liên quan</h3>
           </div>
-          <div class="grid grid-2">
+          <div class="grid grid-2 story-grid">
             {relatedStories.map((item) => (
-              <div>
-                <span class="pill pill-fandom" style="margin-bottom:6px;">{item.reason}</span>
+              <div class="reco-item">
+                <span class="pill pill-fandom" style="margin-bottom:6px;align-self:flex-start;">{item.reason}</span>
                 <StoryCard story={item.story} />
               </div>
             ))}
@@ -2787,7 +2787,7 @@ export const StoryDetailPage: FC<{
         <div class="section-head">
           <h3 style="margin:0;">✨ Truyện Cùng Gu &amp; Tương Đồng Cốt Truyện</h3>
         </div>
-        <div class="grid grid-2">
+        <div class="grid grid-2 story-grid">
           {similarStories.map((sim) => (
             <StoryCard story={sim} />
           ))}
@@ -5275,11 +5275,11 @@ function updateReaderPrevNextDom(curNum) {
 
 
 function renderClientComment(c, isReply) {
-  const spoiler = c.is_spoiler ? ' style="filter:blur(5px);cursor:pointer;" title="Bấm để hiện spoiler" onclick="this.style.filter=\'none\'"' : '';
+  const spoiler = c.is_spoiler ? ' style="filter:blur(5px);cursor:pointer;" title="Bấm để hiện spoiler" onclick="this.style.filter=\\'none\\'"' : '';
   const likeCount = Number(c.likes_count || 0);
   const actions = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">' +
-    '<button type="button" class="btn btn-sm" onclick="toggleCommentLike(\'' + c.id + '\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
-    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportCommentClient(\'' + c.id + '\')">Báo cáo</button>' : '') +
+    '<button type="button" class="btn btn-sm" onclick="toggleCommentLike(\\'' + c.id + '\\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
+    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportCommentClient(\\'' + c.id + '\\')">Báo cáo</button>' : '') +
     '</div>';
   return '<div class="comment-item' + (isReply ? ' comment-reply' : '') + '" style="margin-top:6px;"><div style="display:flex;justify-content:space-between;gap:8px;"><strong>' +
     escapeHtmlClient(c.author_name) + (c.is_private ? ' 🔒' : '') + (c.is_spoiler ? ' <span class="pill">Spoiler</span>' : '') +
@@ -5322,7 +5322,7 @@ async function loadChapterCommentsOnDemand(chapterId) {
     });
     listEl.innerHTML = top.map((cmt) => {
       const reps = (repliesMap[cmt.id] || []).map((r) => renderClientComment(r, true)).join('');
-      return renderClientComment(cmt, false).replace(/<\/div>$/, reps + '</div>');
+      return renderClientComment(cmt, false).replace(/<\\/div>$/, reps + '</div>');
     }).join('');
   } catch (e) {
     listEl.innerHTML = '<p class="muted">Không thể tải bình luận lúc này.</p>';
@@ -5544,7 +5544,7 @@ async function openParagraphDrawer(idx) {
   activePIndex = idx;
   const el = document.querySelector('#reader-content [data-p-index="' + idx + '"]');
   activePId = el ? el.getAttribute('data-p-id') : null;
-  activePExcerpt = el ? String(el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 280) : '';
+  activePExcerpt = el ? String(el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 280) : '';
   document.getElementById('p-drawer-title').textContent = 'Bình luận đoạn #' + (idx + 1);
   const excerptEl = document.getElementById('p-drawer-excerpt');
   if (excerptEl) excerptEl.textContent = activePExcerpt ? '“' + activePExcerpt + '”' : '';
@@ -5575,9 +5575,9 @@ async function openParagraphDrawer(idx) {
   list.innerHTML = cmts.filter((c) => !c.parent_id).map((c) => {
     const reps = (replies[c.id] || []).map((r) => renderClientComment(r, true)).join('');
     const replyForm = IS_LOGGED_IN
-      ? '<form onsubmit="submitParagraphReply(event,\'' + c.id + '\')" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><input class="input" name="body" required maxlength="3000" placeholder="Trả lời..." style="flex:1;min-width:160px;padding:6px 10px;" /><label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" /> Spoiler</label><button class="btn btn-sm" type="submit">Trả lời</button></form>'
+      ? '<form onsubmit="submitParagraphReply(event,\\'' + c.id + '\\')" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;"><input class="input" name="body" required maxlength="3000" placeholder="Trả lời..." style="flex:1;min-width:160px;padding:6px 10px;" /><label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" /> Spoiler</label><button class="btn btn-sm" type="submit">Trả lời</button></form>'
       : '';
-    return renderClientComment(c, false).replace(/<\/div>$/, reps + replyForm + '</div>');
+    return renderClientComment(c, false).replace(/<\\/div>$/, reps + replyForm + '</div>');
   }).join('');
 }
 function playTtsFromActiveParagraph() {
@@ -6246,7 +6246,7 @@ function ttsVoiceValue(voice) {
 function findTtsVoice(value) {
   if (!value || !String(value).startsWith('sys:')) return null;
   const raw = String(value).slice(4);
-  if (/^\d+$/.test(raw)) return ttsSysVoices[Number(raw)] || null;
+  if (/^\\d+$/.test(raw)) return ttsSysVoices[Number(raw)] || null;
   const parts = raw.split('|');
   const name = decodeURIComponent(parts[0] || '');
   const lang = decodeURIComponent(parts[1] || '');
