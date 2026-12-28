@@ -108,8 +108,19 @@ export async function createSessionCookie(
   c: Context<{ Bindings: Env; Variables: AppVariables }>,
   user: SessionUser
 ): Promise<void> {
+  let sessionVersion = Math.max(1, Math.floor(Number(user.session_version) || 1));
+  if (!user.session_version) {
+    const row = await c.env.DB.prepare(
+      'SELECT COALESCE(session_version, 1) AS session_version FROM users WHERE id = ? LIMIT 1'
+    )
+      .bind(user.id)
+      .first<{ session_version: number }>()
+      .catch(() => null);
+    sessionVersion = Math.max(1, Math.floor(Number(row?.session_version) || 1));
+  }
   const payload = {
     uid: user.id,
+    v: sessionVersion,
     exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 14, // 14 days
   };
   const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
@@ -139,17 +150,31 @@ export async function getSessionUser(
   try {
     const decoded = JSON.parse(new TextDecoder().decode(fromBase64Url(body))) as {
       uid: string;
+      v?: number;
       exp: number;
     };
     if (!decoded.uid || decoded.exp < Math.floor(Date.now() / 1000)) return null;
 
-    const user = await c.env.DB.prepare(
-      'SELECT id, email, username, display_name, role, avatar_url, is_banned FROM users WHERE id = ? LIMIT 1'
+    let user = await c.env.DB.prepare(
+      `SELECT id, email, username, display_name, role, avatar_url, is_banned,
+              COALESCE(session_version, 1) AS session_version, deleted_at
+       FROM users WHERE id = ? LIMIT 1`
     )
       .bind(decoded.uid)
-      .first<SessionUser & { is_banned: number }>();
+      .first<SessionUser & { is_banned: number; deleted_at?: string | null }>()
+      .catch(() => null);
+    if (!user) {
+      user = await c.env.DB.prepare(
+        'SELECT id, email, username, display_name, role, avatar_url, is_banned FROM users WHERE id = ? LIMIT 1'
+      )
+        .bind(decoded.uid)
+        .first<SessionUser & { is_banned: number }>();
+    }
 
-    if (!user || user.is_banned) return null;
+    if (!user || user.is_banned || user.deleted_at) return null;
+    const currentVersion = Math.max(1, Math.floor(Number(user.session_version) || 1));
+    const cookieVersion = Math.max(1, Math.floor(Number(decoded.v) || 1));
+    if (cookieVersion !== currentVersion) return null;
 
     // Live check against ADMIN_EMAILS & admin_whitelist so newly added Gmail admins take effect immediately
     const whitelistedRole = await resolveWhitelistedRole(c.env, user.email);
@@ -167,6 +192,7 @@ export async function getSessionUser(
       display_name: user.display_name,
       role: user.role,
       avatar_url: user.avatar_url,
+      session_version: currentVersion,
     };
   } catch {
     return null;

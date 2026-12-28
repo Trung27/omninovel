@@ -13,7 +13,6 @@ export interface PostHogSettingsRow {
 export interface ResolvedPostHogConfig {
   projectApiKey: string;
   keySource: 'db' | 'env' | 'none';
-  maskedApiKey: string;
   apiHost: string;
   uiHost: string;
   enabled: boolean;
@@ -114,11 +113,6 @@ export function normalizePostHogHost(rawHost?: string): { apiHost: string; uiHos
   }
 }
 
-function maskPostHogKey(key: string): string {
-  if (!key) return '';
-  if (key.length <= 12) return `${key.slice(0, 5)}••••`;
-  return `${key.slice(0, 9)}••••••${key.slice(-4)}`;
-}
 
 export async function getPostHogConfig(env: Env): Promise<ResolvedPostHogConfig> {
   if (_posthogConfigCache && Date.now() < _posthogConfigCache.expiresAt) {
@@ -144,7 +138,6 @@ export async function getPostHogConfig(env: Env): Promise<ResolvedPostHogConfig>
   const resolved: ResolvedPostHogConfig = {
     projectApiKey,
     keySource,
-    maskedApiKey: maskPostHogKey(projectApiKey),
     apiHost,
     uiHost,
     enabled,

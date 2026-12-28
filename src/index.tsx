@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import type { AppVariables, CategoryItem, CollectionRow, Env, SeriesRow, StoryRow, TagRow } from './types';
-import { getEnvAdminEmails, getSessionUser, isAdminRole } from './lib/auth';
+import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole } from './lib/auth';
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
 import {
   ensureChallengeVotingSchemaOnce,
@@ -26,8 +26,10 @@ import {
   getRankedStories,
   getStoryById,
   getStoryBySlug,
+  getRelatedStories,
   getStoryChaptersPage,
   getStoryChapterWithNeighbors,
+  type ChapterAccessFilter,
   getStoryTags,
   type RankingBoardType,
   type RankingPeriodType,
@@ -51,6 +53,8 @@ import {
   getUserLibrary,
   getUserNotifications,
   listComments,
+  listCommentsPage,
+  getReviewEligibility,
   listDiscoverCollections,
   listRecentPublicComments,
   listStoryReviews,
@@ -113,6 +117,13 @@ import { ProfilePage, PublicProfilePage, type ProfileDetails } from './ui/profil
 import { ConvertStudioPage } from './ui/convert-studio';
 import { EditChapterPage, ManageStoryPage } from './ui/manage-pages';
 import { FeedbackPage } from './ui/support-pages';
+import { FeedbackTicketDetailPage, FeedbackTicketsPage, ImportPreviewPage, SettingsPage, StoryRequestDetailPage, StoryRequestsPage } from './ui/dot5-pages';
+import { confirmEmailChange, expireStoryRequests, getPublicUploaderStats, getStoryRequest, getUserSettings, listRecentUploaderNominations, listStoryRequests, processDueAccountDeletions } from './lib/dot5-service';
+import { expireImportJobs, getImportJob } from './lib/import-service';
+import { getTtsPreferences } from './lib/reader-service';
+import { getChapterAutosave, getStoryCategoryIds, listGlossaryTerms, listTagSuggestions, processScheduledPublications } from './lib/studio-service';
+import { getReporterFeedbackTicket, listReporterFeedbackTickets } from './lib/support-service';
+import { ensureDot5Schema } from './lib/dot5-schema';
 import {
   getFeedbackTicketById,
   getSiteAnnouncement,
@@ -134,6 +145,22 @@ import {
   listUserNominationLedger,
 } from './lib/nomination-service';
 import { apiRoutes } from './routes/api';
+import {
+  assignAbVariant,
+  buildSitemapIndex,
+  buildSitemapSegment,
+  ensureDot6Schema,
+  etagForBody,
+  getPersonalizationEnabled,
+  getRecommendations,
+  ifNoneMatchMatches,
+  publicCacheHeaders,
+  resyncFtsBatch,
+  resolveStorySlugRedirect,
+  robotsTxt,
+} from './lib/dot6-service';
+import { syncStoryFts } from './lib/novel-service';
+import { getAdminDashboard, getAuthorAnalyticsPeriod, getChapterIntegrity, listAdminTable, listModerationQueue, listStudioStories, type AdminEntity } from './lib/admin-service';
 
 export { TrollBoxRoom };
 
@@ -143,11 +170,14 @@ const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 app.use('*', async (c, next) => {
   if (c.req.method === 'GET') {
     const path = c.req.path;
+    const isChapterPath = /^\/story\/[^/]+\/chapter\/\d+$/.test(path);
+    const hasUnlockCookie = String(c.req.header('cookie') || '').includes('omninovel_unlock_');
+    const isThinBrowse = path === '/browse' && Boolean(c.req.query('q') || c.req.query('keyword') || Number(c.req.query('page') || 1) > 1);
+    // Chapter HTML is never guest-edge cached: VIP/password/age gates and view tokens
+    // make it unsafe to share one cached copy between visitors.
     const isPublicCacheablePath =
-      path === '/' ||
-      path === '/browse' ||
-      path === '/ranking' ||
-      /^\/story\/[^/]+(\/chapter\/\d+)?$/.test(path);
+      !isChapterPath && !hasUnlockCookie && !isThinBrowse &&
+      (path === '/' || path === '/browse' || path === '/ranking' || /^\/story\/[^/]+$/.test(path));
 
     if (
       isPublicCacheablePath &&
@@ -161,7 +191,7 @@ app.use('*', async (c, next) => {
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
-        urlObj.searchParams.set('__guest_edge_v5', ageOk);
+        urlObj.searchParams.set('__guest_edge_v6', ageOk);
         const cacheKey = new Request(urlObj.toString(), { method: 'GET' });
 
         const cached = await cache.match(cacheKey).catch(() => undefined);
@@ -187,7 +217,7 @@ app.use('*', async (c, next) => {
           const clone = c.res.clone();
           const cacheHeaders = new Headers(clone.headers);
           cacheHeaders.delete('Set-Cookie');
-          cacheHeaders.set('Cache-Control', 'public, max-age=30, s-maxage=180');
+          cacheHeaders.set('Cache-Control', 'public, max-age=30, s-maxage=180, stale-while-revalidate=300');
           const toStore = new Response(clone.body, { status: 200, headers: cacheHeaders });
           try {
             c.executionCtx.waitUntil(cache.put(cacheKey, toStore).catch(() => {}));
@@ -210,6 +240,8 @@ app.use('*', async (c, next) => {
           ensureNominationTablesOnce(c.env.DB),
           ensureChallengeVotingSchemaOnce(c.env.DB),
           ensureCollectionEnhancementsOnce(c.env.DB),
+          ensureDot5Schema(c.env.DB),
+          ensureDot6Schema(c.env.DB),
         ]).catch(() => {})
       );
     }
@@ -329,23 +361,58 @@ app.get('/favicon.ico', () =>
 );
 
 const OFFLINE_SW_JS = `
-const CACHE_NAME = 'omninovel-offline-v3';
-const SHELL_URLS = ['/offline', '/favicon.svg?v=3'];
+const SHELL_CACHE = 'omninovel-shell-v4';
+const RUNTIME_CACHE = 'omninovel-runtime-v4';
+const PERSONAL_CACHE = 'omninovel-personal-v4';
+const SHELL_URLS = ['/offline', '/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
+const PRIVATE_PREFIXES = ['/api/', '/admin', '/settings', '/studio', '/convert-studio', '/library', '/notifications', '/profile', '/auth', '/feedback/tickets'];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {})
-  );
-  self.skipWaiting();
+  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {}));
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches.keys().then((keys) => Promise.all(
+      keys.filter((k) => ![SHELL_CACHE, RUNTIME_CACHE, PERSONAL_CACHE].includes(k)).map((k) => caches.delete(k))
+    )).then(() => self.clients.claim())
   );
-  self.clients.claim();
+});
+
+self.addEventListener('message', (event) => {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data.type === 'PURGE_PERSONAL') {
+    event.waitUntil(Promise.all([caches.delete(PERSONAL_CACHE), caches.delete(RUNTIME_CACHE)]));
+  }
+  if (event.data.type === 'CACHE_CHAPTER' && event.data.url) {
+    // Only chapters the page explicitly marks public-cacheable may be stored.
+    event.waitUntil(
+      fetch(event.data.url, { credentials: 'same-origin' }).then(async (res) => {
+        if (res.ok && res.headers.get('x-omni-offline-cacheable') === '1') {
+          const cache = await caches.open(PERSONAL_CACHE);
+          await cache.put(event.data.url, res.clone());
+        }
+      }).catch(() => {})
+    );
+  }
+});
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) {}
+  const title = data.title || 'Thế Giới Mới';
+  event.waitUntil(self.registration.showNotification(title, {
+    body: data.body || 'Có chương mới đang chờ bạn.',
+    icon: '/icons/icon-192.png',
+    data: { url: data.url || '/' },
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(clients.openWindow(url));
 });
 
 self.addEventListener('fetch', (event) => {
@@ -353,16 +420,35 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (PRIVATE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return;
 
-  if (url.pathname === '/offline' || url.pathname === '/favicon.svg') {
+  if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
+      fetch(req).then((res) => {
+        const cacheable = res.ok && (res.headers.get('cache-control') || '').includes('public');
+        if (cacheable && !/^\/story\/[^/]+\/chapter\//.test(url.pathname)) {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('/offline', clone)).catch(() => {});
-          return res;
-        })
-        .catch(() => caches.match(url.pathname === '/favicon.svg' ? '/favicon.svg' : '/offline'))
+          caches.open(RUNTIME_CACHE).then((c) => c.put(req, clone)).catch(() => {});
+        }
+        if (res.ok && res.headers.get('x-omni-offline-cacheable') === '1') {
+          const clone = res.clone();
+          caches.open(PERSONAL_CACHE).then((c) => c.put(req, clone)).catch(() => {});
+        }
+        return res;
+      }).catch(async () => (await caches.match(req)) || (await caches.match('/offline')))
+    );
+    return;
+  }
+
+  if (['style', 'script', 'image', 'font'].includes(req.destination) || url.pathname.startsWith('/icons/')) {
+    event.respondWith(
+      caches.match(req).then((cached) => cached || fetch(req).then((res) => {
+        if (res.ok) {
+          const clone = res.clone();
+          caches.open(RUNTIME_CACHE).then((c) => c.put(req, clone)).catch(() => {});
+        }
+        return res;
+      }))
     );
   }
 });
@@ -397,6 +483,69 @@ app.get('/offline', async (c) => {
   );
 });
 
+
+app.get('/robots.txt', (c) => new Response(robotsTxt(c.env), {
+  headers: { 'Content-Type': 'text/plain; charset=utf-8', ...publicCacheHeaders(3600, 86400) },
+}));
+
+app.get('/sitemap.xml', async (c) => {
+  const body = await buildSitemapIndex(c.env);
+  const etag = await etagForBody(body);
+  if (ifNoneMatchMatches(c.req.header('if-none-match') || null, etag)) return new Response(null, { status: 304, headers: { ETag: etag } });
+  return new Response(body, { headers: { 'Content-Type': 'application/xml; charset=utf-8', ETag: etag, ...publicCacheHeaders(300, 3600) } });
+});
+
+app.get('/sitemaps/:file', async (c) => {
+  const match = c.req.param('file').match(/^(static|stories|chapters|categories|tags)(?:-(\d+))?\.xml$/);
+  if (!match) return c.text('Không tìm thấy sitemap.', 404);
+  const body = await buildSitemapSegment(c.env, match[1], Number(match[2] || 1));
+  if (!body) return c.text('Không tìm thấy sitemap.', 404);
+  const etag = await etagForBody(body);
+  if (ifNoneMatchMatches(c.req.header('if-none-match') || null, etag)) return new Response(null, { status: 304, headers: { ETag: etag } });
+  return new Response(body, { headers: { 'Content-Type': 'application/xml; charset=utf-8', ETag: etag, ...publicCacheHeaders(300, 3600) } });
+});
+
+app.get('/manifest.webmanifest', (c) => c.json({
+  name: 'Thế Giới Mới — Đọc Truyện',
+  short_name: 'Thế Giới Mới',
+  description: 'Đọc truyện hot, chương mới và truyện hoàn thành; hỗ trợ đọc ngoại tuyến các chương bạn có quyền.',
+  lang: 'vi',
+  start_url: '/?source=pwa',
+  scope: '/',
+  display: 'standalone',
+  orientation: 'portrait',
+  background_color: '#071014',
+  theme_color: '#071014',
+  categories: ['books', 'entertainment'],
+  icons: [
+    { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+  ],
+  shortcuts: [
+    { name: 'Kho truyện', url: '/browse', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+    { name: 'Bảng xếp hạng', url: '/ranking', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+    { name: 'Tủ sách', url: '/library', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+  ],
+}, 200, { 'Content-Type': 'application/manifest+json; charset=utf-8', ...publicCacheHeaders(3600, 86400) }));
+
+app.get('/icons/:file', async (c) => {
+  const size = c.req.param('file') === 'icon-512.png' ? 512 : c.req.param('file') === 'icon-192.png' ? 192 : 0;
+  if (!size) return c.text('Không tìm thấy biểu tượng.', 404);
+  const assets = (c.env as Env & { ASSETS?: { fetch: (req: Request) => Promise<Response> } }).ASSETS;
+  if (assets) {
+    const assetRes = await assets.fetch(new Request(new URL(`/icons/icon-${size}.png`, c.req.url))).catch(() => null);
+    if (assetRes && assetRes.ok) {
+      const headers = new Headers(assetRes.headers);
+      headers.set('Content-Type', 'image/png');
+      headers.set('Cache-Control', 'public, max-age=86400, s-maxage=86400, stale-while-revalidate=300');
+      return new Response(assetRes.body, { status: 200, headers });
+    }
+  }
+  const svg = FAVICON_SVG.replace('<svg ', `<svg width="${size}" height="${size}" `);
+  return new Response(svg, { headers: { 'Content-Type': 'image/svg+xml', ...publicCacheHeaders(86400, 86400) } });
+});
+
 // Cloudflare R2 Edge Media Route
 app.get('/media/*', async (c) => {
   const key = c.req.path.replace(/^\/media\//, '');
@@ -410,11 +559,18 @@ app.route('/api', apiRoutes);
 // --- SSR PAGES ---
 app.get('/', async (c) => {
   const user = c.get('user');
-  const [homeShared, trollBox, latest, unread] = await Promise.all([
+  const rawHot = c.req.query('hot') || 'day';
+  const hotPeriod = (['hour', 'day', 'week', 'month'].includes(rawHot) ? rawHot : 'day') as
+    | 'hour'
+    | 'day'
+    | 'week'
+    | 'month';
+  const [homeShared, trollBox, latest, newest, hotStories, unread] = await Promise.all([
     getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_SHARED, 60, async () => {
-      const [featuredRes, topRankedRes, completedRes, recentCommentsRes, announcementRes, supportAdminsRes, categoriesRes, tagsRes, featuredCollectionsRes, challengeSpotlightRes] = await Promise.all([
+      const [featuredRes, topRankedRes, completedRes, recentCommentsRes, announcementRes, supportAdminsRes, categoriesRes, tagsRes, featuredCollectionsRes, challengeSpotlightRes, topNominatedRes, topRatedRes, topBookmarkedRes] = await Promise.all([
         c.env.DB.prepare(
-          `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug
+          `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug,
+                  (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count
            FROM stories s
            JOIN users u ON u.id = s.author_id
            LEFT JOIN pseuds p ON p.id = s.pseud_id
@@ -435,6 +591,9 @@ app.get('/', async (c) => {
         ).all<TagRow>(),
         getFeaturedCollectionsForHomepage(c.env.DB, 6),
         getActiveChallengeSpotlight(c.env.DB),
+        getBoardRankedStories(c.env.DB, { board: 'nominations', period: 'week', limit: 5 }),
+        getBoardRankedStories(c.env.DB, { board: 'rating', limit: 5 }),
+        getBoardRankedStories(c.env.DB, { board: 'bookmarks', limit: 5 }),
       ]);
       return {
         featured: featuredRes.results || [],
@@ -447,6 +606,9 @@ app.get('/', async (c) => {
         tags: tagsRes.results || [],
         featuredCollections: featuredCollectionsRes,
         challengeSpotlight: challengeSpotlightRes,
+        topNominated: topNominatedRes,
+        topRated: topRatedRes,
+        topBookmarked: topBookmarkedRes,
       };
     }),
     getTrollBoxSnapshot(c.env),
@@ -455,14 +617,33 @@ app.get('/', async (c) => {
       : getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_GUEST_LATEST, 45, () =>
           browseStories(c.env.DB, { sort: 'updated', limit: 6 })
         ),
+    browseStories(c.env.DB, { sort: 'newest', limit: 6, viewerUserId: user?.id }),
+    hotPeriod === 'day'
+      ? Promise.resolve(null)
+      : getRankedStories(c.env.DB, { period: hotPeriod, workType: 'all', limit: 10 }),
     getUnreadNotificationCount(c.env.DB, user?.id),
   ]);
 
+  const [recommendations, personalizationEnabled] = user
+    ? await Promise.all([
+        getRecommendations(c.env.DB, { user, ageConfirmed: getCookie(c, 'omninovel_age_ok') === '1', limit: 8 }).catch(() => []),
+        getPersonalizationEnabled(c.env.DB, user.id).catch(() => true),
+      ])
+    : [[], true] as [never[], boolean];
   return c.html(
     <HomePage
+      recommendations={recommendations}
+      personalizationEnabled={personalizationEnabled}
+      abVariant={user ? assignAbVariant(user.id) : 'A'}
       user={user}
       featured={homeShared.featured}
       latest={latest}
+      newestStories={newest}
+      hotStories={hotStories || homeShared.topRanked}
+      hotPeriod={hotPeriod}
+      topNominatedPreview={homeShared.topNominated || []}
+      topRatedPreview={homeShared.topRated || []}
+      topBookmarkedPreview={homeShared.topBookmarked || []}
       completedStories={homeShared.completed || []}
       recentComments={homeShared.recentComments || []}
       announcement={homeShared.announcement || null}
@@ -520,7 +701,7 @@ app.get('/browse', async (c) => {
     | 'newest';
 
   const filters = {
-    q: c.req.query('q'),
+    q: c.req.query('q') || c.req.query('keyword'),
     category: c.req.query('category'),
     tag: c.req.query('tag'),
     rating: c.req.query('rating'),
@@ -641,7 +822,7 @@ app.get('/ranking', async (c) => {
     ? rawBoard
     : 'views') as RankingBoardType;
   const rawPeriod = c.req.query('period') || 'day';
-  const period = (['day', 'week', 'month', 'all'].includes(rawPeriod)
+  const period = (['hour', 'day', 'week', 'month', 'all'].includes(rawPeriod)
     ? rawPeriod
     : 'day') as RankingPeriodType;
   const rawWt = c.req.query('work_type') || 'all';
@@ -653,9 +834,11 @@ app.get('/ranking', async (c) => {
     ? rawAud
     : 'all') as 'all' | 'male' | 'female';
 
-  const [stories, topNominatedPreview, topRatedPreview, topBookmarkedPreview, nominationStatus, unread] =
+  const category = c.req.query('category') || '';
+  const status = c.req.query('status') || '';
+  const [stories, topNominatedPreview, topRatedPreview, topBookmarkedPreview, nominationStatus, unread, categories] =
     await Promise.all([
-      getBoardRankedStories(c.env.DB, { board, period, workType, audience, limit: 20 }),
+      getBoardRankedStories(c.env.DB, { board, period, workType, audience, category, status, limit: 20 }),
       getBoardRankedStories(c.env.DB, {
         board: 'nominations',
         period: 'week',
@@ -667,6 +850,12 @@ app.get('/ranking', async (c) => {
       getBoardRankedStories(c.env.DB, { board: 'bookmarks', workType, audience, limit: 5 }),
       user ? getUserNominationStatus(c.env.DB, user.id) : Promise.resolve(null),
       getUnreadNotificationCount(c.env.DB, user?.id),
+      getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.CATEGORIES, 180, async () => {
+        const res = await c.env.DB.prepare(
+          "SELECT id, slug, name, COALESCE(audience_group, 'male') AS audience_group FROM categories ORDER BY sort_order ASC"
+        ).all<CategoryItem>();
+        return res.results || [];
+      }),
     ]);
 
   return c.html(
@@ -676,6 +865,9 @@ app.get('/ranking', async (c) => {
       period={period}
       workType={workType}
       audience={audience}
+      category={category}
+      status={status}
+      categories={categories}
       stories={stories}
       topNominatedPreview={topNominatedPreview}
       topRatedPreview={topRatedPreview}
@@ -725,6 +917,130 @@ app.get('/feedback', async (c) => {
       unreadNotifications={unread}
       message={c.req.query('msg')}
       error={c.req.query('err')}
+      paragraphContext={{
+        paragraphIndex: c.req.query('paragraph_index') ? Number(c.req.query('paragraph_index')) : null,
+        paragraphId: c.req.query('paragraph_id') || null,
+        paragraphExcerpt: c.req.query('paragraph_excerpt') || '',
+      }}
+    />
+  );
+});
+
+app.get('/feedback/tickets', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const [tickets, unread] = await Promise.all([
+    listReporterFeedbackTickets(c.env.DB, user.id),
+    getUnreadNotificationCount(c.env.DB, user.id),
+  ]);
+  return c.html(<FeedbackTicketsPage user={user} unreadNotifications={unread} tickets={tickets} />);
+});
+
+app.get('/feedback/tickets/:id', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const [result, unread] = await Promise.all([
+    getReporterFeedbackTicket(c.env.DB, c.req.param('id'), user.id),
+    getUnreadNotificationCount(c.env.DB, user.id),
+  ]);
+  if (!result) return c.text('Không tìm thấy phiếu báo lỗi của bạn.', 404);
+  return c.html(
+    <FeedbackTicketDetailPage
+      user={user}
+      unreadNotifications={unread}
+      ticket={result.ticket}
+      events={result.events as any}
+      message={c.req.query('msg')}
+    />
+  );
+});
+
+app.get('/settings', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const [settings, account, unread] = await Promise.all([
+    getUserSettings(c.env.DB, user.id),
+    c.env.DB.prepare('SELECT deletion_scheduled_at FROM users WHERE id = ? LIMIT 1')
+      .bind(user.id)
+      .first<{ deletion_scheduled_at: string | null }>()
+      .catch(() => null),
+    getUnreadNotificationCount(c.env.DB, user.id),
+  ]);
+  return c.html(
+    <SettingsPage
+      user={user}
+      unreadNotifications={unread}
+      settings={settings}
+      deletionScheduledAt={account?.deletion_scheduled_at || null}
+      message={c.req.query('msg')}
+      error={c.req.query('err')}
+    />
+  );
+});
+
+app.get('/settings/email/confirm', async (c) => {
+  const user = c.get('user');
+  try {
+    const result = await confirmEmailChange(c.env.DB, String(c.req.query('token') || ''));
+    if (user && user.id === result.userId) {
+      const fresh = await c.env.DB.prepare(
+        'SELECT id, email, username, display_name, avatar_url, role, is_verified, session_version FROM users WHERE id = ? LIMIT 1'
+      ).bind(user.id).first<any>();
+      if (fresh) await createSessionCookie(c, fresh);
+    }
+    return c.redirect('/settings?msg=' + encodeURIComponent('Đã xác minh và đổi email thành công. Các phiên cũ đã bị thu hồi.'));
+  } catch (error) {
+    return c.redirect('/settings?err=' + encodeURIComponent(error instanceof Error ? error.message : 'Không thể xác minh email.'));
+  }
+});
+
+app.get('/requests', async (c) => {
+  const user = c.get('user');
+  const [result, unread] = await Promise.all([
+    listStoryRequests(c.env.DB, {
+      status: c.req.query('status'),
+      workType: c.req.query('work_type'),
+      query: c.req.query('q'),
+      page: Number(c.req.query('page') || 1),
+      pageSize: 20,
+    }),
+    getUnreadNotificationCount(c.env.DB, user?.id),
+  ]);
+  return c.html(
+    <StoryRequestsPage
+      user={user}
+      unreadNotifications={unread}
+      requests={result.requests}
+      total={result.total}
+      page={result.page}
+      totalPages={result.totalPages}
+      filters={{ status: c.req.query('status'), workType: c.req.query('work_type'), query: c.req.query('q') }}
+      message={c.req.query('msg')}
+      error={c.req.query('err')}
+    />
+  );
+});
+
+app.get('/requests/:id', async (c) => {
+  const user = c.get('user');
+  const [request, unread, ownStories] = await Promise.all([
+    getStoryRequest(c.env.DB, c.req.param('id')),
+    getUnreadNotificationCount(c.env.DB, user?.id),
+    user
+      ? c.env.DB.prepare('SELECT id, title FROM stories WHERE author_id = ? AND is_published = 1 ORDER BY updated_at DESC LIMIT 100')
+          .bind(user.id)
+          .all<Record<string, unknown>>()
+      : Promise.resolve({ results: [] as Array<Record<string, unknown>> }),
+  ]);
+  if (!request) return c.text('Không tìm thấy yêu cầu truyện.', 404);
+  return c.html(
+    <StoryRequestDetailPage
+      user={user}
+      unreadNotifications={unread}
+      request={request}
+      ownStories={ownStories.results || []}
+      message={c.req.query('msg')}
+      error={c.req.query('err')}
     />
   );
 });
@@ -732,7 +1048,14 @@ app.get('/feedback', async (c) => {
 app.get('/story/:slug', async (c) => {
   const user = c.get('user');
   const story = await getStoryBySlug(c.env.DB, c.req.param('slug'));
-  if (!story) return c.text('Không tìm thấy truyện.', 404);
+  if (!story) {
+    const redirectSlug = await resolveStorySlugRedirect(c.env.DB, c.req.param('slug')).catch(() => null);
+    if (redirectSlug) {
+      const query = new URL(c.req.url).search;
+      return c.redirect(`/story/${redirectSlug}${query}`, 301);
+    }
+    return c.text('Không tìm thấy truyện.', 404);
+  }
 
   const canManageChapters = user ? await canEditStory(c.env.DB, story.id, user.id, isAdminRole(user.role)) : false;
   if (!story.is_published && !canManageChapters) {
@@ -743,8 +1066,19 @@ app.get('/story/:slug', async (c) => {
   const tocPage = Math.max(1, Number(c.req.query('page')) || 1);
   const tocSort = c.req.query('sort') === 'desc' ? 'desc' : 'asc';
   const tocQuery = String(c.req.query('q') || '').trim();
+  const tocAccessRaw = String(c.req.query('access') || 'all');
+  const tocAccess = (['free', 'locked', 'vip', 'password'].includes(tocAccessRaw)
+    ? tocAccessRaw
+    : 'all') as ChapterAccessFilter;
+  const tocFocus = Number(c.req.query('focus') || '0') || undefined;
+  const detailTabRaw = String(c.req.query('tab') || 'intro');
+  const detailTab = (['intro', 'toc', 'reviews', 'comments'].includes(detailTabRaw)
+    ? detailTabRaw
+    : tocQuery || tocPage > 1 || tocAccess !== 'all' || tocFocus
+      ? 'toc'
+      : 'intro') as 'intro' | 'toc' | 'reviews' | 'comments';
 
-  const [tags, chapterPage, reviews, seriesList, coauthors, unread, similarStories, recentNominations, nominationStatus] =
+  const [tags, chapterPage, reviews, seriesList, coauthors, unread, similarStories, relatedStories, storyCommentPage, recentNominations, nominationStatus, reviewEligibility, storyCategories] =
     await Promise.all([
       getStoryTags(c.env.DB, story.id),
       getStoryChaptersPage(c.env.DB, story.id, {
@@ -753,6 +1087,8 @@ app.get('/story/:slug', async (c) => {
         pageSize: 50,
         sort: tocSort,
         q: tocQuery,
+        access: tocAccess,
+        focusChapter: tocFocus,
         knownPublishedCount: story.chapter_count,
       }),
       listStoryReviews(c.env.DB, story.id, user?.id),
@@ -760,14 +1096,33 @@ app.get('/story/:slug', async (c) => {
       getStoryCoauthors(c.env.DB, story.id),
       getUnreadNotificationCount(c.env.DB, user?.id),
       getSimilarStoriesByVector(c.env, story.id, 4),
+      getRelatedStories(c.env.DB, story, 4),
+      listCommentsPage(c.env.DB, {
+        storyId: story.id,
+        storyOnly: true,
+        viewerUserId: user?.id || null,
+        storyAuthorId: story.author_id,
+        sort: (c.req.query('comment_sort') as 'best' | 'newest' | 'oldest') || 'best',
+        page: Number(c.req.query('comment_page') || 1),
+        pageSize: 20,
+      }),
       listRecentStoryNominations(c.env.DB, story.id, 8),
       user ? getUserNominationStatus(c.env.DB, user.id) : Promise.resolve(null),
+      user ? getReviewEligibility(c.env.DB, story.id, user.id) : Promise.resolve(null),
+      c.env.DB.prepare(
+        `SELECT c.id, c.slug, c.name FROM story_categories sc
+         JOIN categories c ON c.id = sc.category_id
+         WHERE sc.story_id = ? ORDER BY sc.is_primary DESC, c.name ASC`
+      ).bind(story.id).all<{ id: string; slug: string; name: string }>().catch(() => ({ results: [] })),
     ]);
   const chapters = chapterPage.chapters;
+  const storyComments = storyCommentPage.comments;
 
   const readChapterIds = new Set<string>();
   const storyCollectionIds = new Set<string>();
   let lastReadChapterNum: number | null = null;
+  let lastReadScrollPercent = 0;
+  let lastReadParagraphIndex: number | null = null;
   let isFollowing = false;
   let isBookmarked = false;
   let userCollections: CollectionRow[] = [];
@@ -784,9 +1139,11 @@ app.get('/story/:slug', async (c) => {
       c.env.DB.prepare('SELECT chapter_id FROM chapter_reads WHERE user_id = ? AND story_id = ?')
         .bind(user.id, story.id)
         .all<{ chapter_id: string }>(),
-      c.env.DB.prepare('SELECT last_chapter_number FROM reading_history WHERE user_id = ? AND story_id = ?')
+      c.env.DB.prepare(
+        'SELECT last_chapter_number, scroll_percent, paragraph_index FROM reading_history WHERE user_id = ? AND story_id = ?'
+      )
         .bind(user.id, story.id)
-        .first<{ last_chapter_number: number }>(),
+        .first<{ last_chapter_number: number; scroll_percent: number; paragraph_index: number | null }>(),
       c.env.DB.prepare("SELECT 1 FROM follows WHERE user_id = ? AND target_type = 'story' AND target_id = ?")
         .bind(user.id, story.id)
         .first(),
@@ -808,6 +1165,8 @@ app.get('/story/:slug', async (c) => {
     for (const r of readsRes.results || []) readChapterIds.add(r.chapter_id);
     for (const ic of inColRes.results || []) storyCollectionIds.add(ic.collection_id);
     lastReadChapterNum = histRow?.last_chapter_number || null;
+    lastReadScrollPercent = histRow?.scroll_percent || 0;
+    lastReadParagraphIndex = histRow?.paragraph_index ?? null;
     isFollowing = Boolean(followRow);
     isBookmarked = Boolean(bmkRow);
     userCollections = colRes.results || [];
@@ -823,6 +1182,15 @@ app.get('/story/:slug', async (c) => {
       chapterPagination={chapterPage}
       readChapterIds={readChapterIds}
       lastReadChapterNum={lastReadChapterNum}
+      lastReadScrollPercent={lastReadScrollPercent}
+      lastReadParagraphIndex={lastReadParagraphIndex}
+      activeTab={detailTab}
+      storyComments={storyComments}
+      storyCommentPage={storyCommentPage}
+      reviewEligibility={reviewEligibility}
+      storyCategories={storyCategories.results || []}
+      error={c.req.query('err')}
+      relatedStories={relatedStories}
       isFollowing={isFollowing}
       isBookmarked={isBookmarked}
       hasKudos={Boolean(kudosRow)}
@@ -844,7 +1212,14 @@ app.get('/story/:slug', async (c) => {
 app.get('/story/:slug/chapter/:num', async (c) => {
   const user = c.get('user');
   const story = await getStoryBySlug(c.env.DB, c.req.param('slug'));
-  if (!story) return c.text('Không tìm thấy truyện.', 404);
+  if (!story) {
+    const redirectSlug = await resolveStorySlugRedirect(c.env.DB, c.req.param('slug')).catch(() => null);
+    if (redirectSlug) {
+      const query = new URL(c.req.url).search;
+      return c.redirect(`/story/${redirectSlug}/chapter/${c.req.param('num')}${query}`, 301);
+    }
+    return c.text('Không tìm thấy truyện.', 404);
+  }
 
   const canManage = user ? await canEditStory(c.env.DB, story.id, user.id, isAdminRole(user.role)) : false;
   if (!story.is_published && !canManage) {
@@ -912,21 +1287,47 @@ app.get('/story/:slug/chapter/:num', async (c) => {
   // POST /api/chapters/:id/view once dwell time + scroll depth thresholds are satisfied.
   ensureVisitorCookie(c);
 
-  const [viewToken, viewSettings, comments, paragraphCounts, unread, nominationStatus] = await Promise.all([
+  await hydrateChapterContent(c.env, chapter);
+  const [viewToken, viewSettings, commentPage, paragraphCounts, unread, nominationStatus, ttsPreferences] = await Promise.all([
     createChapterViewToken(c.env, chapter.id, story.id),
     getViewSettings(c.env.DB),
-    listComments(c.env.DB, {
+    listCommentsPage(c.env.DB, {
       storyId: story.id,
       chapterId: chapter.id,
       viewerUserId: user?.id || null,
       storyAuthorId: story.author_id,
+      sort: (c.req.query('comment_sort') as 'best' | 'newest' | 'oldest') || 'best',
+      page: Number(c.req.query('comment_page') || 1),
+      pageSize: 20,
     }),
-    getParagraphCommentCounts(c.env.DB, chapter.id),
+    getParagraphCommentCounts(c.env.DB, chapter.id, chapter.content_md || ''),
     getUnreadNotificationCount(c.env.DB, user?.id),
     user ? getUserNominationStatus(c.env.DB, user.id) : Promise.resolve(null),
-    hydrateChapterContent(c.env, chapter),
+    user ? getTtsPreferences(c.env.DB, user.id).catch(() => null) : Promise.resolve(null),
     recordReadingHistoryOnly(c.env.DB, story.id, chapter.id, chapter.chapter_number, user?.id),
   ]);
+  const comments = commentPage.comments;
+
+  const readerProgress = user
+    ? await c.env.DB.prepare(
+        `SELECT last_chapter_number, scroll_percent, paragraph_index, paragraph_hash, paragraph_offset,
+                listening_chapter_id, listening_chapter_number, listening_paragraph_index, listening_paragraph_id
+         FROM reading_history WHERE user_id = ? AND story_id = ? LIMIT 1`
+      )
+        .bind(user.id, story.id)
+        .first<{
+          last_chapter_number: number;
+          scroll_percent: number;
+          paragraph_index: number | null;
+          paragraph_hash: string | null;
+          paragraph_offset: number;
+          listening_chapter_id?: string | null;
+          listening_chapter_number?: number | null;
+          listening_paragraph_index?: number | null;
+          listening_paragraph_id?: string | null;
+        }>()
+        .catch(() => null)
+    : null;
 
   return c.html(
     <ReaderPage
@@ -934,11 +1335,14 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       unreadNotifications={unread}
       story={story}
       chapter={chapter}
+      serverProgress={readerProgress}
       prevNum={nav.prevNum}
       nextNum={nav.nextNum}
       totalChapters={nav.totalChapters}
       comments={comments}
+      commentPage={commentPage}
       paragraphCounts={paragraphCounts}
+      ttsPreferences={ttsPreferences}
       viewToken={chapter.is_published ? viewToken : ''}
       viewConfig={{
         minReadSeconds: viewSettings.min_read_seconds,
@@ -1109,12 +1513,23 @@ app.get('/series/:slug', async (c) => {
 app.get('/notifications', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
+  const notifFilter = String(c.req.query('filter') || 'all');
+  const notifType = String(c.req.query('type') || 'all');
   const [notifications, unread] = await Promise.all([
-    getUserNotifications(c.env.DB, user.id),
+    getUserNotifications(c.env.DB, user.id, 100, {
+      unreadOnly: notifFilter === 'unread',
+      type: notifType,
+    }),
     getUnreadNotificationCount(c.env.DB, user.id),
   ]);
   return c.html(
-    <NotificationsPage user={user} unreadNotifications={unread} notifications={notifications} />
+    <NotificationsPage
+      user={user}
+      unreadNotifications={unread}
+      notifications={notifications}
+      activeFilter={notifFilter}
+      activeType={notifType}
+    />
   );
 });
 
@@ -1160,8 +1575,9 @@ app.get('/news', async (c) => {
 app.get('/analytics', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
-  const [data, unread] = await Promise.all([
+  const [data, period, unread] = await Promise.all([
     getAuthorAnalytics(c.env.DB, user.id),
+    getAuthorAnalyticsPeriod(c.env.DB, user.id, c.req.query('from'), c.req.query('to')),
     getUnreadNotificationCount(c.env.DB, user.id),
   ]);
   return c.html(
@@ -1170,6 +1586,7 @@ app.get('/analytics', async (c) => {
       unreadNotifications={unread}
       summary={data.summary}
       stories={data.stories}
+      period={period}
     />
   );
 });
@@ -1222,13 +1639,18 @@ app.get('/profile', async (c) => {
 app.get('/u/:username', async (c) => {
   const user = c.get('user');
   const profile = await c.env.DB.prepare(
-    'SELECT id, email, username, display_name, avatar_url, bio, role, created_at FROM users WHERE username = ? LIMIT 1'
+    "SELECT id, '' AS email, username, display_name, avatar_url, bio, role, created_at FROM users WHERE username = ? LIMIT 1"
   )
     .bind(c.req.param('username'))
     .first<ProfileDetails>();
   if (!profile) return c.text('Không tìm thấy hồ sơ thành viên.', 404);
 
-  const [pseuds, storiesRes, seriesRes, colsRes, unread] = await Promise.all([
+  const settings = await getUserSettings(c.env.DB, profile.id);
+  const isSelf = user?.id === profile.id;
+  if (!settings.profile_public && !isSelf && !(user && isAdminRole(user.role))) {
+    return c.text('Hồ sơ này đang ở chế độ riêng tư.', 404);
+  }
+  const [pseuds, storiesRes, seriesRes, colsRes, unread, uploaderStats, recentNominations, followRow] = await Promise.all([
     listUserPseuds(c.env.DB, profile.id),
     c.env.DB.prepare('SELECT * FROM stories WHERE author_id = ? AND is_published = 1 ORDER BY updated_at DESC LIMIT 30')
       .bind(profile.id)
@@ -1240,6 +1662,13 @@ app.get('/u/:username', async (c) => {
       .bind(profile.id)
       .all<CollectionRow>(),
     getUnreadNotificationCount(c.env.DB, user?.id),
+    getPublicUploaderStats(c.env.DB, profile.id),
+    listRecentUploaderNominations(c.env.DB, profile.id, 8),
+    user
+      ? c.env.DB.prepare("SELECT 1 FROM follows WHERE user_id = ? AND target_type = 'author' AND target_id = ? LIMIT 1")
+          .bind(user.id, profile.id)
+          .first()
+      : Promise.resolve(null),
   ]);
 
   return c.html(
@@ -1251,6 +1680,10 @@ app.get('/u/:username', async (c) => {
       stories={storiesRes.results || []}
       seriesList={seriesRes.results || []}
       collections={colsRes.results || []}
+      uploaderStats={uploaderStats}
+      recentNominations={recentNominations as any}
+      isFollowingUploader={Boolean(followRow)}
+      profileSettings={settings}
     />
   );
 });
@@ -1340,7 +1773,7 @@ app.get('/terms', (c) => {
         </p>
         <h3>3. Tài khoản người dùng</h3>
         <p>
-          Người dùng chịu trách nhiệm bảo mật thông tin đăng nhập của mình. Nếu phát hiện truy cập trái phép, vui lòng đổi mật khẩu hoặc liên hệ quản trị viên qua email <code>trungykh2017@gmail.com</code>.
+          Người dùng chịu trách nhiệm bảo mật thông tin đăng nhập của mình. Nếu phát hiện truy cập trái phép, vui lòng đổi mật khẩu hoặc liên hệ quản trị viên qua trang <a href="/feedback">Góp ý / Báo lỗi</a>.
         </p>
       </div>
     </Layout>
@@ -1361,8 +1794,7 @@ app.get('/data-deletion', (c) => {
             <strong>Gỡ liên kết trên Facebook:</strong> Vào Facebook của bạn → <em>Cài đặt &amp; quyền riêng tư → Cài đặt → Ứng dụng và trang web</em> → tìm <strong>Thế Giới Mới</strong> và bấm <strong>Gỡ</strong>.
           </li>
           <li>
-            <strong>Yêu cầu xóa vĩnh viễn dữ liệu trên Thế Giới Mới:</strong> Gửi email từ địa chỉ tài khoản của bạn tới{' '}
-            <code>trungykh2017@gmail.com</code> với tiêu đề <em>"Yêu cầu xóa dữ liệu tài khoản Thế Giới Mới"</em>. Hệ thống quản trị sẽ xóa toàn bộ hồ sơ, lịch sử đọc và liên kết OAuth của bạn trong vòng 24 giờ.
+            <strong>Yêu cầu xóa vĩnh viễn dữ liệu trên Thế Giới Mới:</strong> Đăng nhập rồi vào <a href="/settings">Cài đặt tài khoản</a> để yêu cầu xóa có thời gian chờ 30 ngày, hoặc gửi phiếu tại <a href="/feedback">Góp ý / Báo lỗi</a> nếu không đăng nhập được.
           </li>
         </ol>
       </div>
@@ -1374,19 +1806,16 @@ app.get('/studio', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
 
-  const [storiesRes, categoriesRes, pseuds, seriesRes, unread, viewSettings] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT DISTINCT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug
-       FROM stories s
-       JOIN users u ON u.id = s.author_id
-       LEFT JOIN pseuds p ON p.id = s.pseud_id
-       LEFT JOIN categories c ON c.id = s.category_id
-       LEFT JOIN story_coauthors sc ON sc.story_id = s.id
-       WHERE s.author_id = ? OR sc.user_id = ?
-       ORDER BY s.updated_at DESC`
-    )
-      .bind(user.id, user.id)
-      .all<StoryRow>(),
+  const studioFilters = {
+    q: c.req.query('q') || '', status: c.req.query('status') || 'all',
+    workType: c.req.query('work_type') || 'all', sort: c.req.query('sort') || 'newest',
+  };
+  const [storiesPage, categoriesRes, pseuds, seriesRes, unread, viewSettings, tagSuggestions] = await Promise.all([
+    listStudioStories(c.env.DB, user.id, {
+      ...studioFilters,
+      page: Number(c.req.query('page')) || 1,
+      pageSize: Number(c.req.query('page_size')) || 20,
+    }),
     c.env.DB.prepare(
       "SELECT id, slug, name, COALESCE(audience_group, 'male') AS audience_group FROM categories ORDER BY sort_order ASC"
     ).all<CategoryItem>(),
@@ -1396,17 +1825,21 @@ app.get('/studio', async (c) => {
       .all<SeriesRow>(),
     getUnreadNotificationCount(c.env.DB, user.id),
     getViewSettings(c.env.DB),
+    listTagSuggestions(c.env.DB, '', 50),
   ]);
 
   return c.html(
     <StudioPage
       user={user}
       unreadNotifications={unread}
-      stories={storiesRes.results || []}
+      stories={storiesPage.items as StoryRow[]}
+      studioFilters={studioFilters}
+      studioPagination={storiesPage}
       categories={categoriesRes.results || []}
       pseuds={pseuds}
       seriesList={seriesRes.results || []}
       minChapterWords={viewSettings.min_chapter_words}
+      tagSuggestions={tagSuggestions as any}
       message={c.req.query('msg')}
       error={c.req.query('err')}
     />
@@ -1417,35 +1850,52 @@ app.get('/convert-studio', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
 
-  const [storiesRes, categoriesRes, pseuds, unread, viewSettings] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT DISTINCT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug
-       FROM stories s
-       JOIN users u ON u.id = s.author_id
-       LEFT JOIN pseuds p ON p.id = s.pseud_id
-       LEFT JOIN categories c ON c.id = s.category_id
-       LEFT JOIN story_coauthors sc ON sc.story_id = s.id
-       WHERE (s.author_id = ? OR sc.user_id = ?) AND s.work_type IN ('convert', 'translated')
-       ORDER BY s.updated_at DESC`
-    )
-      .bind(user.id, user.id)
-      .all<StoryRow>(),
+  const [storiesPage, categoriesRes, pseuds, unread, viewSettings, glossaryTerms, tagSuggestions] = await Promise.all([
+    listStudioStories(c.env.DB, user.id, {
+      q: c.req.query('q') || '', status: c.req.query('status') || 'all',
+      sort: c.req.query('sort') || 'newest', page: Number(c.req.query('page')) || 1,
+      pageSize: Number(c.req.query('page_size')) || 50, convertOnly: true,
+    }),
     c.env.DB.prepare(
       "SELECT id, slug, name, COALESCE(audience_group, 'male') AS audience_group FROM categories ORDER BY sort_order ASC"
     ).all<CategoryItem>(),
     listUserPseuds(c.env.DB, user.id),
     getUnreadNotificationCount(c.env.DB, user.id),
     getViewSettings(c.env.DB),
+    listGlossaryTerms(c.env.DB, user.id),
+    listTagSuggestions(c.env.DB, '', 50),
   ]);
 
   return c.html(
     <ConvertStudioPage
       user={user}
       unreadNotifications={unread}
-      stories={storiesRes.results || []}
+      stories={storiesPage.items as StoryRow[]}
       categories={categoriesRes.results || []}
       pseuds={pseuds}
       minChapterWords={viewSettings.min_chapter_words}
+      glossaryTerms={glossaryTerms}
+      tagSuggestions={tagSuggestions as any}
+      message={c.req.query('msg')}
+      error={c.req.query('err')}
+    />
+  );
+});
+
+app.get('/studio/import/:jobId', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const [job, unread] = await Promise.all([
+    getImportJob(c.env.DB, user, c.req.param('jobId')),
+    getUnreadNotificationCount(c.env.DB, user.id),
+  ]);
+  if (!job) return c.text('Không tìm thấy phiên import.', 404);
+  return c.html(
+    <ImportPreviewPage
+      user={user}
+      unreadNotifications={unread}
+      job={job}
+      report={JSON.parse(String(job.report_json || '{}'))}
       message={c.req.query('msg')}
       error={c.req.query('err')}
     />
@@ -1467,11 +1917,12 @@ app.get('/studio/story/:id', async (c) => {
   if (!allowed) return c.text('Bạn không có quyền quản lý tác phẩm này.', 403);
 
   const canDeleteStory = user.id === story.author_id || isAdminRole(user.role);
+  const chapterIntegrity = await getChapterIntegrity(c.env.DB, story.id).catch(() => null);
   const chPage = Math.max(1, Number(c.req.query('page')) || 1);
   const chSort = c.req.query('sort') === 'desc' ? 'desc' : 'asc';
   const chQuery = String(c.req.query('q') || '').trim();
 
-  const [tags, chapterPage, categoriesRes, pseuds, coauthors, unread, viewSettings] = await Promise.all([
+  const [tags, chapterPage, categoriesRes, pseuds, coauthors, unread, viewSettings, categoryIds, tagSuggestions] = await Promise.all([
     getStoryTags(c.env.DB, story.id),
     getStoryChaptersPage(c.env.DB, story.id, {
       includeDrafts: true,
@@ -1488,6 +1939,8 @@ app.get('/studio/story/:id', async (c) => {
     getStoryCoauthors(c.env.DB, story.id),
     getUnreadNotificationCount(c.env.DB, user.id),
     getViewSettings(c.env.DB),
+    getStoryCategoryIds(c.env.DB, story.id),
+    listTagSuggestions(c.env.DB, '', 50),
   ]);
 
   return c.html(
@@ -1498,10 +1951,13 @@ app.get('/studio/story/:id', async (c) => {
       tags={tags}
       chapters={chapterPage.chapters}
       chapterPagination={chapterPage}
+      chapterIntegrity={chapterIntegrity}
       categories={categoriesRes.results || []}
       pseuds={pseuds}
       coauthors={coauthors}
       canDeleteStory={canDeleteStory}
+      categoryIds={categoryIds}
+      tagSuggestions={tagSuggestions as any}
       minChapterWords={viewSettings.min_chapter_words}
       message={c.req.query('msg')}
       error={c.req.query('err')}
@@ -1527,11 +1983,12 @@ app.get('/studio/chapter/:id', async (c) => {
 
   const feedbackId = String(c.req.query('feedback_id') || '').trim();
 
-  const [adjacent, unread, viewSettings, feedbackTicket] = await Promise.all([
+  const [adjacent, unread, viewSettings, feedbackTicket, autosaveDraft] = await Promise.all([
     getAdjacentChapterIds(c.env.DB, story.id, chapter.chapter_number),
     getUnreadNotificationCount(c.env.DB, user.id),
     getViewSettings(c.env.DB),
     feedbackId ? getFeedbackTicketById(c.env.DB, feedbackId) : Promise.resolve(null),
+    getChapterAutosave(c.env.DB, user.id, `chapter:${chapter.id}`),
     hydrateChapterContent(c.env, chapter),
   ]);
 
@@ -1548,6 +2005,7 @@ app.get('/studio/chapter/:id', async (c) => {
       nextChapterId={nextChapterId}
       minChapterWords={viewSettings.min_chapter_words}
       feedbackTicket={feedbackTicket}
+      autosaveDraft={autosaveDraft as any}
       message={c.req.query('msg')}
       error={c.req.query('err')}
     />
@@ -1623,10 +2081,54 @@ app.get('/admin', async (c) => {
       getTrollBoxSettings(c.env.DB),
     ]);
 
+  const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
+  const admEntityRaw = String(query.adm_entity || 'stories');
+  const admEntity = (['stories', 'chapters', 'users', 'categories', 'tags', 'collections', 'challenges', 'news', 'audit'].includes(admEntityRaw)
+    ? admEntityRaw
+    : 'stories') as AdminEntity;
+  const moderationFilters = {
+    q: query.mod_q || '', type: query.mod_type || 'all', status: query.mod_status || 'open',
+    sort: query.mod_sort || 'priority', reporter: query.mod_reporter || '', story: query.mod_story || '',
+    from: query.mod_from || '', to: query.mod_to || '',
+  };
+  const tableFilters = {
+    q: query.adm_q || '', status: query.adm_status || 'all', work_type: query.adm_work_type || 'all',
+    category_id: query.adm_category_id || '', story_id: query.adm_story_id || '',
+    role: query.adm_role || 'all', sort: query.adm_sort || 'newest',
+  };
+  const [dashboard, moderation, adminTable, categoriesAdminRes] = await Promise.all([
+    getAdminDashboard(c.env.DB, query.from, query.to),
+    listModerationQueue(c.env.DB, {
+      ...moderationFilters,
+      page: Number(query.mod_page) || 1,
+      pageSize: Number(query.mod_page_size) || 25,
+    }),
+    listAdminTable(c.env.DB, admEntity, {
+      q: tableFilters.q, status: tableFilters.status, workType: tableFilters.work_type,
+      categoryId: tableFilters.category_id, storyId: tableFilters.story_id, role: tableFilters.role,
+      sort: tableFilters.sort, page: Number(query.adm_page) || 1,
+      pageSize: Number(query.adm_page_size) || 25, actorRole: user.role,
+    }),
+    c.env.DB.prepare(
+      "SELECT id, slug, name, COALESCE(audience_group, 'male') AS audience_group FROM categories ORDER BY sort_order ASC, name ASC"
+    ).all<CategoryItem>(),
+  ]);
+
   return c.html(
     <AdminPage
       user={user}
       unreadNotifications={unread}
+      operations={{
+        dashboard,
+        moderation,
+        moderationFilters,
+        entity: admEntity,
+        table: adminTable,
+        tableFilters,
+        categories: categoriesAdminRes.results || [],
+        tags: tagsRes.results || [],
+        query,
+      }}
       stats={{
         users: uCount?.cnt || 0,
         stories: sCount?.cnt || 0,
@@ -1675,6 +2177,16 @@ export default {
     ctx.waitUntil(
       ensurePerformanceIndexesOnce(env.DB)
         .then(() => flushPendingViews(env))
+        .then(() => ensureDot5Schema(env.DB))
+        .then(() =>
+          Promise.all([
+            processScheduledPublications(env),
+            expireStoryRequests(env.DB),
+            expireImportJobs(env.DB),
+            processDueAccountDeletions(env.DB),
+            ensureDot6Schema(env.DB).then(() => resyncFtsBatch(env.DB, syncStoryFts, 10)).catch(() => null),
+          ])
+        )
         .catch((err) =>
           /exceeded D1.*daily row read limit/i.test(String(err))
             ? undefined

@@ -11,15 +11,22 @@ import {
   upsertGoogleUser,
   verifyPassword,
 } from '../lib/auth';
-import { r2TocObjectKey, uploadImageToR2 } from '../lib/r2';
+import { deletePrivateAttachmentFromR2, r2TocObjectKey, uploadImageToR2, uploadPrivateAttachmentToR2 } from '../lib/r2';
 import {
   createStory,
   deleteStoryAndAssets,
+  getStoryChaptersPage,
   invalidateStoryEpubCache,
   publishChapter,
   updateChapterDetails,
   updateStoryDetails,
+  type ChapterAccessFilter,
 } from '../lib/novel-service';
+import {
+  getReaderPreferences,
+  normalizeReadingProgress,
+  saveReaderPreferences,
+} from '../lib/reader-service';
 import {
   canEditStory,
   ensureUniqueInitialCreatorName,
@@ -81,6 +88,7 @@ import {
   getViewSettings,
   processChapterView,
   recalculateAllStoryViews,
+  recordReadingHistoryOnly,
   syncOfflineChapterViews,
   syncStoryViewsFromChapters,
   toggleChapterPublishState,
@@ -90,6 +98,11 @@ import {
 } from '../lib/view-service';
 import { socialApiRoutes } from './social-api';
 import { phase3ApiRoutes } from './phase3-api';
+import { adminApiRoutes } from './admin-api';
+import { dot5ApiRoutes } from './dot5-api';
+import { dot6ApiRoutes } from './dot6-api';
+import { isSameOriginRequest } from '../lib/dot5-schema';
+import { deleteChapterAutosave, saveStoryStudioMetadata, scheduleChapterPublication } from '../lib/studio-service';
 import { getStudioHrefByWorkType, normalizeAudience, normalizeWorkType } from '../lib/vi-labels';
 import {
   computePackRange,
@@ -125,6 +138,9 @@ import {
 export const apiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 apiRoutes.route('/', socialApiRoutes);
 apiRoutes.route('/', phase3ApiRoutes);
+apiRoutes.route('/', adminApiRoutes);
+apiRoutes.route('/', dot5ApiRoutes);
+apiRoutes.route('/', dot6ApiRoutes);
 
 function runBackground(
   c: { executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } },
@@ -518,9 +534,16 @@ apiRoutes.post('/auth/reset-password', async (c) => {
   }
 
   const hashed = await hashPassword(newPassword);
-  await c.env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
+  await c.env.DB.prepare(
+    "UPDATE users SET password_hash = ?, session_version = COALESCE(session_version, 1) + 1, updated_at = datetime('now') WHERE id = ?"
+  )
     .bind(hashed, verified.user_id)
-    .run();
+    .run()
+    .catch(async () => {
+      await c.env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
+        .bind(hashed, verified.user_id)
+        .run();
+    });
   await markPasswordResetTokenUsed(c.env.DB, verified.id, verified.user_id);
 
   return c.redirect(
@@ -530,6 +553,7 @@ apiRoutes.post('/auth/reset-password', async (c) => {
 
 // --- STORIES & CHAPTERS ---
 apiRoutes.post('/stories', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
 
@@ -576,7 +600,22 @@ apiRoutes.post('/stories', async (c) => {
     coverR2Key,
     coverUrl,
     tagsRaw: String(body.tags || ''),
+    isPublished: String(body.is_published ?? '1') !== '0' && !String(body.scheduled_publish_at || ''),
   });
+  const categoryIds = Array.isArray(body.category_ids)
+    ? body.category_ids.map(String)
+    : String(body.category_ids || body.category_id || '').split(',').map((id) => id.trim()).filter(Boolean);
+  const metadata = await saveStoryStudioMetadata(c.env.DB, created.id, {
+    categoryIds,
+    mainCharacters: String(body.main_characters || ''),
+    seoTitle: String(body.seo_title || ''),
+    seoDescription: String(body.seo_description || ''),
+    scheduledPublishAt: String(body.scheduled_publish_at || '') || null,
+    coverCropJson: String(body.cover_crop_json || ''),
+  });
+  if (!metadata.scheduled && String(body.is_published ?? '1') !== '0') {
+    await c.env.DB.prepare("UPDATE stories SET is_published = 1 WHERE id = ?").bind(created.id).run();
+  }
 
   runBackground(c, invalidateOmniRedisCache(c.env));
   runBackground(c, syncSingleStoryToPinecone(c.env, created.id));
@@ -593,10 +632,11 @@ apiRoutes.post('/stories', async (c) => {
     })
   );
 
-  return c.redirect(`/story/${created.slug}`);
+  return c.redirect(metadata.scheduled ? `/studio/story/${created.id}?msg=${encodeURIComponent('Đã lưu truyện và hẹn giờ xuất bản.')}` : `/story/${created.slug}`);
 });
 
 apiRoutes.post('/chapters', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
 
@@ -610,15 +650,19 @@ apiRoutes.post('/chapters', async (c) => {
     return c.json({ error: 'Bạn không có quyền đăng chương cho truyện này.' }, 403);
   }
 
-  const isDraft = body.is_draft === '1' || body.is_draft === 'on';
+  const scheduledAt = String(body.scheduled_publish_at || '');
+  const isDraft = body.is_draft === '1' || body.is_draft === 'on' || Boolean(scheduledAt);
   const created = await publishChapter(c.env, {
     storyId,
     title,
     contentMd,
     authorNoteTop: String(body.author_note_top || ''),
+    authorNoteBottom: String(body.author_note_bottom || ''),
     isVip: body.is_vip === '1' || body.is_vip === 'on',
     isPublished: !isDraft,
   });
+  if (scheduledAt) await scheduleChapterPublication(c.env.DB, created.id, scheduledAt);
+  if (body.draft_key) await deleteChapterAutosave(c.env.DB, user.id, String(body.draft_key)).catch(() => {});
 
   const chapterPassword = String(body.chapter_password || '').trim();
   if (chapterPassword) {
@@ -627,7 +671,11 @@ apiRoutes.post('/chapters', async (c) => {
 
   if (isDraft) {
     const redirectTo = String(body.redirect_to || '');
-    return c.redirect(redirectTo || `/studio/story/${storyId}?msg=` + encodeURIComponent('Đã lưu chương mới ở chế độ Bản nháp (ẩn).'));
+    return c.redirect(
+      redirectTo ||
+        `/studio/story/${storyId}?msg=` +
+          encodeURIComponent(scheduledAt ? 'Đã lưu chương và hẹn giờ xuất bản.' : 'Đã lưu chương mới ở chế độ Bản nháp (ẩn).')
+    );
   }
 
   const storyRow = await c.env.DB.prepare('SELECT title FROM stories WHERE id = ? LIMIT 1')
@@ -674,6 +722,7 @@ apiRoutes.post('/chapters', async (c) => {
 
 // --- AUTHOR / CO-AUTHOR STORY & CHAPTER MANAGEMENT (Update / Delete Story, Update Chapter) ---
 apiRoutes.post('/stories/:id/update', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const storyId = c.req.param('id');
@@ -735,6 +784,17 @@ apiRoutes.post('/stories/:id/update', async (c) => {
       removeCover: body.remove_cover === '1' || body.remove_cover === 'on',
       tagsRaw: String(body.tags ?? ''),
     });
+    const categoryIds = Array.isArray(body.category_ids)
+      ? body.category_ids.map(String)
+      : String(body.category_ids || body.category_id || '').split(',').map((id) => id.trim()).filter(Boolean);
+    await saveStoryStudioMetadata(c.env.DB, storyId, {
+      categoryIds,
+      mainCharacters: String(body.main_characters || ''),
+      seoTitle: String(body.seo_title || ''),
+      seoDescription: String(body.seo_description || ''),
+      scheduledPublishAt: String(body.scheduled_publish_at || '') || null,
+      coverCropJson: String(body.cover_crop_json || ''),
+    });
 
     runBackground(c, invalidateOmniRedisCache(c.env));
     runBackground(c, syncSingleStoryToPinecone(c.env, storyId));
@@ -780,6 +840,7 @@ apiRoutes.post('/stories/:id/delete', async (c) => {
 });
 
 apiRoutes.post('/chapters/:id/update', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const chapterId = c.req.param('id');
@@ -795,7 +856,9 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
   }
 
   const body = await c.req.parseBody();
-  const isDraft = body.is_draft === '1' || body.is_draft === 'on' || String(body.is_published || '1') === '0';
+  const scheduledAt = String(body.scheduled_publish_at || '');
+  const isDraft =
+    body.is_draft === '1' || body.is_draft === 'on' || String(body.is_published || '1') === '0' || Boolean(scheduledAt);
 
   try {
     const updated = await updateChapterDetails(c.env, chapterId, {
@@ -808,6 +871,8 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
       isPublished: !isDraft,
     });
 
+    await scheduleChapterPublication(c.env.DB, chapterId, scheduledAt || null);
+    if (body.draft_key) await deleteChapterAutosave(c.env.DB, user.id, String(body.draft_key)).catch(() => {});
     const clearPassword = body.clear_password === '1' || body.clear_password === 'on';
     const newPassword = String(body.chapter_password || '').trim();
     if (clearPassword) {
@@ -826,7 +891,8 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
       await resolveFeedbackTicket(c.env.DB, {
         id: feedbackId,
         status: 'resolved',
-        resolvedBy: user.email,
+        resolvedBy: user.display_name,
+        actorUserId: user.id,
         adminNote: `Đã chỉnh sửa Chương ${updated.chapterNumber}`,
       }).catch(() => {});
     }
@@ -877,6 +943,108 @@ apiRoutes.post('/chapters/:id/view', async (c) => {
   return c.json(result, 200);
 });
 
+// --- READER PREFERENCES + PARAGRAPH PROGRESS (Đợt 3) ---
+apiRoutes.get('/reader/preferences', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Cần đăng nhập để đồng bộ cài đặt đọc.' }, 401);
+  return c.json({ preferences: await getReaderPreferences(c.env.DB, user.id) });
+});
+
+apiRoutes.post('/reader/preferences', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Cần đăng nhập để đồng bộ cài đặt đọc.' }, 401);
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: 'Dữ liệu JSON không hợp lệ.' }, 400);
+  }
+  const preferences = await saveReaderPreferences(c.env.DB, user.id, payload);
+  return c.json({ ok: true, preferences });
+});
+
+apiRoutes.get('/reader/progress', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Cần đăng nhập.' }, 401);
+  const storyId = String(c.req.query('story_id') || '').trim().slice(0, 80);
+  if (!storyId) return c.json({ error: 'Thiếu story_id.' }, 400);
+  const row = await c.env.DB.prepare(
+    `SELECT last_chapter_id, last_chapter_number, scroll_percent,
+            paragraph_index, paragraph_hash, paragraph_offset, updated_at
+     FROM reading_history WHERE user_id = ? AND story_id = ? LIMIT 1`
+  )
+    .bind(user.id, storyId)
+    .first();
+  return c.json({ progress: row || null });
+});
+
+apiRoutes.post('/reader/progress', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Cần đăng nhập để đồng bộ tiến độ.' }, 401);
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: 'Dữ liệu JSON không hợp lệ.' }, 400);
+  }
+  const progress = normalizeReadingProgress(payload);
+  if (!progress) return c.json({ error: 'Tiến độ đọc không hợp lệ.' }, 400);
+
+  const row = await c.env.DB.prepare(
+    `SELECT s.id AS story_id, s.author_id, s.is_published AS story_published, s.rating,
+            ch.id AS chapter_id, ch.chapter_number, ch.is_published AS chapter_published,
+            ch.is_vip, ch.password_hash
+     FROM stories s
+     JOIN chapters ch ON ch.story_id = s.id
+     WHERE s.id = ? AND ch.id = ? AND ch.chapter_number = ?
+     LIMIT 1`
+  )
+    .bind(progress.storyId, progress.chapterId, progress.chapterNumber)
+    .first<{
+      story_id: string;
+      author_id: string;
+      story_published: number;
+      rating: string;
+      chapter_id: string;
+      chapter_number: number;
+      chapter_published: number;
+      is_vip: number;
+      password_hash: string | null;
+    }>();
+  if (!row) return c.json({ error: 'Không tìm thấy chương.' }, 404);
+
+  const canManage = await canEditStory(c.env.DB, row.story_id, user.id, isAdminRole(user.role));
+  const isOwnerOrAdmin = canManage || user.id === row.author_id || isAdminRole(user.role);
+  if ((!row.story_published || !row.chapter_published) && !isOwnerOrAdmin) {
+    return c.json({ error: 'Chương đang tạm ẩn.' }, 404);
+  }
+  if (!isOwnerOrAdmin && (row.rating === 'E' || row.rating === 'M') && getCookie(c, 'omninovel_age_ok') !== '1') {
+    return c.json({ error: 'Cần xác nhận độ tuổi trước khi đọc.' }, 403);
+  }
+  if (
+    !isOwnerOrAdmin &&
+    row.password_hash &&
+    getCookie(c, `omninovel_unlock_${row.chapter_id}`) !== '1'
+  ) {
+    return c.json({ error: 'Chương đang khóa mật khẩu.' }, 403);
+  }
+
+  await recordReadingHistoryOnly(
+    c.env.DB,
+    progress.storyId,
+    progress.chapterId,
+    progress.chapterNumber,
+    user.id,
+    progress.scrollPercent,
+    {
+      index: progress.paragraphIndex,
+      hash: progress.paragraphHash,
+      offset: progress.paragraphOffset,
+    }
+  );
+  return c.json({ ok: true });
+});
+
 // --- OFFLINE 50-CHAPTER DOWNLOAD PACK (With Signed Offline Sync Token) ---
 apiRoutes.get('/stories/:slug/offline-pack', async (c) => {
   const slug = c.req.param('slug');
@@ -884,7 +1052,7 @@ apiRoutes.get('/stories/:slug/offline-pack', async (c) => {
   const from = Number(c.req.query('from') || '1');
   const limit = Number(c.req.query('limit') || '50');
 
-  const pack = await buildOfflineStoryPack(c.env, slug, user, from, limit);
+  const pack = await buildOfflineStoryPack(c.env, slug, user, from, limit, getCookie(c, 'omninovel_age_ok') === '1');
   if (!pack) {
     return c.json({ error: 'Không tìm thấy truyện để tải đọc offline.' }, 404);
   }
@@ -915,6 +1083,68 @@ apiRoutes.get('/stories/:slug/toc', async (c) => {
   const canManage = user ? await canEditStory(c.env.DB, story.id, user.id, isAdminRole(user.role)) : false;
   if (!story.is_published && !canManage) {
     return c.json({ error: 'Tác phẩm đang tạm ẩn.' }, 404);
+  }
+
+  const paginated =
+    c.req.query('page') !== undefined ||
+    c.req.query('page_size') !== undefined ||
+    c.req.query('q') !== undefined ||
+    c.req.query('sort') !== undefined ||
+    c.req.query('access') !== undefined ||
+    c.req.query('focus') !== undefined;
+  if (paginated) {
+    const accessRaw = String(c.req.query('access') || 'all');
+    const access = (['free', 'locked', 'vip', 'password'].includes(accessRaw)
+      ? accessRaw
+      : 'all') as ChapterAccessFilter;
+    const [pageResult, readsRes] = await Promise.all([
+      getStoryChaptersPage(c.env.DB, story.id, {
+        includeDrafts: canManage,
+        page: Number(c.req.query('page') || '1'),
+        pageSize: Number(c.req.query('page_size') || '50'),
+        sort: c.req.query('sort') === 'desc' ? 'desc' : 'asc',
+        q: String(c.req.query('q') || ''),
+        access,
+        focusChapter: Number(c.req.query('focus') || '0') || undefined,
+        knownPublishedCount: story.chapter_count,
+      }),
+      user
+        ? c.env.DB.prepare('SELECT chapter_id FROM chapter_reads WHERE user_id = ? AND story_id = ?')
+            .bind(user.id, story.id)
+            .all<{ chapter_id: string }>()
+        : Promise.resolve({ results: [] as { chapter_id: string }[] }),
+    ]);
+    const readSet = new Set((readsRes.results || []).map((r) => r.chapter_id));
+    return c.json({
+      slug: story.slug,
+      title: story.title,
+      total: pageResult.totalChapters,
+      filtered: pageResult.filteredCount,
+      page: pageResult.page,
+      pageSize: pageResult.pageSize,
+      totalPages: pageResult.totalPages,
+      sort: pageResult.sort,
+      q: pageResult.q,
+      access: pageResult.access,
+      firstChapterNum: pageResult.firstChapterNum,
+      lastChapterNum: pageResult.lastChapterNum,
+      latest: pageResult.latestChapters.map((ch) => ({
+        n: ch.chapter_number,
+        t: ch.title,
+        r: readSet.has(ch.id) ? 1 : 0,
+        v: ch.is_vip ? 1 : 0,
+        p: ch.password_hash ? 1 : 0,
+        h: ch.is_published ? 0 : 1,
+      })),
+      chapters: pageResult.chapters.map((ch) => ({
+        n: ch.chapter_number,
+        t: ch.title,
+        r: readSet.has(ch.id) ? 1 : 0,
+        v: ch.is_vip ? 1 : 0,
+        p: ch.password_hash ? 1 : 0,
+        h: ch.is_published ? 0 : 1,
+      })),
+    });
   }
 
   const cache = (caches as unknown as { default?: Cache }).default;
@@ -1028,15 +1258,22 @@ apiRoutes.get('/stories/:storyId/chapter-pack/:packIndex', async (c) => {
     return c.json({ error: 'Chỉ số gói chương không hợp lệ.' }, 400);
   }
 
+  const story = await c.env.DB.prepare('SELECT id, is_published, rating FROM stories WHERE id = ? LIMIT 1')
+    .bind(storyId)
+    .first<{ id: string; is_published: number; rating: string }>();
+  if (!story || !story.is_published) {
+    return c.json({ error: 'Không tìm thấy tác phẩm.' }, 404);
+  }
+  if (
+    (story.rating === 'E' || story.rating === 'M') &&
+    getCookie(c, 'omninovel_age_ok') !== '1'
+  ) {
+    return c.json({ error: 'Nội dung cần xác nhận độ tuổi trước khi đọc.' }, 403);
+  }
+
   let pack = await readRawChapterPackGzipBlob(c.env, storyId, packIndex);
   if (!pack) {
     // Lazy self-heal: if public chapters exist in this 10-chapter window, build Gzip BLOB pack on first access
-    const story = await c.env.DB.prepare('SELECT id, is_published, rating FROM stories WHERE id = ? LIMIT 1')
-      .bind(storyId)
-      .first<{ id: string; is_published: number; rating: string }>();
-    if (!story || !story.is_published) {
-      return c.json({ error: 'Không tìm thấy tác phẩm.' }, 404);
-    }
     const built = await rebuildChapterPack(c.env, storyId, packIndex, { purgePlainAfterPack: true });
     if (built.packedChapters > 0) {
       pack = await readRawChapterPackGzipBlob(c.env, storyId, packIndex);
@@ -2016,6 +2253,7 @@ apiRoutes.post('/admin/r2/purge-epub', async (c) => {
 
 // --- HOMEPAGE ANNOUNCEMENT, /FEEDBACK TICKETS & 2-ADMIN DIRECT AVATAR CHAT ---
 apiRoutes.post('/feedback', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   const ip = c.req.header('cf-connecting-ip') || 'guest';
   const rl = await checkUpstashRateLimit(c.env, {
@@ -2030,10 +2268,14 @@ apiRoutes.post('/feedback', async (c) => {
         encodeURIComponent(`Bạn gửi góp ý quá nhanh. Vui lòng thử lại sau ${rl.retryAfterSeconds} giây.`)
     );
   }
-
   const body = await c.req.parseBody();
   const ticketType = String(body.ticket_type || 'web') === 'chapter' ? 'chapter' : 'web';
+  let attachment: { key: string; name: string; type: string; size: number } | null = null;
   try {
+    const screenshot = body.screenshot;
+    if (screenshot instanceof File && screenshot.size > 0) {
+      attachment = await uploadPrivateAttachmentToR2(c.env, screenshot, user?.id || ip);
+    }
     const ticket = await createFeedbackTicket(c.env, {
       ticketType,
       category: String(body.category || ''),
@@ -2046,14 +2288,31 @@ apiRoutes.post('/feedback', async (c) => {
       reporterUser: user,
       reporterName: body.reporter_name ? String(body.reporter_name) : undefined,
       reporterContact: body.reporter_contact ? String(body.reporter_contact) : undefined,
+      errorType: String(body.error_type || ''),
+      severity: String(body.severity || 'normal'),
+      paragraphIndex:
+        body.paragraph_index !== undefined && String(body.paragraph_index) !== ''
+          ? Number(body.paragraph_index)
+          : null,
+      paragraphId: body.paragraph_id ? String(body.paragraph_id) : null,
+      paragraphExcerpt: body.paragraph_excerpt ? String(body.paragraph_excerpt) : null,
+      suggestedFix: String(body.suggested_fix || ''),
+      attachment,
     });
-
-    const msg =
-      ticketType === 'chapter'
-        ? `Đã gửi báo lỗi chương (#${ticket.id}) tới Admin Phạm Anh Phúc (phamanhphuc1vt123@gmail.com). Cảm ơn đạo hữu!`
-        : `Đã gửi góp ý trang web (#${ticket.id}) tới Admin Hoàng Ngọc Trung (trungykh2017@gmail.com). Cảm ơn đạo hữu!`;
+    if (ticket.deduplicated && attachment) {
+      await deletePrivateAttachmentFromR2(c.env, attachment.key);
+    }
+    const msg = ticket.deduplicated
+      ? `Lỗi này đã có phiếu #${ticket.id} đang mở; báo cáo của bạn đã được ghi nhận để tăng mức ưu tiên.`
+      : ticketType === 'chapter'
+        ? `Đã gửi báo lỗi chương (#${ticket.id}). Cảm ơn bạn đã giúp sửa nội dung!`
+        : `Đã gửi góp ý trang web (#${ticket.id}). Cảm ơn bạn!`;
+    if (user) {
+      return c.redirect(`/feedback/tickets/${encodeURIComponent(ticket.id)}?msg=` + encodeURIComponent(msg));
+    }
     return c.redirect(`/feedback?type=${ticketType}&msg=` + encodeURIComponent(msg));
   } catch (err) {
+    if (attachment) await deletePrivateAttachmentFromR2(c.env, attachment.key);
     const errMsg = err instanceof Error ? err.message : 'Không thể gửi góp ý lúc này.';
     return c.redirect(`/feedback?type=${ticketType}&err=` + encodeURIComponent(errMsg));
   }
@@ -2109,21 +2368,23 @@ apiRoutes.post('/admin/announcement', async (c) => {
 });
 
 apiRoutes.post('/admin/feedback/:id/resolve', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
 
   const id = c.req.param('id');
   const body = await c.req.parseBody();
   const statusRaw = String(body.status || 'resolved');
-  const status = (['resolved', 'dismissed', 'open'].includes(statusRaw)
+  const status = (['resolved', 'dismissed', 'open', 'in_progress'].includes(statusRaw)
     ? statusRaw
-    : 'resolved') as 'resolved' | 'dismissed' | 'open';
+    : 'resolved') as 'resolved' | 'dismissed' | 'open' | 'in_progress';
   const redirectTo = String(body.redirect_to || '/admin#feedback-center');
 
   await resolveFeedbackTicket(c.env.DB, {
     id,
     status,
-    resolvedBy: user.email,
+    resolvedBy: user.display_name,
+    actorUserId: user.id,
     adminNote: body.admin_note ? String(body.admin_note) : undefined,
   });
 

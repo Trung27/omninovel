@@ -128,7 +128,7 @@ export function buildStandaloneHtmlExport(story: StoryRow, chapters: ChapterRow[
 <body>
   <header class="meta">
     <h1>${escapeHtml(story.title)}</h1>
-    <p><strong>Tác giả:</strong> ${escapeHtml(story.author_name || 'Ẩn danh')} · <strong>Rating:</strong> ${story.rating} · <strong>Số chương:</strong> ${chapters.length}</p>
+    <p><strong>Tác giả gốc:</strong> ${escapeHtml(story.original_author || story.author_name || 'Ẩn danh')} · <strong>Người đăng:</strong> ${escapeHtml(story.author_name || 'Ẩn danh')} · <strong>Số chương:</strong> ${chapters.length}</p>
     <p>${escapeHtml(story.summary || '')}</p>
   </header>
   ${chHtml}
@@ -139,9 +139,20 @@ export function buildStandaloneHtmlExport(story: StoryRow, chapters: ChapterRow[
 /**
  * Generates a standards-compliant EPUB 3.0 binary (Uint8Array) directly on Cloudflare Workers.
  */
-export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[]): Uint8Array {
+export interface EpubBuildOptions {
+  subjects?: string[];
+  uploaderName?: string;
+  originalAuthor?: string;
+  fromChapter?: number;
+  toChapter?: number;
+  watermark?: string;
+  cover?: { bytes: Uint8Array; mediaType: string; extension: string } | null;
+  identifierSuffix?: string;
+}
+
+export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[], options: EpubBuildOptions = {}): Uint8Array {
   const entries: ZipEntry[] = [];
-  const bookId = `urn:omninovel:${story.id}`;
+  const bookId = `urn:omninovel:${story.id}${options.identifierSuffix ? `:${options.identifierSuffix}` : ''}`;
   const updatedIso = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 
   // 1. mimetype MUST be first and uncompressed
@@ -161,9 +172,53 @@ export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[]): Uint8
   // 3. Chapters XHTML
   const manifestItems: string[] = [
     `<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`,
+    `<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>`,
+    `<item id="titlepage" href="titlepage.xhtml" media-type="application/xhtml+xml"/>`,
+    `<item id="copyright" href="copyright.xhtml" media-type="application/xhtml+xml"/>`,
   ];
-  const spineItems: string[] = [];
+  const spineItems: string[] = [
+    `<itemref idref="titlepage"/>`,
+    `<itemref idref="copyright"/>`,
+    `<itemref idref="nav"/>`,
+  ];
   const navLinks: string[] = [];
+  const ncxPoints: string[] = [];
+  const rangeLabel = options.fromChapter && options.toChapter
+    ? `Chương ${options.fromChapter}–${options.toChapter}`
+    : `${chapters.length} chương`;
+  if (options.cover?.bytes?.length) {
+    const coverName = `cover.${options.cover.extension}`;
+    manifestItems.push(`<item id="cover-image" href="${coverName}" media-type="${escapeHtml(options.cover.mediaType)}" properties="cover-image"/>`);
+    entries.push({ name: `OEBPS/${coverName}`, data: options.cover.bytes });
+  }
+  entries.push({
+    name: 'OEBPS/titlepage.xhtml',
+    data: encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="${escapeHtml(story.language || 'vi')}">
+<head><title>${escapeHtml(story.title)}</title></head>
+<body>
+  <h1>${escapeHtml(story.title)}</h1>
+  <p>${escapeHtml(rangeLabel)}</p>
+  ${options.originalAuthor ? `<p>Tác giả gốc: ${escapeHtml(options.originalAuthor)}</p>` : ''}
+  ${options.uploaderName ? `<p>Người đăng: ${escapeHtml(options.uploaderName)}</p>` : ''}
+  <p>${escapeHtml(story.summary || '')}</p>
+</body>
+</html>`),
+  });
+  entries.push({
+    name: 'OEBPS/copyright.xhtml',
+    data: encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="${escapeHtml(story.language || 'vi')}">
+<head><title>Bản quyền và nguồn</title></head>
+<body>
+  <h1>Bản quyền và nguồn</h1>
+  <p>Tệp EPUB này được xuất từ Thế Giới Mới cho mục đích đọc cá nhân. Quyền đối với tác phẩm thuộc về tác giả/chủ thể quyền liên quan.</p>
+  ${options.watermark ? `<p>${escapeHtml(options.watermark)}</p>` : ''}
+</body>
+</html>`),
+  });
 
   for (const ch of chapters) {
     const fileName = `ch-${ch.chapter_number}.xhtml`;
@@ -171,6 +226,7 @@ export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[]): Uint8
     manifestItems.push(`<item id="${itemId}" href="${fileName}" media-type="application/xhtml+xml"/>`);
     spineItems.push(`<itemref idref="${itemId}"/>`);
     navLinks.push(`<li><a href="${fileName}">Chương ${ch.chapter_number}: ${escapeHtml(ch.title)}</a></li>`);
+    ncxPoints.push(`<navPoint id="nav-${ch.chapter_number}" playOrder="${ncxPoints.length + 1}"><navLabel><text>Chương ${ch.chapter_number}: ${escapeHtml(ch.title)}</text></navLabel><content src="${fileName}"/></navPoint>`);
 
     const xhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
@@ -200,6 +256,16 @@ export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[]): Uint8
 </html>`),
   });
 
+  entries.push({
+    name: 'OEBPS/toc.ncx',
+    data: encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="${escapeHtml(bookId)}"/><meta name="dtb:depth" content="1"/><meta name="dtb:totalPageCount" content="0"/><meta name="dtb:maxPageNumber" content="0"/></head>
+  <docTitle><text>${escapeHtml(story.title)}</text></docTitle>
+  <navMap>${ncxPoints.join('\n')}</navMap>
+</ncx>`),
+  });
+
   // 5. OEBPS/content.opf
   entries.push({
     name: 'OEBPS/content.opf',
@@ -208,15 +274,21 @@ export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[]): Uint8
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="BookId">${bookId}</dc:identifier>
     <dc:title>${escapeHtml(story.title)}</dc:title>
-    <dc:creator>${escapeHtml(story.author_name || 'OmniNovel Author')}</dc:creator>
+    <dc:creator id="creator">${escapeHtml(options.originalAuthor || story.original_author || story.author_name || 'OmniNovel Author')}</dc:creator>
+    <meta refines="#creator" property="role" scheme="marc:relators">aut</meta>
+    ${options.uploaderName ? `<dc:contributor id="uploader">${escapeHtml(options.uploaderName)}</dc:contributor><meta refines="#uploader" property="role" scheme="marc:relators">edt</meta>` : ''}
     <dc:language>${escapeHtml(story.language || 'vi')}</dc:language>
     <dc:description>${escapeHtml(story.summary || '')}</dc:description>
+    ${(options.subjects || []).map((subject) => `<dc:subject>${escapeHtml(subject)}</dc:subject>`).join('\n    ')}
+    <dc:publisher>Thế Giới Mới</dc:publisher>
+    <dc:rights>Quyền tác phẩm thuộc về tác giả/chủ thể quyền liên quan; tệp xuất cho mục đích đọc cá nhân.</dc:rights>
+    ${options.cover?.bytes?.length ? '<meta name="cover" content="cover-image"/>' : ''}
     <meta property="dcterms:modified">${updatedIso}</meta>
   </metadata>
   <manifest>
     ${manifestItems.join('\n    ')}
   </manifest>
-  <spine>
+  <spine toc="ncx">
     ${spineItems.join('\n    ')}
   </spine>
 </package>`),

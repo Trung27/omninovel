@@ -13,7 +13,6 @@ export interface SentrySettingsRow {
 export interface ResolvedSentryConfig {
   dsn: string;
   dsnSource: 'db' | 'env' | 'none';
-  maskedDsn: string;
   environment: string;
   enabled: boolean;
   captureServer: boolean;
@@ -125,13 +124,6 @@ export function parseSentryDsn(rawDsn: string): ParsedSentryDsn | null {
   }
 }
 
-function maskSentryDsn(rawDsn: string): string {
-  const parsed = parseSentryDsn(rawDsn);
-  if (!parsed) return '';
-  const key = parsed.publicKey;
-  const shortKey = key.length > 8 ? `${key.slice(0, 5)}••••${key.slice(-3)}` : '••••••';
-  return `https://${shortKey}@${parsed.host}/${parsed.projectId}`;
-}
 
 export async function getSentryConfig(env: Env): Promise<ResolvedSentryConfig> {
   await ensureSentryTables(env.DB);
@@ -146,7 +138,6 @@ export async function getSentryConfig(env: Env): Promise<ResolvedSentryConfig> {
   return {
     dsn,
     dsnSource,
-    maskedDsn: maskSentryDsn(dsn),
     environment,
     enabled: row ? Boolean(row.enabled) : true,
     captureServer: row ? Boolean(row.capture_server) : true,

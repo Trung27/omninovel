@@ -1,5 +1,6 @@
 import type { ChapterRow, Env, StoryRow, TagRow } from '../types';
-import { countWords, slugify } from './markdown';
+import { contentHash, countWords, slugify } from './markdown';
+import { ensureDot5Schema } from './dot5-schema';
 import {
   computePackIndex,
   deleteStoryContentsFromShards,
@@ -8,6 +9,7 @@ import {
   writeChapterContentToShard,
 } from './shard-service';
 import { ensureNominationTablesOnce } from './nomination-service';
+import { escapeLikePattern, normalizeSearchText, scoreSearchFields, searchTokens } from './search-text';
 
 let _perfIndexesReady = false;
 let _perfIndexesInFlight = false;
@@ -37,6 +39,15 @@ export async function ensurePerformanceIndexesOnce(db: D1Database): Promise<void
       db.prepare(
         'CREATE INDEX IF NOT EXISTS idx_chapter_reads_user_story ON chapter_reads(user_id, story_id, chapter_id)'
       ),
+      db.prepare(
+        'CREATE INDEX IF NOT EXISTS idx_stories_public_updated ON stories(is_published, last_chapter_at DESC)'
+      ),
+      db.prepare(
+        'CREATE INDEX IF NOT EXISTS idx_chapters_public_access_number ON chapters(story_id, is_published, is_vip, chapter_number)'
+      ),
+      db.prepare(
+        'CREATE INDEX IF NOT EXISTS idx_reading_history_user_updated ON reading_history(user_id, updated_at DESC)'
+      ),
     ]);
     _perfIndexesReady = true;
   } catch {
@@ -49,15 +60,16 @@ export async function ensurePerformanceIndexesOnce(db: D1Database): Promise<void
 export async function syncStoryFts(db: D1Database, storyId: string): Promise<void> {
   const row = await db
     .prepare(
-      `SELECT s.id, s.title, s.summary,
-              COALESCE(p.name, u.display_name) AS author_name
+      `SELECT s.id, s.slug, s.title, s.summary, s.original_author,
+              COALESCE(p.name, u.display_name) AS author_name,
+              u.username AS author_username
        FROM stories s
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        WHERE s.id = ? LIMIT 1`
     )
     .bind(storyId)
-    .first<{ id: string; title: string; summary: string; author_name: string }>();
+    .first<{ id: string; slug: string; title: string; summary: string; original_author: string; author_name: string; author_username: string }>();
 
   await db.prepare('DELETE FROM stories_fts WHERE story_id = ?').bind(storyId).run();
   if (!row) return;
@@ -76,30 +88,72 @@ export async function syncStoryFts(db: D1Database, storyId: string): Promise<voi
     .prepare(
       'INSERT INTO stories_fts (story_id, title, summary, author_name, tags_text) VALUES (?, ?, ?, ?, ?)'
     )
-    .bind(row.id, row.title, row.summary, row.author_name, tagsText)
+    .bind(
+      row.id,
+      `${row.title} ${row.slug.replace(/-/g, ' ')} ${normalizeSearchText(row.title)}`,
+      `${row.summary} ${normalizeSearchText(row.summary)}`,
+      `${row.original_author || ''} ${row.author_name} ${row.author_username || ''} ${normalizeSearchText(`${row.original_author || ''} ${row.author_name}`)}`,
+      `${tagsText} ${normalizeSearchText(tagsText)}`
+    )
     .run();
 }
 
 export async function recalculateStoryStats(db: D1Database, storyId: string): Promise<void> {
-  const agg = await db
-    .prepare(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(word_count), 0) AS words, MAX(published_at) AS last_pub
-       FROM chapters
-       WHERE story_id = ? AND is_published = 1`
-    )
-    .bind(storyId)
-    .first<{ cnt: number; words: number; last_pub: string | null }>();
+  const [agg, existing] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(word_count), 0) AS words, MAX(published_at) AS last_pub,
+                (SELECT COUNT(*) FROM chapters WHERE story_id = ?) AS metadata_rows
+         FROM chapters
+         WHERE story_id = ? AND is_published = 1`
+      )
+      .bind(storyId, storyId)
+      .first<{ cnt: number; words: number; last_pub: string | null; metadata_rows: number }>(),
+    db
+      .prepare('SELECT chapter_count, word_count FROM stories WHERE id = ? LIMIT 1')
+      .bind(storyId)
+      .first<{ chapter_count: number; word_count: number }>(),
+  ]);
+  // Truyện R2-only không có chapter metadata rows: giữ số chương/số từ đã lưu,
+  // tránh recalculate hàng loạt zero hóa truyện nghìn chương.
+  const preserveStoredCounts = Number(agg?.metadata_rows || 0) === 0 && Number(existing?.chapter_count || 0) > 0;
+  const nextChapterCount = preserveStoredCounts ? Number(existing?.chapter_count || 0) : Number(agg?.cnt || 0);
+  const nextWordCount = preserveStoredCounts ? Number(existing?.word_count || 0) : Number(agg?.words || 0);
 
+  // Single source of truth: chapter/word counts come from published chapter rows;
+  // social counters and rating come from their source tables, not incremental drift.
   await db
     .prepare(
       `UPDATE stories
        SET chapter_count = ?,
            word_count = ?,
+           kudos_count = (SELECT COUNT(*) FROM story_kudos WHERE story_id = ?),
+           bookmarks_count = (SELECT COUNT(*) FROM bookmarks WHERE story_id = ?),
+           follows_count = (
+             SELECT COUNT(*) FROM follows WHERE target_type = 'story' AND target_id = ?
+           ),
+           comments_count = (
+             SELECT COUNT(*) FROM comments WHERE story_id = ? AND COALESCE(is_deleted, 0) = 0 AND COALESCE(moderation_status, 'visible') = 'visible'
+           ),
+           rating_avg = COALESCE(
+             (SELECT ROUND(AVG(rating_score), 2) FROM reviews WHERE story_id = ?),
+             0
+           ),
            last_chapter_at = COALESCE(?, last_chapter_at),
            updated_at = datetime('now')
        WHERE id = ?`
     )
-    .bind(agg?.cnt || 0, agg?.words || 0, agg?.last_pub || null, storyId)
+    .bind(
+      nextChapterCount,
+      nextWordCount,
+      storyId,
+      storyId,
+      storyId,
+      storyId,
+      storyId,
+      agg?.last_pub || null,
+      storyId
+    )
     .run();
 }
 
@@ -111,29 +165,52 @@ export async function notifyStoryFollowers(
   chapterNumber: number,
   chapterTitle: string
 ): Promise<void> {
+  await ensureDot5Schema(db);
+  const story = await db
+    .prepare('SELECT author_id FROM stories WHERE id = ? LIMIT 1')
+    .bind(storyId)
+    .first<{ author_id: string }>()
+    .catch(() => null);
   const followers = await db
     .prepare(
-      `SELECT DISTINCT user_id FROM follows
-       WHERE target_type = 'story' AND target_id = ? AND notify_updates = 1`
+      `SELECT DISTINCT f.user_id FROM follows f
+       LEFT JOIN user_settings us ON us.user_id = f.user_id
+       WHERE f.notify_updates = 1
+         AND COALESCE(us.notify_chapters, 1) = 1
+         AND (
+           (f.target_type = 'story' AND f.target_id = ?)
+           OR (f.target_type = 'author' AND f.target_id = ?)
+         )`
     )
-    .bind(storyId)
+    .bind(storyId, story?.author_id || '')
     .all<{ user_id: string }>();
 
   const list = followers.results || [];
   if (list.length === 0) return;
 
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const groupKey = `story:${storyId}:new_chapter:${dayKey}`;
   const stmts = list.map((f) =>
     db
       .prepare(
-        `INSERT INTO notifications (id, user_id, type, title, body, link_url)
-         VALUES (?, ?, 'new_chapter', ?, ?, ?)`
+        `INSERT INTO notifications (id, user_id, type, title, body, link_url, story_id, group_key, group_count)
+         VALUES (?, ?, 'new_chapter', ?, ?, ?, ?, ?, 1)
+         ON CONFLICT(user_id, group_key) WHERE is_read = 0 AND group_key IS NOT NULL DO UPDATE SET
+           title = excluded.title,
+           body = excluded.body,
+           link_url = excluded.link_url,
+           story_id = excluded.story_id,
+           group_count = notifications.group_count + 1,
+           created_at = datetime('now')`
       )
       .bind(
         `ntf-${crypto.randomUUID().slice(0, 12)}`,
         f.user_id,
         `Chương mới: ${storyTitle}`,
         `Chương ${chapterNumber}: ${chapterTitle}`,
-        `/story/${storySlug}/chapter/${chapterNumber}`
+        `/story/${storySlug}/chapter/${chapterNumber}`,
+        storyId,
+        groupKey
       )
   );
   await db.batch(stmts);
@@ -193,8 +270,10 @@ export async function createStory(
     coverR2Key?: string | null;
     coverUrl?: string | null;
     tagsRaw?: string;
+    isPublished?: boolean;
   }
 ): Promise<{ id: string; slug: string }> {
+  await ensureDot5Schema(db);
   const id = `sty-${crypto.randomUUID().slice(0, 10)}`;
   const baseSlug = slugify(input.title);
   const existing = await db.prepare('SELECT id FROM stories WHERE slug = ?').bind(baseSlug).first();
@@ -223,8 +302,8 @@ export async function createStory(
       `INSERT INTO stories (
         id, slug, title, summary, cover_r2_key, cover_url,
         author_id, pseud_id, category_id, rating, status,
-        work_type, audience, original_author, source_url
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        work_type, audience, original_author, source_url, is_published
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       id,
@@ -241,7 +320,8 @@ export async function createStory(
       workType,
       audience,
       (input.originalAuthor || '').trim(),
-      (input.sourceUrl || '').trim()
+      (input.sourceUrl || '').trim(),
+      input.isPublished === false ? 0 : 1
     )
     .run();
 
@@ -273,6 +353,7 @@ export async function publishChapter(
   }
 ): Promise<{ id: string; chapterNumber: number; storySlug: string }> {
   const db = env.DB;
+  await ensureDot5Schema(db);
   const story = await db
     .prepare('SELECT id, slug, title FROM stories WHERE id = ? LIMIT 1')
     .bind(input.storyId)
@@ -318,8 +399,8 @@ export async function publishChapter(
     .prepare(
       `INSERT INTO chapters (
         id, story_id, chapter_number, title, slug, content_md, content_shard,
-        author_note_top, author_note_bottom, word_count, is_published, is_vip
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        author_note_top, author_note_bottom, word_count, is_published, is_vip, content_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       id,
@@ -333,7 +414,8 @@ export async function publishChapter(
       (input.authorNoteBottom || '').trim(),
       words,
       publishedFlag,
-      vipFlag
+      vipFlag,
+      contentHash(input.contentMd)
     )
     .run();
 
@@ -382,7 +464,7 @@ export interface BrowseFilters {
 }
 
 export type RankingBoardType = 'views' | 'nominations' | 'rating' | 'bookmarks' | 'kudos';
-export type RankingPeriodType = 'day' | 'week' | 'month' | 'all';
+export type RankingPeriodType = 'hour' | 'day' | 'week' | 'month' | 'all';
 export type RankedStoryItem = StoryRow & {
   period_views?: number;
   period_nominations?: number;
@@ -401,13 +483,16 @@ export interface PaginatedBrowseResult {
 export async function getRankedStories(
   db: D1Database,
   opts: {
-    period: 'day' | 'week' | 'month';
+    period: 'hour' | 'day' | 'week' | 'month';
     workType?: 'all' | 'original' | 'translated' | 'convert';
     audience?: 'all' | 'male' | 'female';
+    category?: string;
+    status?: string;
     limit?: number;
   }
 ): Promise<(StoryRow & { period_views: number; rec_score?: number })[]> {
   const windowMap = {
+    hour: '-1 hour',
     day: '-1 day',
     week: '-7 days',
     month: '-30 days',
@@ -423,6 +508,14 @@ export async function getRankedStories(
   if (opts.audience === 'male' || opts.audience === 'female') {
     where.push("COALESCE(s.audience, 'male') = ?");
     binds.push(opts.audience);
+  }
+  if (opts.category) {
+    where.push('c.slug = ?');
+    binds.push(opts.category);
+  }
+  if (opts.status && ['ongoing', 'completed', 'hiatus', 'oneshot'].includes(opts.status)) {
+    where.push('s.status = ?');
+    binds.push(opts.status);
   }
   const limit = Math.min(Math.max(opts.limit || 10, 1), 30);
 
@@ -446,7 +539,7 @@ export async function getRankedStories(
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
-         LEFT JOIN (
+         JOIN (
            SELECT story_id,
                   SUM(COALESCE(view_count, 1)) AS p_views,
                   SUM(COALESCE(read_seconds, 0)) AS p_secs,
@@ -454,6 +547,7 @@ export async function getRankedStories(
            FROM story_view_events
            WHERE created_at >= datetime('now', ?)
            GROUP BY story_id
+           HAVING SUM(COALESCE(view_count, 1)) > 0
          ) ev ON ev.story_id = s.id
          WHERE ${where.join(' AND ')}
          ORDER BY rec_score DESC,
@@ -475,11 +569,12 @@ export async function getRankedStories(
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
-         LEFT JOIN (
+         JOIN (
            SELECT story_id, SUM(COALESCE(view_count, 1)) AS p_views
            FROM story_view_events
            WHERE created_at >= datetime('now', ?)
            GROUP BY story_id
+           HAVING SUM(COALESCE(view_count, 1)) > 0
          ) ev ON ev.story_id = s.id
          WHERE ${where.join(' AND ')}
          ORDER BY period_views DESC, (s.views + CAST(COALESCE(s.total_read_seconds, 0) / 60 AS INTEGER)) DESC, s.kudos_count DESC
@@ -498,17 +593,21 @@ export async function getBoardRankedStories(
     period?: RankingPeriodType;
     workType?: 'all' | 'original' | 'translated' | 'convert';
     audience?: 'all' | 'male' | 'female';
+    category?: string;
+    status?: string;
     limit?: number;
   }
 ): Promise<RankedStoryItem[]> {
   const limit = Math.min(Math.max(opts.limit || 20, 1), 50);
   const period = opts.period || 'day';
 
-  if (opts.board === 'views' && (period === 'day' || period === 'week' || period === 'month')) {
+  if (opts.board === 'views' && (period === 'hour' || period === 'day' || period === 'week' || period === 'month')) {
     return getRankedStories(db, {
       period,
       workType: opts.workType,
       audience: opts.audience,
+      category: opts.category,
+      status: opts.status,
       limit,
     });
   }
@@ -523,11 +622,20 @@ export async function getBoardRankedStories(
     where.push("COALESCE(s.audience, 'male') = ?");
     binds.push(opts.audience);
   }
+  if (opts.category) {
+    where.push('c.slug = ?');
+    binds.push(opts.category);
+  }
+  if (opts.status && ['ongoing', 'completed', 'hiatus', 'oneshot'].includes(opts.status)) {
+    where.push('s.status = ?');
+    binds.push(opts.status);
+  }
 
   if (opts.board === 'nominations') {
     await ensureNominationTablesOnce(db);
-    if (period === 'day' || period === 'week' || period === 'month') {
+    if (period === 'hour' || period === 'day' || period === 'week' || period === 'month') {
       const windowMap = {
+        hour: '-1 hour',
         day: '-1 day',
         week: '-7 days',
         month: '-30 days',
@@ -544,11 +652,12 @@ export async function getBoardRankedStories(
            JOIN users u ON u.id = s.author_id
            LEFT JOIN pseuds p ON p.id = s.pseud_id
            LEFT JOIN categories c ON c.id = s.category_id
-           LEFT JOIN (
+           JOIN (
              SELECT story_id, SUM(ticket_count) AS p_noms
              FROM story_nomination_events
              WHERE created_at >= datetime('now', ?)
              GROUP BY story_id
+             HAVING SUM(ticket_count) > 0
            ) ne ON ne.story_id = s.id
            WHERE ${where.join(' AND ')}
            ORDER BY period_nominations DESC,
@@ -573,7 +682,7 @@ export async function getBoardRankedStories(
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
-         WHERE ${where.join(' AND ')}
+         WHERE ${where.join(' AND ')} AND COALESCE(s.nominations_count, 0) > 0
          ORDER BY COALESCE(s.nominations_count, 0) DESC,
                   s.views DESC,
                   s.kudos_count DESC
@@ -591,21 +700,21 @@ export async function getBoardRankedStories(
                 COALESCE(p.name, u.display_name) AS author_name,
                 c.name AS category_name,
                 c.slug AS category_slug,
-                COALESCE(rv.rev_cnt, 0) AS review_count,
-                ROUND(COALESCE(NULLIF(s.rating_avg, 0), rv.rev_avg, 0), 2) AS rating_avg
+                rv.rev_cnt AS review_count,
+                ROUND(rv.rev_avg, 2) AS rating_avg
          FROM stories s
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
-         LEFT JOIN (
+         JOIN (
            SELECT story_id, COUNT(*) AS rev_cnt, AVG(rating_score) AS rev_avg
            FROM reviews
            GROUP BY story_id
+           HAVING COUNT(*) > 0
          ) rv ON rv.story_id = s.id
          WHERE ${where.join(' AND ')}
-         ORDER BY (CASE WHEN COALESCE(s.rating_avg, 0) > 0 OR COALESCE(rv.rev_cnt, 0) > 0 THEN 1 ELSE 0 END) DESC,
-                  COALESCE(NULLIF(s.rating_avg, 0), rv.rev_avg, 0) DESC,
-                  COALESCE(rv.rev_cnt, 0) DESC,
+         ORDER BY ((rv.rev_avg * rv.rev_cnt + 3.5 * 5) / (rv.rev_cnt + 5)) DESC,
+                  rv.rev_cnt DESC,
                   s.kudos_count DESC,
                   s.views DESC
          LIMIT ?`
@@ -615,6 +724,12 @@ export async function getBoardRankedStories(
     return res.results || [];
   }
 
+  const metricClause =
+    opts.board === 'bookmarks'
+      ? 's.bookmarks_count > 0'
+      : opts.board === 'kudos'
+        ? 's.kudos_count > 0'
+        : 's.views > 0';
   const orderSql =
     opts.board === 'bookmarks'
       ? 's.bookmarks_count DESC, s.follows_count DESC, s.kudos_count DESC, s.views DESC'
@@ -633,13 +748,214 @@ export async function getBoardRankedStories(
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        LEFT JOIN categories c ON c.id = s.category_id
-       WHERE ${where.join(' AND ')}
+       WHERE ${where.join(' AND ')} AND ${metricClause}
        ORDER BY ${orderSql}
        LIMIT ?`
     )
     .bind(...binds, limit)
     .all<RankedStoryItem>();
   return res.results || [];
+}
+
+
+export interface SearchSuggestionStory {
+  slug: string;
+  title: string;
+  cover_url: string | null;
+  work_type: string;
+  status: string;
+  rating: string;
+  original_author: string;
+  author_name: string;
+  category_name: string | null;
+  category_slug: string | null;
+  chapter_count: number;
+  views: number;
+  rating_avg: number;
+  review_count: number;
+  last_chapter_at: string;
+}
+
+export interface SearchSuggestionAuthor {
+  name: string;
+  role: 'original_author' | 'uploader';
+  href: string;
+}
+
+interface SearchCandidateRow extends SearchSuggestionStory {
+  id: string;
+  summary: string;
+  author_username: string;
+  tags_text: string;
+}
+
+async function listSearchCandidates(
+  db: D1Database,
+  query: string,
+  opts: { ageGateAccepted?: boolean; limit?: number } = {}
+): Promise<Array<SearchCandidateRow & { score: number }>> {
+  const tokens = searchTokens(query);
+  if (tokens.length === 0) return [];
+  const rawTokens = query
+    .trim()
+    .replace(/[^\p{L}\p{N}\s_]+/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 8);
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  for (const token of tokens) {
+    const like = `%${escapeLikePattern(token)}%`;
+    clauses.push(
+      "(REPLACE(s.slug, '-', ' ') LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\')"
+    );
+    binds.push(like, like);
+  }
+  for (const token of rawTokens) {
+    const like = `%${escapeLikePattern(token)}%`;
+    clauses.push(
+      "(s.title LIKE ? ESCAPE '\\' OR s.summary LIKE ? ESCAPE '\\' OR COALESCE(s.original_author, '') LIKE ? ESCAPE '\\' OR COALESCE(p.name, u.display_name) LIKE ? ESCAPE '\\' OR COALESCE(c.name, '') LIKE ? ESCAPE '\\')"
+    );
+    binds.push(like, like, like, like, like);
+  }
+  const ftsTokens = Array.from(new Set([...rawTokens, ...tokens])).slice(0, 12);
+  let ftsClause = '';
+  if (ftsTokens.length > 0) {
+    ftsClause = ' OR s.id IN (SELECT story_id FROM stories_fts WHERE stories_fts MATCH ?)';
+    binds.push(ftsTokens.map((token) => `"${token.replace(/"/g, '')}"*`).join(' OR '));
+  }
+  const ageClause = opts.ageGateAccepted ? '' : " AND s.rating NOT IN ('M', 'E')";
+  const candidateLimit = Math.min(Math.max(opts.limit || 400, 50), 1000);
+  let rows: SearchCandidateRow[] = [];
+  try {
+    const res = await db
+      .prepare(
+        `SELECT s.id, s.slug, s.title, s.summary, s.cover_url, s.work_type, s.status,
+                s.rating, COALESCE(s.original_author, '') AS original_author,
+                COALESCE(p.name, u.display_name) AS author_name,
+                u.username AS author_username,
+                c.name AS category_name, c.slug AS category_slug,
+                s.chapter_count, s.views, s.rating_avg, s.last_chapter_at,
+                (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count,
+                COALESCE((
+                  SELECT GROUP_CONCAT(t.name, ' ')
+                  FROM story_tags st JOIN tags t ON t.id = st.tag_id
+                  WHERE st.story_id = s.id
+                ), '') AS tags_text
+         FROM stories s
+         JOIN users u ON u.id = s.author_id
+         LEFT JOIN pseuds p ON p.id = s.pseud_id
+         LEFT JOIN categories c ON c.id = s.category_id
+         WHERE s.is_published = 1${ageClause}
+           AND (${clauses.join(' OR ')}${ftsClause})
+         ORDER BY s.views DESC, s.last_chapter_at DESC
+         LIMIT ?`
+      )
+      .bind(...binds, candidateLimit)
+      .all<SearchCandidateRow>();
+    rows = res.results || [];
+  } catch {
+    // FTS may be unavailable on a partially migrated database; retry with
+    // slug/raw LIKE prefilters only so discovery search still works.
+    const res = await db
+      .prepare(
+        `SELECT s.id, s.slug, s.title, s.summary, s.cover_url, s.work_type, s.status,
+                s.rating, COALESCE(s.original_author, '') AS original_author,
+                COALESCE(p.name, u.display_name) AS author_name,
+                u.username AS author_username,
+                c.name AS category_name, c.slug AS category_slug,
+                s.chapter_count, s.views, s.rating_avg, s.last_chapter_at,
+                (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count,
+                '' AS tags_text
+         FROM stories s
+         JOIN users u ON u.id = s.author_id
+         LEFT JOIN pseuds p ON p.id = s.pseud_id
+         LEFT JOIN categories c ON c.id = s.category_id
+         WHERE s.is_published = 1${ageClause}
+           AND (${clauses.join(' OR ')})
+         ORDER BY s.views DESC, s.last_chapter_at DESC
+         LIMIT ?`
+      )
+      .bind(...binds.slice(0, binds.length - (ftsClause ? 1 : 0)), candidateLimit)
+      .all<SearchCandidateRow>();
+    rows = res.results || [];
+  }
+
+  return rows
+    .map((row) => ({
+      ...row,
+      score: scoreSearchFields(query, [
+        { text: row.title, weight: 10 },
+        { text: row.slug.replace(/-/g, ' '), weight: 9 },
+        { text: row.original_author, weight: 7 },
+        { text: row.author_name, weight: 7 },
+        { text: row.author_username, weight: 5 },
+        { text: row.category_name, weight: 4 },
+        { text: row.tags_text, weight: 4 },
+        { text: row.summary, weight: 1 },
+      ]),
+    }))
+    .filter((row) => row.score >= 0)
+    .sort((a, b) => b.score - a.score || b.views - a.views || String(b.last_chapter_at).localeCompare(String(a.last_chapter_at)));
+}
+
+export async function resolveSearchStoryIds(db: D1Database, query: string): Promise<string[]> {
+  const candidates = await listSearchCandidates(db, query, { ageGateAccepted: true, limit: 1000 });
+  return candidates.slice(0, 500).map((row) => row.id);
+}
+
+export async function searchStorySuggestions(
+  db: D1Database,
+  query: string,
+  opts: { ageGateAccepted?: boolean; limit?: number } = {}
+): Promise<{ stories: SearchSuggestionStory[]; authors: SearchSuggestionAuthor[] }> {
+  const limit = Math.min(Math.max(opts.limit || 8, 1), 12);
+  const candidates = await listSearchCandidates(db, query, {
+    ageGateAccepted: opts.ageGateAccepted,
+    limit: 400,
+  });
+  const stories: SearchSuggestionStory[] = candidates.slice(0, limit).map((row) => ({
+    slug: row.slug,
+    title: row.title,
+    cover_url: row.cover_url,
+    work_type: row.work_type,
+    status: row.status,
+    rating: row.rating,
+    original_author: row.original_author,
+    author_name: row.author_name,
+    category_name: row.category_name,
+    category_slug: row.category_slug,
+    chapter_count: row.chapter_count,
+    views: row.views,
+    rating_avg: row.rating_avg,
+    review_count: row.review_count,
+    last_chapter_at: row.last_chapter_at,
+  }));
+
+  const authors: SearchSuggestionAuthor[] = [];
+  const seenAuthors = new Set<string>();
+  for (const row of candidates) {
+    const entries: Array<{ name: string; role: SearchSuggestionAuthor['role'] }> = [
+      { name: row.original_author, role: 'original_author' },
+      { name: row.author_name, role: 'uploader' },
+    ];
+    for (const entry of entries) {
+      const name = String(entry.name || '').trim();
+      if (!name) continue;
+      if (scoreSearchFields(query, [{ text: name, weight: 1 }]) < 0) continue;
+      const key = `${entry.role}:${normalizeSearchText(name)}`;
+      if (seenAuthors.has(key)) continue;
+      seenAuthors.add(key);
+      authors.push({
+        name,
+        role: entry.role,
+        href: `/browse?keyword=${encodeURIComponent(name)}`,
+      });
+      if (authors.length >= 4) break;
+    }
+    if (authors.length >= 4) break;
+  }
+  return { stories, authors };
 }
 
 export async function browseStories(db: D1Database, filters: BrowseFilters): Promise<StoryRow[]> {
@@ -660,17 +976,12 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
   }
 
   if (filters.q && filters.q.trim()) {
-    const tokens = filters.q
-      .trim()
-      .replace(/[^\p{L}\p{N}\s_]+/gu, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length > 0)
-      .slice(0, 12);
-    if (tokens.length > 0) {
-      where.push(
-        `s.id IN (SELECT story_id FROM stories_fts WHERE stories_fts MATCH ?)`
-      );
-      binds.push(tokens.map((t) => `"${t}"*`).join(' '));
+    const searchIds = await resolveSearchStoryIds(db, filters.q);
+    if (searchIds.length === 0) {
+      where.push('1 = 0');
+    } else {
+      where.push(`s.id IN (${searchIds.map(() => '?').join(',')})`);
+      binds.push(...searchIds);
     }
   }
   if (filters.category) {
@@ -730,7 +1041,8 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
            COALESCE(p.name, u.display_name) AS author_name,
            u.username AS author_username,
            c.name AS category_name,
-           c.slug AS category_slug
+           c.slug AS category_slug,
+           (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count
     FROM stories s
     JOIN users u ON u.id = s.author_id
     LEFT JOIN pseuds p ON p.id = s.pseud_id
@@ -791,15 +1103,12 @@ export async function browseStoriesPaginated(
   }
 
   if (filters.q && filters.q.trim()) {
-    const tokens = filters.q
-      .trim()
-      .replace(/[^\p{L}\p{N}\s_]+/gu, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length > 0)
-      .slice(0, 12);
-    if (tokens.length > 0) {
-      where.push(`s.id IN (SELECT story_id FROM stories_fts WHERE stories_fts MATCH ?)`);
-      binds.push(tokens.map((t) => `"${t}"*`).join(' '));
+    const searchIds = await resolveSearchStoryIds(db, filters.q);
+    if (searchIds.length === 0) {
+      where.push('1 = 0');
+    } else {
+      where.push(`s.id IN (${searchIds.map(() => '?').join(',')})`);
+      binds.push(...searchIds);
     }
   }
   if (filters.category) {
@@ -876,7 +1185,8 @@ export async function browseStoriesPaginated(
                       COALESCE(p.name, u.display_name) AS author_name,
                       u.username AS author_username,
                       c.name AS category_name,
-                      c.slug AS category_slug
+                      c.slug AS category_slug,
+                      (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count
                FROM stories s
                JOIN users u ON u.id = s.author_id
                LEFT JOIN pseuds p ON p.id = s.pseud_id
@@ -1038,6 +1348,7 @@ export async function updateStoryDetails(
     tagsRaw?: string;
   }
 ): Promise<{ id: string; slug: string }> {
+  await ensureDot5Schema(env.DB);
   const existing = await env.DB.prepare(
     'SELECT id, slug, cover_r2_key, cover_url FROM stories WHERE id = ? LIMIT 1'
   )
@@ -1092,6 +1403,21 @@ export async function updateStoryDetails(
         ? 'translated'
         : 'original';
   const audience = input.audience === 'female' ? 'female' : 'male';
+
+  if (finalSlug !== existing.slug) {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS story_slug_history (
+         old_slug TEXT PRIMARY KEY, story_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ).run().catch(() => {});
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM story_slug_history WHERE old_slug = ?').bind(finalSlug),
+      env.DB.prepare(
+        `INSERT INTO story_slug_history (old_slug, story_id) VALUES (?, ?)
+         ON CONFLICT(old_slug) DO UPDATE SET story_id = excluded.story_id, created_at = datetime('now')`
+      ).bind(existing.slug, storyId),
+    ]).catch(() => {});
+  }
 
   await env.DB.prepare(
     `UPDATE stories
@@ -1206,6 +1532,7 @@ export async function updateChapterDetails(
     isPublished?: boolean;
   }
 ): Promise<{ id: string; storyId: string; storySlug: string; chapterNumber: number; isPublished: number }> {
+  await ensureDot5Schema(env.DB);
   const existing = await env.DB.prepare(
     `SELECT c.id, c.story_id, c.chapter_number, c.is_published, c.password_hash,
             COALESCE(c.content_shard, 0) AS content_shard,
@@ -1286,6 +1613,7 @@ export async function updateChapterDetails(
          word_count = ?,
          is_published = ?,
          is_vip = ?,
+         content_hash = ?,
          published_at = CASE WHEN ? = 1 THEN datetime('now') ELSE published_at END,
          updated_at = datetime('now')
      WHERE id = ?`
@@ -1302,6 +1630,7 @@ export async function updateChapterDetails(
       words,
       nextPublished,
       nextVip,
+      contentHash(input.contentMd),
       becamePublished ? 1 : 0,
       chapterId
     )
@@ -1398,8 +1727,11 @@ const CHAPTER_LIST_COLUMNS = `
   updated_at
 `;
 
+export type ChapterAccessFilter = 'all' | 'free' | 'locked' | 'vip' | 'password';
+
 export interface PaginatedChaptersResult {
   chapters: ChapterRow[];
+  latestChapters: ChapterRow[];
   totalChapters: number;
   filteredCount: number;
   page: number;
@@ -1407,7 +1739,24 @@ export interface PaginatedChaptersResult {
   totalPages: number;
   sort: 'asc' | 'desc';
   q: string;
+  access: ChapterAccessFilter;
   firstChapterNum: number;
+  lastChapterNum: number;
+}
+
+export function chapterAccessWhere(access: ChapterAccessFilter): string {
+  switch (access) {
+    case 'free':
+      return "COALESCE(is_vip, 0) = 0 AND (password_hash IS NULL OR password_hash = '')";
+    case 'vip':
+      return 'COALESCE(is_vip, 0) = 1';
+    case 'password':
+      return "password_hash IS NOT NULL AND password_hash != ''";
+    case 'locked':
+      return "(COALESCE(is_vip, 0) = 1 OR (password_hash IS NOT NULL AND password_hash != ''))";
+    default:
+      return '1 = 1';
+  }
 }
 
 export async function getStoryChaptersPage(
@@ -1419,6 +1768,8 @@ export async function getStoryChaptersPage(
     pageSize?: number;
     sort?: 'asc' | 'desc';
     q?: string;
+    access?: ChapterAccessFilter;
+    focusChapter?: number;
     knownPublishedCount?: number;
   } = {}
 ): Promise<PaginatedChaptersResult> {
@@ -1426,9 +1777,13 @@ export async function getStoryChaptersPage(
   const pageSize = Math.min(200, Math.max(20, Math.floor(options.pageSize || 50)));
   const sort: 'asc' | 'desc' = options.sort === 'desc' ? 'desc' : 'asc';
   const rawQ = String(options.q || '').trim().slice(0, 80);
-  const requestedPage = Math.max(1, Math.floor(Number(options.page) || 1));
+  const access: ChapterAccessFilter = (['free', 'locked', 'vip', 'password'] as const).includes(
+    options.access as never
+  )
+    ? (options.access as ChapterAccessFilter)
+    : 'all';
+  let requestedPage = Math.max(1, Math.floor(Number(options.page) || 1));
 
-  // Count draft chapters using the partial index `WHERE pack_shard = 0` (0 rows read on packed stories)
   let draftCount = 0;
   if (includeDrafts) {
     const draftRow = await db
@@ -1453,61 +1808,122 @@ export async function getStoryChaptersPage(
   }
 
   const baseWhere = includeDrafts ? 'story_id = ?' : 'story_id = ? AND is_published = 1';
+  const accessWhere = chapterAccessWhere(access);
   const numMatch = rawQ.match(/^(?:ch(?:ương|uong)?\s*|c\.\s*)?(\d+)$/i);
+  const orderDir = sort === 'desc' ? 'DESC' : 'ASC';
 
-  let whereSql = baseWhere;
-  const whereBinds: (string | number)[] = [storyId];
+  // Deep-link to the page containing a chapter (đang đọc / nhảy chương).
+  if (!rawQ && access === 'all' && options.focusChapter && options.focusChapter > 0) {
+    const rankRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM chapters WHERE ${baseWhere} AND chapter_number ${sort === 'desc' ? '>' : '<'} ?`
+      )
+      .bind(storyId, options.focusChapter)
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 }));
+    requestedPage = Math.floor((rankRow?.cnt || 0) / pageSize) + 1;
+  }
+
+  let chapters: ChapterRow[] = [];
   let filteredCount = totalChapters;
 
-  if (rawQ) {
-    if (numMatch) {
-      const targetNum = Number(numMatch[1]);
-      whereSql = `${baseWhere} AND (chapter_number = ? OR title LIKE ?)`;
-      whereBinds.push(targetNum, `%${rawQ}%`);
-    } else {
-      whereSql = `${baseWhere} AND title LIKE ?`;
-      whereBinds.push(`%${rawQ}%`);
+  if (rawQ && !numMatch) {
+    // No-diacritic title search: score lightweight rows in the Worker, then
+    // fetch only the requested page. Chapter titles are small; content is
+    // never loaded here, so a 3,909-chapter story stays bounded.
+    const candidates = await db
+      .prepare(
+        `SELECT id, chapter_number, title FROM chapters WHERE ${baseWhere} AND ${accessWhere} ORDER BY chapter_number ${orderDir}`
+      )
+      .bind(storyId)
+      .all<{ id: string; chapter_number: number; title: string }>();
+    const scored = (candidates.results || [])
+      .map((row) => ({
+        row,
+        score: scoreSearchFields(rawQ, [
+          { text: row.title, weight: 10 },
+          { text: `chuong ${row.chapter_number}`, weight: 4 },
+        ]),
+      }))
+      .filter((item) => item.score >= 0)
+      .sort((a, b) =>
+        sort === 'desc'
+          ? b.row.chapter_number - a.row.chapter_number
+          : a.row.chapter_number - b.row.chapter_number
+      );
+    filteredCount = scored.length;
+    const totalPagesTmp = Math.max(1, Math.ceil(filteredCount / pageSize));
+    const pageTmp = Math.min(requestedPage, totalPagesTmp);
+    const pageIds = scored.slice((pageTmp - 1) * pageSize, pageTmp * pageSize).map((i) => i.row.id);
+    if (pageIds.length > 0) {
+      const placeholders = pageIds.map(() => '?').join(',');
+      const rows = await db
+        .prepare(`SELECT ${CHAPTER_LIST_COLUMNS} FROM chapters WHERE id IN (${placeholders})`)
+        .bind(...pageIds)
+        .all<ChapterRow>();
+      const byId = new Map((rows.results || []).map((r) => [r.id, r]));
+      chapters = pageIds.map((id) => byId.get(id)).filter(Boolean) as ChapterRow[];
     }
-    const cntRow = await db
-      .prepare(`SELECT COUNT(*) AS cnt FROM chapters WHERE ${whereSql}`)
-      .bind(...whereBinds)
-      .first<{ cnt: number }>();
-    filteredCount = cntRow?.cnt || 0;
+    requestedPage = pageTmp;
+  } else {
+    let whereSql = `${baseWhere} AND ${accessWhere}`;
+    const whereBinds: (string | number)[] = [storyId];
+    if (rawQ && numMatch) {
+      whereSql += ' AND chapter_number = ?';
+      whereBinds.push(Number(numMatch[1]));
+    }
+    if (rawQ || access !== 'all') {
+      const cntRow = await db
+        .prepare(`SELECT COUNT(*) AS cnt FROM chapters WHERE ${whereSql}`)
+        .bind(...whereBinds)
+        .first<{ cnt: number }>();
+      filteredCount = cntRow?.cnt || 0;
+    }
+    const totalPagesTmp = Math.max(1, Math.ceil(filteredCount / pageSize));
+    const pageTmp = Math.min(requestedPage, totalPagesTmp);
+    const offset = (pageTmp - 1) * pageSize;
+    if (filteredCount > 0) {
+      const listRes = await db
+        .prepare(
+          `SELECT ${CHAPTER_LIST_COLUMNS}
+           FROM chapters
+           WHERE ${whereSql}
+           ORDER BY chapter_number ${orderDir}
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...whereBinds, pageSize, offset)
+        .all<ChapterRow>();
+      chapters = listRes.results || [];
+    }
+    requestedPage = pageTmp;
   }
 
   const totalPages = Math.max(1, Math.ceil(filteredCount / pageSize));
   const page = Math.min(requestedPage, totalPages);
-  const offset = (page - 1) * pageSize;
-  const orderDir = sort === 'desc' ? 'DESC' : 'ASC';
 
-  const listRes =
-    filteredCount > 0
-      ? await db
-          .prepare(
-            `SELECT ${CHAPTER_LIST_COLUMNS}
-             FROM chapters
-             WHERE ${whereSql}
-             ORDER BY chapter_number ${orderDir}
-             LIMIT ? OFFSET ?`
-          )
-          .bind(...whereBinds, pageSize, offset)
-          .all<ChapterRow>()
-      : { results: [] as ChapterRow[] };
-
-  const chapters = listRes.results || [];
-  let firstChapterNum = 1;
-  if (!rawQ && sort === 'asc' && page === 1 && chapters.length > 0) {
-    firstChapterNum = chapters[0].chapter_number;
-  } else if (totalChapters > 0) {
-    const firstRow = await db
+  const [firstRow, lastRow, latestRes] = await Promise.all([
+    db
       .prepare(`SELECT chapter_number FROM chapters WHERE ${baseWhere} ORDER BY chapter_number ASC LIMIT 1`)
       .bind(storyId)
-      .first<{ chapter_number: number }>();
-    if (firstRow?.chapter_number) firstChapterNum = firstRow.chapter_number;
-  }
+      .first<{ chapter_number: number }>()
+      .catch(() => null),
+    db
+      .prepare(`SELECT chapter_number FROM chapters WHERE ${baseWhere} ORDER BY chapter_number DESC LIMIT 1`)
+      .bind(storyId)
+      .first<{ chapter_number: number }>()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT ${CHAPTER_LIST_COLUMNS} FROM chapters WHERE ${baseWhere} ORDER BY chapter_number DESC LIMIT 5`
+      )
+      .bind(storyId)
+      .all<ChapterRow>()
+      .catch(() => ({ results: [] as ChapterRow[] })),
+  ]);
 
   return {
     chapters,
+    latestChapters: latestRes.results || [],
     totalChapters,
     filteredCount,
     page,
@@ -1515,8 +1931,68 @@ export async function getStoryChaptersPage(
     totalPages,
     sort,
     q: rawQ,
-    firstChapterNum,
+    access,
+    firstChapterNum: firstRow?.chapter_number || chapters[0]?.chapter_number || 1,
+    lastChapterNum: lastRow?.chapter_number || totalChapters || 1,
   };
+}
+
+export interface RelatedStoryItem {
+  story: StoryRow;
+  reason: string;
+}
+
+export async function getRelatedStories(
+  db: D1Database,
+  story: StoryRow,
+  limit = 4
+): Promise<RelatedStoryItem[]> {
+  const res = await db
+    .prepare(
+      `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, u.username AS author_username,
+              c.name AS category_name, c.slug AS category_slug
+       FROM stories s
+       JOIN users u ON u.id = s.author_id
+       LEFT JOIN pseuds p ON p.id = s.pseud_id
+       LEFT JOIN categories c ON c.id = s.category_id
+       WHERE s.id != ? AND s.is_published = 1
+         AND (
+           (? != '' AND s.original_author = ?)
+           OR s.author_id = ?
+           OR (? IS NOT NULL AND s.category_id = ?)
+         )
+       ORDER BY
+         CASE
+           WHEN ? != '' AND s.original_author = ? THEN 0
+           WHEN s.author_id = ? THEN 1
+           ELSE 2
+         END,
+         s.views DESC, s.last_chapter_at DESC
+       LIMIT ?`
+    )
+    .bind(
+      story.id,
+      story.original_author || '',
+      story.original_author || '',
+      story.author_id,
+      story.category_id,
+      story.category_id,
+      story.original_author || '',
+      story.original_author || '',
+      story.author_id,
+      Math.max(1, Math.min(12, limit))
+    )
+    .all<StoryRow>()
+    .catch(() => ({ results: [] as StoryRow[] }));
+  return (res.results || []).map((row) => ({
+    story: row,
+    reason:
+      story.original_author && row.original_author === story.original_author
+        ? 'Cùng tác giả gốc'
+        : row.author_id === story.author_id
+          ? 'Cùng người đăng'
+          : 'Cùng thể loại',
+  }));
 }
 
 export async function getStoryChapterWithNeighbors(

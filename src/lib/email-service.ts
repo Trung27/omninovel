@@ -17,7 +17,6 @@ export interface EmailSettingsRow {
 export interface ResolvedEmailConfig {
   apiKey: string;
   apiKeySource: 'db' | 'env' | 'none';
-  maskedKey: string;
   fromEmail: string;
   replyTo: string;
   enabled: boolean;
@@ -89,11 +88,6 @@ export async function ensureEmailTables(db: D1Database): Promise<void> {
   _emailTablesEnsured = true;
 }
 
-function maskApiKey(key: string): string {
-  if (!key) return '';
-  if (key.length <= 8) return 're_••••';
-  return `${key.slice(0, 5)}••••••${key.slice(-4)}`;
-}
 
 function escapeHtml(raw: string): string {
   return String(raw || '')
@@ -120,7 +114,6 @@ export async function getEmailConfig(env: Env): Promise<ResolvedEmailConfig> {
   return {
     apiKey,
     apiKeySource,
-    maskedKey: maskApiKey(apiKey),
     fromEmail,
     replyTo: (row?.reply_to || '').trim(),
     enabled: row ? Boolean(row.enabled) : true,

@@ -1,0 +1,287 @@
+import type { SessionUser } from '../types';
+
+const schemaReadyByDb = new WeakSet<object>();
+const schemaPromiseByDb = new WeakMap<object, Promise<void>>();
+
+const ALTERS = [
+  "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1",
+  'ALTER TABLE users ADD COLUMN deletion_requested_at TEXT',
+  'ALTER TABLE users ADD COLUMN deletion_scheduled_at TEXT',
+  'ALTER TABLE users ADD COLUMN deleted_at TEXT',
+  'ALTER TABLE comments ADD COLUMN paragraph_id TEXT',
+  "ALTER TABLE comments ADD COLUMN paragraph_excerpt TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE comments ADD COLUMN is_spoiler INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE comments ADD COLUMN likes_count INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE comments ADD COLUMN edited_at TEXT',
+  'ALTER TABLE comments ADD COLUMN updated_at TEXT',
+  'ALTER TABLE reviews ADD COLUMN is_spoiler INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE reviews ADD COLUMN chapters_read_at_review INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE reviews ADD COLUMN progress_percent REAL NOT NULL DEFAULT 0',
+  'ALTER TABLE reviews ADD COLUMN updated_at TEXT',
+  "ALTER TABLE feedback_tickets ADD COLUMN error_type TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE feedback_tickets ADD COLUMN severity TEXT NOT NULL DEFAULT 'normal'",
+  'ALTER TABLE feedback_tickets ADD COLUMN paragraph_index INTEGER',
+  'ALTER TABLE feedback_tickets ADD COLUMN paragraph_id TEXT',
+  "ALTER TABLE feedback_tickets ADD COLUMN paragraph_excerpt TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE feedback_tickets ADD COLUMN suggested_fix TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE feedback_tickets ADD COLUMN attachment_r2_key TEXT',
+  "ALTER TABLE feedback_tickets ADD COLUMN attachment_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE feedback_tickets ADD COLUMN attachment_type TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE feedback_tickets ADD COLUMN attachment_size INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE feedback_tickets ADD COLUMN dedupe_key TEXT',
+  'ALTER TABLE feedback_tickets ADD COLUMN assigned_user_id TEXT',
+  'ALTER TABLE feedback_tickets ADD COLUMN duplicate_count INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE feedback_tickets ADD COLUMN first_response_at TEXT',
+  'ALTER TABLE feedback_tickets ADD COLUMN closed_at TEXT',
+  "ALTER TABLE user_prefs ADD COLUMN tts_voice TEXT NOT NULL DEFAULT 'online-vi'",
+  'ALTER TABLE user_prefs ADD COLUMN tts_pitch REAL NOT NULL DEFAULT 1',
+  'ALTER TABLE user_prefs ADD COLUMN tts_volume REAL NOT NULL DEFAULT 1',
+  'ALTER TABLE user_prefs ADD COLUMN tts_continue_next INTEGER NOT NULL DEFAULT 1',
+  'ALTER TABLE reading_history ADD COLUMN listening_chapter_id TEXT',
+  'ALTER TABLE reading_history ADD COLUMN listening_chapter_number INTEGER',
+  'ALTER TABLE reading_history ADD COLUMN listening_paragraph_index INTEGER',
+  'ALTER TABLE reading_history ADD COLUMN listening_paragraph_id TEXT',
+  'ALTER TABLE reading_history ADD COLUMN listening_updated_at TEXT',
+  "ALTER TABLE stories ADD COLUMN main_characters TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN seo_title TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE stories ADD COLUMN seo_description TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE stories ADD COLUMN scheduled_publish_at TEXT',
+  "ALTER TABLE stories ADD COLUMN cover_crop_json TEXT NOT NULL DEFAULT ''",
+  'ALTER TABLE chapters ADD COLUMN scheduled_publish_at TEXT',
+  "ALTER TABLE chapters ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''",
+];
+
+const CREATES = [
+  `CREATE TABLE IF NOT EXISTS feedback_tickets (
+    id TEXT PRIMARY KEY, ticket_type TEXT NOT NULL DEFAULT 'web',
+    assigned_admin_email TEXT NOT NULL DEFAULT '', assigned_admin_name TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, page_url TEXT NOT NULL DEFAULT '',
+    story_id TEXT, story_slug TEXT, story_title TEXT, chapter_id TEXT, chapter_number INTEGER,
+    chapter_title TEXT, reporter_user_id TEXT, reporter_name TEXT NOT NULL DEFAULT 'Độc giả',
+    reporter_contact TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+    admin_note TEXT NOT NULL DEFAULT '', resolved_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS user_settings (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    notify_comments INTEGER NOT NULL DEFAULT 1, notify_replies INTEGER NOT NULL DEFAULT 1,
+    notify_likes INTEGER NOT NULL DEFAULT 1, notify_chapters INTEGER NOT NULL DEFAULT 1,
+    notify_requests INTEGER NOT NULL DEFAULT 1, notify_tickets INTEGER NOT NULL DEFAULT 1,
+    email_notifications INTEGER NOT NULL DEFAULT 1, profile_public INTEGER NOT NULL DEFAULT 1,
+    show_library INTEGER NOT NULL DEFAULT 0, show_following INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS account_action_tokens (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action_type TEXT NOT NULL CHECK (action_type IN ('email_change')), token_hash TEXT NOT NULL UNIQUE,
+    new_email TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, used_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS comment_likes (
+    comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (comment_id, user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS feedback_ticket_events (
+    id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL REFERENCES feedback_tickets(id) ON DELETE CASCADE,
+    actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  actor_name TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL,
+    from_status TEXT NOT NULL DEFAULT '', to_status TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS story_categories (
+    story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    is_primary INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (story_id, category_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS chapter_drafts (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    story_id TEXT REFERENCES stories(id) ON DELETE CASCADE,
+    chapter_id TEXT REFERENCES chapters(id) ON DELETE CASCADE, draft_key TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '', content_md TEXT NOT NULL DEFAULT '',
+    author_note_top TEXT NOT NULL DEFAULT '', author_note_bottom TEXT NOT NULL DEFAULT '',
+    settings_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(user_id, draft_key)
+  )`,
+  `CREATE TABLE IF NOT EXISTS convert_glossaries (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    story_id TEXT REFERENCES stories(id) ON DELETE CASCADE, source_term TEXT NOT NULL,
+    target_term TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, story_id, source_term)
+  )`,
+  `CREATE TABLE IF NOT EXISTS story_requests (
+    id TEXT PRIMARY KEY, requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    original_title TEXT NOT NULL, vietnamese_title TEXT NOT NULL DEFAULT '',
+    original_author TEXT NOT NULL DEFAULT '', work_type TEXT NOT NULL DEFAULT 'convert'
+      CHECK (work_type IN ('convert', 'translated', 'original')),
+    description TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'in_progress', 'completed', 'cancelled', 'expired')),
+    assignee_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    completed_story_id TEXT REFERENCES stories(id) ON DELETE SET NULL,
+    duplicate_key TEXT NOT NULL, escrow_total INTEGER NOT NULL DEFAULT 0 CHECK (escrow_total >= 0),
+    deadline_at TEXT NOT NULL, claimed_at TEXT, completed_at TEXT, closed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS story_request_ledger (
+    id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES story_requests(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, delta INTEGER NOT NULL,
+    entry_type TEXT NOT NULL CHECK (entry_type IN ('escrow_hold', 'escrow_refund', 'escrow_release')),
+    note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS import_jobs (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_story_id TEXT REFERENCES stories(id) ON DELETE SET NULL,
+    target_story_id TEXT REFERENCES stories(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'preview'
+      CHECK (status IN ('preview', 'committing', 'completed', 'failed', 'rolled_back', 'expired')),
+    source_name TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT '',
+    source_size INTEGER NOT NULL DEFAULT 0, source_hash TEXT NOT NULL DEFAULT '',
+    options_json TEXT NOT NULL DEFAULT '{}', payload_json TEXT NOT NULL DEFAULT '',
+    report_json TEXT NOT NULL DEFAULT '{}', chapter_count INTEGER NOT NULL DEFAULT 0,
+    imported_count INTEGER NOT NULL DEFAULT 0, skipped_count INTEGER NOT NULL DEFAULT 0,
+    error_count INTEGER NOT NULL DEFAULT 0, expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    completed_at TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_story_requests_open_duplicate
+     ON story_requests(duplicate_key) WHERE status IN ('pending', 'in_progress')`,
+  'CREATE INDEX IF NOT EXISTS idx_comments_anchor ON comments(chapter_id, paragraph_id, paragraph_index, created_at)',
+  'CREATE INDEX IF NOT EXISTS idx_feedback_tickets_dedupe ON feedback_tickets(dedupe_key, status, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_feedback_tickets_reporter ON feedback_tickets(reporter_user_id, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_story_requests_status_deadline ON story_requests(status, deadline_at, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_import_jobs_owner_created ON import_jobs(owner_id, created_at DESC)',
+  'CREATE INDEX IF NOT EXISTS idx_chapters_scheduled_publish ON chapters(is_published, scheduled_publish_at)',
+  'CREATE INDEX IF NOT EXISTS idx_stories_scheduled_publish ON stories(is_published, scheduled_publish_at)',
+];
+
+/**
+ * Migration 0028 is canonical. This self-healing guard only fills a partially
+ * migrated local/staging database; it never drops or rewrites existing data.
+ */
+export async function ensureDot5Schema(db: D1Database): Promise<void> {
+  if (schemaReadyByDb.has(db)) return;
+  const existingPromise = schemaPromiseByDb.get(db);
+  if (existingPromise) return existingPromise;
+  const schemaPromise = (async () => {
+    const sentinel = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_jobs' LIMIT 1")
+      .first<{ name: string }>()
+      .catch(() => null);
+    const commentCols = await db
+      .prepare('PRAGMA table_info(comments)')
+      .all<{ name: string }>()
+      .catch(() => ({ results: [] as { name: string }[] }));
+    const hasAnchor = (commentCols.results || []).some((c) => c.name === 'paragraph_id');
+    if (!sentinel || !hasAnchor) {
+      for (const sql of CREATES.slice(0, 1)) await db.prepare(sql).run().catch(() => {});
+      for (const sql of ALTERS) await db.prepare(sql).run().catch(() => {});
+      for (const sql of CREATES.slice(1)) await db.prepare(sql).run().catch(() => {});
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO story_categories (story_id, category_id, is_primary)
+           SELECT id, category_id, 1 FROM stories WHERE category_id IS NOT NULL AND category_id != ''`
+        )
+        .run()
+        .catch(() => {});
+    }
+    schemaReadyByDb.add(db);
+  })().finally(() => {
+    schemaPromiseByDb.delete(db);
+  });
+  schemaPromiseByDb.set(db, schemaPromise);
+  return schemaPromise;
+}
+
+export function isSameOriginRequest(req: {
+  url: string;
+  header(name: string): string | undefined;
+}): boolean {
+  let requestUrl: URL;
+  try {
+    requestUrl = new URL(req.url);
+  } catch {
+    return false;
+  }
+  for (const header of ['origin', 'referer']) {
+    const raw = req.header(header);
+    if (!raw) continue;
+    try {
+      if (new URL(raw).host !== requestUrl.host) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function writeDot5Audit(
+  db: D1Database,
+  actor: Pick<SessionUser, 'id' | 'email' | 'role'> | null,
+  input: {
+    action: string;
+    targetType: string;
+    targetId: string;
+    details?: string;
+    reason?: string;
+    result?: 'success' | 'failed';
+    before?: unknown;
+    after?: unknown;
+    requestId?: string;
+  }
+): Promise<void> {
+  const id = `aud-${crypto.randomUUID().slice(0, 12)}`;
+  const details = String(input.details || '').slice(0, 2000);
+  try {
+    await db
+      .prepare(
+        `INSERT INTO audit_logs (
+           id, actor_email, action, target, details, actor_id, actor_role,
+           target_type, target_id, before_json, after_json, reason, result, request_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        actor?.email || '',
+        input.action,
+        input.targetId,
+        details,
+        actor?.id || null,
+        actor?.role || '',
+        input.targetType,
+        input.targetId,
+        input.before === undefined ? '' : JSON.stringify(input.before).slice(0, 4000),
+        input.after === undefined ? '' : JSON.stringify(input.after).slice(0, 4000),
+        String(input.reason || '').slice(0, 1000),
+        input.result || 'success',
+        input.requestId || ''
+      )
+      .run();
+  } catch {
+    await db
+      .prepare('INSERT INTO audit_logs (id, actor_email, action, target, details) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, actor?.email || '', input.action, input.targetId, details)
+      .run()
+      .catch(() => {});
+  }
+}
+
+export function normalizeDateTimeInput(raw: unknown): string | null {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  // datetime-local inputs carry no timezone; readers/authors are in
+  // Asia/Ho_Chi_Minh (UTC+7, no DST), so interpret naive values there
+  // instead of the Worker's UTC clock.
+  const hasTimezone = /(?:z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const parsed = new Date(hasTimezone ? value : `${value.replace(' ', 'T')}+07:00`);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return parsed.toISOString().replace('T', ' ').slice(0, 19);
+}
+
+export function isFutureDateTime(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const ms = Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
+  return Number.isFinite(ms) && ms > Date.now();
+}

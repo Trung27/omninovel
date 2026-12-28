@@ -12,6 +12,7 @@ import {
   formatWorkTypeShortVi,
 } from '../lib/vi-labels';
 import { Layout } from './layout';
+import type { GlossaryTerm } from '../lib/studio-service';
 
 export const ConvertStudioPage: FC<{
   user: SessionUser;
@@ -20,9 +21,11 @@ export const ConvertStudioPage: FC<{
   categories: CategoryItem[];
   pseuds?: PseudRow[];
   minChapterWords?: number;
+  glossaryTerms?: GlossaryTerm[];
+  tagSuggestions?: Array<{ name: string; slug: string; usage_count: number }>;
   message?: string;
   error?: string;
-}> = ({ user, unreadNotifications = 0, stories, categories, pseuds = [], minChapterWords = 500, message, error }) => {
+}> = ({ user, unreadNotifications = 0, stories, categories, pseuds = [], minChapterWords = 500, glossaryTerms = [], tagSuggestions = [], message, error }) => {
   const isAdmin = isAdminRole(user.role);
 
   return (
@@ -167,13 +170,27 @@ export const ConvertStudioPage: FC<{
               </div>
             </div>
             <div>
+              <label class="muted">Thể loại bổ sung (chọn nhiều)</label>
+              <select name="category_ids" multiple size={Math.min(6, Math.max(3, categories.length))}>
+                {categories.map((c) => <option value={c.id}>{c.name}</option>)}
+              </select>
+            </div>
+            <div class="grid grid-2" style="gap:10px;">
+              <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
+              <div><label class="muted">Lịch đăng</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
+              <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} /></div>
+              <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
+            </div>
+            <div>
               <label class="muted">Thẻ phân loại (phân cách bằng dấu phẩy)</label>
-              <input class="input" name="tags" placeholder="Tiên Hiệp, Light Novel, Isekai, Fantasy, LitRPG, Slow Burn..." />
+              <input class="input" name="tags" list="convert-tag-suggestions" placeholder="Tiên Hiệp, Light Novel, Isekai, Fantasy, LitRPG" />
+              <datalist id="convert-tag-suggestions">{tagSuggestions.map((t) => <option value={t.name}>{`${t.usage_count} truyện`}</option>)}</datalist>
             </div>
             <div>
               <label class="muted">Ảnh bìa truyện</label>
-              <input class="input" type="file" name="cover" accept="image/*" />
+              <input class="input" type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" />
             </div>
+            <label class="muted"><input type="checkbox" name="is_draft" value="1" /> Lưu nháp, chưa công khai/SEO</label>
             <button type="submit" class="btn btn-primary">Tạo tác phẩm Chuyển Ngữ</button>
           </form>
         </section>
@@ -214,9 +231,10 @@ export const ConvertStudioPage: FC<{
                     : '0 từ'}
                 </div>
               </div>
-              <div>
-                <label class="muted">Ghi chú Người đăng (tùy chọn)</label>
-                <input class="input" name="author_note_top" placeholder="Lời nhắn gửi độc giả đầu chương..." />
+              <div class="grid grid-2" style="gap:10px;">
+                <div><label class="muted">Lời người đăng đầu chương</label><input class="input" name="author_note_top" placeholder="Lời nhắn đầu chương..." /></div>
+                <div><label class="muted">Lời người đăng cuối chương</label><input class="input" name="author_note_bottom" placeholder="Lời nhắn cuối chương..." /></div>
+                <div><label class="muted">Hẹn giờ xuất bản</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
               </div>
               <div class="grid grid-2" style="gap:10px;align-items:center;">
                 <input class="input" type="password" name="chapter_password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
@@ -272,46 +290,105 @@ function updateConvertWordMeter(txt) {
       </div>
 
       <section class="card" style="margin-top:18px;">
-        <h3 style="margin-top:0;">📥 Nhập Nhanh Nhiều Chương Dịch / Convert (Tự Động Tách Chương)</h3>
+        <h3 style="margin-top:0;">📥 Import TXT / Markdown / HTML / DOCX / EPUB / ZIP — xem trước trước khi ghi</h3>
         <p class="muted" style="margin-top:0;font-size:0.85rem;">
-          Tải tệp văn bản hoặc dán nhiều chương liên tiếp — mỗi chương bắt đầu bằng dòng <strong># Tên chương</strong> để hệ thống tự động tách chương.
+          Hệ thống chỉ tạo bản xem trước, báo chương trùng/thiếu/lỗi và cho sửa mapping số/tiêu đề trước khi xác nhận.
+          Giới hạn 8MB, tối đa 200 chương; ZIP/DOCX/EPUB được kiểm tra path traversal, zip bomb, XXE và macro.
         </p>
-        <form action="/api/stories/import" method="post" enctype="multipart/form-data" class="grid" style="gap:10px;">
-          <div class="filter-bar-grid">
+        <form action="/api/studio/import/preview" method="post" enctype="multipart/form-data" class="grid" style="gap:10px;">
+          <div class="grid grid-3" style="gap:10px;">
             <div>
-              <label class="muted">Hình thức</label>
+              <label class="muted">Truyện đích</label>
+              <select name="target_story_id">
+                <option value="">Tạo truyện mới từ thông tin bên dưới</option>
+                {stories.map((s) => <option value={s.id}>{s.title} ({s.chapter_count} chương)</option>)}
+              </select>
+            </div>
+            <div>
+              <label class="muted">Hình thức truyện mới</label>
               <select name="work_type" onchange="syncImportChuyenNguRole(this.value)">
                 <option value="translated">📖 Truyện Dịch</option>
                 <option value="convert">🔄 Truyện Convert</option>
+                <option value="original">✍ Sáng tác</option>
               </select>
             </div>
             <div>
-              <label class="muted">Tên tác phẩm *</label>
-              <input class="input" name="title" required placeholder="Tên truyện..." />
+              <label class="muted">Số chương bắt đầu nếu không đánh số</label>
+              <input class="input" type="number" min={1} name="start_chapter_number" placeholder="Tự suy luận" />
             </div>
+          </div>
+          <div class="filter-bar-grid">
+            <div><label class="muted">Tên tác phẩm mới</label><input class="input" name="title" placeholder="Bắt buộc nếu tạo truyện mới" /></div>
+            <div><label class="muted">Người đăng</label><input class="input" id="cn-import-creator" name="converter_name" value={user.display_name} /></div>
+            <div><label class="muted">Tác giả gốc</label><input class="input" name="original_author" /></div>
+            <div><label class="muted">Nguồn gốc</label><input class="input" name="source_url" placeholder="https://..." /></div>
             <div>
-              <label class="muted">Người đăng</label>
-              <input class="input" id="cn-import-creator" name="converter_name" value={user.display_name} placeholder="Tên Người đăng..." />
-            </div>
-            <div>
-              <label class="muted">Tác giả gốc</label>
-              <input class="input" name="original_author" placeholder="Tác giả nguyên tác..." />
-            </div>
-            <div>
-              <label class="muted">Danh mục thể loại</label>
-              <select name="category_id">
-                {categories.map((c) => (
-                  <option value={c.id}>{c.name}</option>
-                ))}
+              <label class="muted">Thể loại truyện mới (chọn nhiều)</label>
+              <select name="category_ids" multiple size={Math.min(5, Math.max(3, categories.length))}>
+                {categories.map((c) => <option value={c.id}>{c.name}</option>)}
               </select>
             </div>
           </div>
-          <input class="input" type="file" name="import_file" accept=".md,.txt,.html" />
-          <textarea name="raw_content" rows={4} placeholder="Hoặc dán trực tiếp nhiều chương (# Chương 1 ... # Chương 2 ...) tại đây..." />
+          <textarea name="summary" rows={3} placeholder="Tóm tắt truyện mới (nếu tạo mới)..." />
+          <div class="grid grid-3" style="gap:10px;">
+            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
+            <div><label class="muted">Tags</label><input class="input" name="tags" list="convert-tag-suggestions" /></div>
+            <div><label class="muted">Lịch đăng truyện mới</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
+            <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} /></div>
+            <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
+            <div>
+              <label class="muted">Khi trùng chương</label>
+              <select name="duplicate_strategy">
+                <option value="skip">Bỏ qua chương trùng</option>
+                <option value="replace">Thay thế chương trùng</option>
+              </select>
+            </div>
+          </div>
+          <input class="input" type="file" name="import_file" accept=".txt,.md,.markdown,.html,.htm,.docx,.epub,.zip" />
+          <textarea name="raw_content" rows={4} placeholder="Hoặc dán nhiều chương (# Chương 1 ... # Chương 2 ...) tại đây..." />
+          <div style="display:flex;gap:14px;flex-wrap:wrap;">
+            <label class="muted"><input type="checkbox" name="publish_story" value="1" checked /> Công khai truyện sau import</label>
+            <label class="muted"><input type="checkbox" name="publish_chapters" value="1" checked /> Công khai chương sau import</label>
+            <label class="muted"><input type="checkbox" name="apply_glossary" value="1" /> Áp dụng từ điển thuật ngữ</label>
+          </div>
           <div>
-            <button type="submit" class="btn btn-primary btn-sm">Nhập truyện &amp; tách chương tự động</button>
+            <button type="submit" class="btn btn-primary btn-sm">Tạo bản xem trước import</button>
           </div>
         </form>
+      </section>
+
+      <section class="card" style="margin-top:18px;">
+        <h3 style="margin-top:0;">📖 Từ điển thuật ngữ Convert</h3>
+        <p class="muted" style="font-size:.86rem;">Thuật ngữ riêng theo truyện được ưu tiên hơn thuật ngữ toàn cục khi import có bật áp dụng từ điển.</p>
+        <form action="/api/studio/glossary" method="post" class="grid grid-4" style="gap:10px;align-items:end;">
+          <input type="hidden" name="redirect_to" value="/convert-studio" />
+          <div><label class="muted">Thuật ngữ gốc *</label><input class="input" name="source_term" required maxlength={200} /></div>
+          <div><label class="muted">Thuật ngữ đích *</label><input class="input" name="target_term" required maxlength={200} /></div>
+          <div>
+            <label class="muted">Phạm vi</label>
+            <select name="story_id">
+              <option value="">Toàn cục</option>
+              {stories.map((s) => <option value={s.id}>{s.title}</option>)}
+            </select>
+          </div>
+          <div><label class="muted">Ghi chú</label><input class="input" name="note" maxlength={500} /></div>
+          <button type="submit" class="btn btn-primary btn-sm">Lưu thuật ngữ</button>
+        </form>
+        {glossaryTerms.length === 0 ? (
+          <p class="muted">Chưa có thuật ngữ nào.</p>
+        ) : (
+          <div style="display:grid;gap:8px;margin-top:12px;">
+            {glossaryTerms.map((term) => (
+              <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:8px;">
+                <span><strong>{term.source_term}</strong> → {term.target_term} {term.story_id ? <span class="pill">{stories.find((story) => story.id === term.story_id)?.title || 'Theo truyện'}</span> : <span class="pill">Toàn cục</span>} {term.note && <span class="muted">· {term.note}</span>}</span>
+                <form action={`/api/studio/glossary/${term.id}/delete`} method="post" style="margin:0;">
+                  <input type="hidden" name="redirect_to" value="/convert-studio" />
+                  <button type="submit" class="btn btn-sm">Xóa</button>
+                </form>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <div class="section-head">

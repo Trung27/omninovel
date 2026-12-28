@@ -165,7 +165,6 @@ export const HomeAdminAvatarChatWidget: FC<{
   const trung = admins.find((a) => a.key === 'trung') || {
     key: 'trung' as const,
     name: 'Hoàng Ngọc Trung',
-    email: 'trungykh2017@gmail.com',
     initials: 'HT',
     roleTitle: 'Admin Kỹ thuật & Trang web',
     specialty: 'Hỗ trợ lỗi trang web & tính năng',
@@ -175,7 +174,6 @@ export const HomeAdminAvatarChatWidget: FC<{
   const phuc = admins.find((a) => a.key === 'phuc') || {
     key: 'phuc' as const,
     name: 'Phạm Anh Phúc',
-    email: 'phamanhphuc1vt123@gmail.com',
     initials: 'AP',
     roleTitle: 'Admin Nội dung & Chương truyện',
     specialty: 'Hỗ trợ báo lỗi chương 1 chạm',
@@ -184,7 +182,7 @@ export const HomeAdminAvatarChatWidget: FC<{
   };
   const viewerIsAdmin = Boolean(user && isAdminRole(user.role));
   const defaultAdminKey: AdminSupportKey =
-    user?.email?.toLowerCase() === phuc.email.toLowerCase() ? 'phuc' : 'trung';
+    viewerIsAdmin && /phúc/i.test(user?.display_name || '') ? 'phuc' : 'trung';
 
   return (
     <>
@@ -315,7 +313,7 @@ export const HomeAdminAvatarChatWidget: FC<{
 
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.75rem;">
               <div id="chat-admin-desc" class="muted" style="min-width:0;flex:1;">
-                🌐 {trung.roleTitle} ({trung.email})
+                🌐 {trung.roleTitle}
               </div>
               <a
                 id="chat-feedback-shortcut"
@@ -381,7 +379,7 @@ export const HomeAdminAvatarChatWidget: FC<{
             type="button"
             class="admin-avt-trigger"
             onclick="openOmniAdminChat('trung')"
-            title={`Chat với Admin ${trung.name} (${trung.email}) — Hỗ trợ lỗi trang web & góp ý`}
+            title={`Chat với Admin ${trung.name} — Hỗ trợ lỗi trang web & góp ý`}
           >
             <AdminAvatarBadge admin={trung} size={38} />
           </button>
@@ -390,7 +388,7 @@ export const HomeAdminAvatarChatWidget: FC<{
             type="button"
             class="admin-avt-trigger"
             onclick="openOmniAdminChat('phuc')"
-            title={`Chat với Admin ${phuc.name} (${phuc.email}) — Hỗ trợ báo lỗi & sửa chương truyện`}
+            title={`Chat với Admin ${phuc.name} — Hỗ trợ báo lỗi & sửa chương truyện`}
           >
             <AdminAvatarBadge admin={phuc} size={38} />
           </button>
@@ -416,16 +414,14 @@ export const HomeAdminAvatarChatWidget: FC<{
   var ADMINS = {
     trung: {
       name: ${JSON.stringify(trung.name)},
-      email: ${JSON.stringify(trung.email)},
-      role: ${JSON.stringify('🌐 ' + trung.roleTitle + ' (' + trung.email + ')')},
+      role: ${JSON.stringify('🌐 ' + trung.roleTitle)},
       feedbackHref: '/feedback?type=web',
       feedbackLabel: '🌐 Phiếu góp ý Web →',
       welcome: 'Xin chào! Mình là Hoàng Ngọc Trung (Admin trang web). Bạn gặp lỗi giao diện, tài khoản hay muốn góp ý tính năng mới cứ nhắn tại đây nhé!'
     },
     phuc: {
       name: ${JSON.stringify(phuc.name)},
-      email: ${JSON.stringify(phuc.email)},
-      role: ${JSON.stringify('📖 ' + phuc.roleTitle + ' (' + phuc.email + ')')},
+      role: ${JSON.stringify('📖 ' + phuc.roleTitle)},
       feedbackHref: '/feedback?type=chapter',
       feedbackLabel: '📖 Báo lỗi Chương →',
       welcome: 'Xin chào! Mình là Phạm Anh Phúc (Admin nội dung chương). Bạn gặp chương lỗi chữ, thiếu đoạn hoặc nhầm chương hãy nhắn tên truyện + số chương tại đây nhé!'
@@ -626,6 +622,7 @@ export const FeedbackPage: FC<{
   unreadNotifications?: number;
   message?: string;
   error?: string;
+  paragraphContext?: { paragraphIndex: number | null; paragraphId: string | null; paragraphExcerpt: string };
 }> = ({
   user,
   admins,
@@ -636,6 +633,7 @@ export const FeedbackPage: FC<{
   unreadNotifications = 0,
   message,
   error,
+  paragraphContext = { paragraphIndex: null, paragraphId: null, paragraphExcerpt: '' },
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
   const trung = admins.find((a) => a.key === 'trung')!;
@@ -650,7 +648,10 @@ export const FeedbackPage: FC<{
             Phân luồng xử lý trực tiếp tới đúng Quản trị viên phụ trách Kỹ thuật Web và Nội dung Chương truyện.
           </p>
         </div>
-        <a href="/" class="btn btn-sm">← Về Trang Chủ</a>
+        <span style="display:flex;gap:8px;flex-wrap:wrap;">
+          {user && <a href="/feedback/tickets" class="btn btn-sm">🎫 Ticket của tôi</a>}
+          <a href="/" class="btn btn-sm">← Về Trang Chủ</a>
+        </span>
       </div>
 
       {message && (
@@ -676,7 +677,7 @@ export const FeedbackPage: FC<{
           <div style="min-width:0;flex:1;">
             <span class="pill pill-fandom" style="margin-bottom:4px;">🌐 Góp ý / Báo lỗi Trang Web</span>
             <h3 style="margin:2px 0;font-size:1.05rem;">Admin {trung.name}</h3>
-            <div class="muted" style="font-size:0.8rem;word-break:break-all;">Gmail: {trung.email}</div>
+            <div class="muted" style="font-size:0.8rem;">{trung.roleTitle}</div>
             <div class="muted" style="font-size:0.78rem;margin-top:3px;">{trung.specialty}</div>
           </div>
         </button>
@@ -692,7 +693,7 @@ export const FeedbackPage: FC<{
           <div style="min-width:0;flex:1;">
             <span class="pill pill-genre" style="margin-bottom:4px;">📖 Góp ý / Báo lỗi Chương Truyện</span>
             <h3 style="margin:2px 0;font-size:1.05rem;">Admin {phuc.name}</h3>
-            <div class="muted" style="font-size:0.8rem;word-break:break-all;">Gmail: {phuc.email}</div>
+            <div class="muted" style="font-size:0.8rem;">{phuc.roleTitle}</div>
             <div class="muted" style="font-size:0.78rem;margin-top:3px;">{phuc.specialty}</div>
           </div>
         </button>
@@ -708,13 +709,13 @@ export const FeedbackPage: FC<{
           <div>
             <h3 style="margin:0;">🌐 Góp ý / Báo lỗi Trang Web</h3>
             <div class="muted" style="font-size:0.83rem;margin-top:2px;">
-              Người tiếp nhận: <strong style="color:var(--accent);">{trung.name}</strong> ({trung.email})
+              Người tiếp nhận: <strong style="color:var(--accent);">{trung.name}</strong> · {trung.roleTitle}
             </div>
           </div>
           <a href="/?open_chat=trung" class="btn btn-sm">💬 Chat trực tiếp với {trung.name}</a>
         </div>
 
-        <form action="/api/feedback" method="post" class="grid" style="gap:12px;">
+        <form action="/api/feedback" method="post" enctype="multipart/form-data" class="grid" style="gap:12px;">
           <input type="hidden" name="ticket_type" value="web" />
           <div class="grid grid-2" style="gap:12px;">
             <div>
@@ -752,6 +753,11 @@ export const FeedbackPage: FC<{
             </div>
           )}
 
+          <div class="grid grid-3" style="gap:12px;">
+            <div><label class="muted">Mức độ</label><select name="severity"><option value="low">Thấp</option><option value="normal" selected>Bình thường</option><option value="high">Cao</option><option value="critical">Khẩn cấp</option></select></div>
+            <div><label class="muted">Đề xuất cách sửa (tùy chọn)</label><input class="input" name="suggested_fix" maxlength={2000} placeholder="Cách sửa bạn đề xuất..." /></div>
+            <div><label class="muted">Ảnh chụp riêng tư (tùy chọn, tối đa 3MB)</label><input class="input" type="file" name="attachment" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" /><div class="muted" style="font-size:.76rem;">Ảnh chỉ người báo, admin và biên tập truyện xem được.</div></div>
+          </div>
           <div>
             <label class="muted">Nội dung chi tiết gửi Admin {trung.name} *</label>
             <textarea
@@ -780,13 +786,13 @@ export const FeedbackPage: FC<{
           <div>
             <h3 style="margin:0;">📖 Góp ý / Báo lỗi Chương Truyện (Gắn mã chương sửa 1 chạm)</h3>
             <div class="muted" style="font-size:0.83rem;margin-top:2px;">
-              Người tiếp nhận: <strong style="color:#2dd4bf;">{phuc.name}</strong> ({phuc.email})
+              Người tiếp nhận: <strong style="color:#2dd4bf;">{phuc.name}</strong> · {phuc.roleTitle}
             </div>
           </div>
           <a href="/?open_chat=phuc" class="btn btn-sm">💬 Chat trực tiếp với {phuc.name}</a>
         </div>
 
-        <form action="/api/feedback" method="post" class="grid" style="gap:12px;">
+        <form action="/api/feedback" method="post" enctype="multipart/form-data" class="grid" style="gap:12px;">
           <input type="hidden" name="ticket_type" value="chapter" />
 
           {prefilledChapter ? (
@@ -863,17 +869,37 @@ export const FeedbackPage: FC<{
             </div>
           )}
 
-          <div class="grid grid-2" style="gap:12px;">
-            <div>
-              <label class="muted">Loại lỗi chương *</label>
-              <select name="category" required>
-                <option value="Lỗi chính tả / thiếu chữ / mất đoạn">📝 Lỗi chính tả / thiếu chữ / mất đoạn</option>
-                <option value="Lỗi xưng hô / câu từ chưa mượt">🔄 Lỗi xưng hô / câu từ chưa mượt</option>
-                <option value="Sai nội dung / nhầm chương">⚠ Sai nội dung / nhầm chương</option>
-                <option value="Lặp đoạn / lỗi xuống dòng">📄 Lặp đoạn / lỗi xuống dòng</option>
-                <option value="Góp ý nội dung chương khác">💬 Góp ý nội dung chương khác</option>
-              </select>
+          {(paragraphContext.paragraphIndex !== null || paragraphContext.paragraphExcerpt) && (
+            <div class="card" style="padding:12px;">
+              <strong>Đoạn được gắn: #{(paragraphContext.paragraphIndex ?? 0) + 1}</strong>
+              {paragraphContext.paragraphExcerpt && <p class="muted" style="margin:6px 0 0;">“{paragraphContext.paragraphExcerpt}”</p>}
+              <input type="hidden" name="paragraph_index" value={paragraphContext.paragraphIndex ?? ''} />
+              <input type="hidden" name="paragraph_id" value={paragraphContext.paragraphId || ''} />
+              <input type="hidden" name="paragraph_excerpt" value={paragraphContext.paragraphExcerpt} />
             </div>
+          )}
+          <div class="grid grid-3" style="gap:12px;">
+            <div>
+              <label class="muted">Loại lỗi *</label>
+              <select name="error_type" required>
+                <option value="typo">Chính tả / sai chữ</option>
+                <option value="missing_text">Thiếu chữ / mất đoạn</option>
+                <option value="wrong_chapter">Nhầm chương / sai nội dung</option>
+                <option value="duplicate_chapter">Trùng chương / lặp đoạn</option>
+                <option value="formatting">Định dạng / xuống dòng</option>
+                <option value="translation">Dịch / xưng hô</option>
+                <option value="broken_link">Liên kết hỏng</option>
+                <option value="image">Ảnh lỗi</option>
+                <option value="access">Quyền đọc / khóa chương</option>
+                <option value="other">Khác</option>
+              </select>
+              <input type="hidden" name="category" value="Báo lỗi chương" />
+            </div>
+            <div><label class="muted">Mức độ</label><select name="severity"><option value="low">Thấp</option><option value="normal" selected>Bình thường</option><option value="high">Cao</option><option value="critical">Khẩn cấp</option></select></div>
+            <div><label class="muted">Ảnh chụp riêng tư (tùy chọn)</label><input class="input" type="file" name="attachment" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" /></div>
+          </div>
+          <div class="grid grid-2" style="gap:12px;">
+            <div><label class="muted">Đề xuất sửa (tùy chọn)</label><textarea name="suggested_fix" rows={2} maxlength={2000} placeholder="Đoạn đúng nên là..." /></div>
             {!user ? (
               <div>
                 <label class="muted">Tên của bạn (tùy chọn)</label>
@@ -882,7 +908,7 @@ export const FeedbackPage: FC<{
             ) : (
               <div>
                 <label class="muted">Người báo lỗi</label>
-                <input class="input" value={`${user.display_name} (${user.email})`} disabled />
+                <input class="input" value={user.display_name} disabled />
               </div>
             )}
           </div>
@@ -962,7 +988,7 @@ export const FeedbackTicketsTable: FC<{
 
       <div class="admin-scroll-table" style="max-height:480px;display:grid;gap:8px;">
         {tickets.map((t) => {
-          const isOpen = t.status === 'open';
+          const isOpen = t.status === 'open' || t.status === 'in_progress';
           const oneTapHref = t.chapter_id
             ? `/studio/chapter/${t.chapter_id}?feedback_id=${t.id}`
             : t.story_id
@@ -982,10 +1008,13 @@ export const FeedbackTicketsTable: FC<{
                   </span>
                   <span class="pill">{t.category}</span>
                   <span class={`pill ${isOpen ? 'pill-warning' : 'pill-genre'}`}>
-                    {isOpen ? '⏳ Chờ xử lý' : t.status === 'resolved' ? '✓ Đã sửa' : 'Đã đóng'}
+                    {t.status === 'in_progress' ? '🛠 Đang xử lý' : isOpen ? '⏳ Chờ xử lý' : t.status === 'resolved' ? '✓ Đã sửa' : 'Đã đóng'}
                   </span>
+                  {t.error_type && <span class="pill">{t.error_type}</span>}
+                  {t.severity && <span class="pill">Mức: {t.severity}</span>}
+                  {Number(t.duplicate_count || 0) > 0 && <span class="pill pill-warning">+{t.duplicate_count} báo trùng</span>}
                   <span class="muted" style="font-size:0.77rem;">
-                    Phụ trách: <strong>{t.assigned_admin_name}</strong> ({t.assigned_admin_email})
+                    Phụ trách: <strong>{t.assigned_admin_name}</strong>
                   </span>
                 </div>
                 <span class="muted" style="font-size:0.75rem;">
@@ -1024,6 +1053,13 @@ export const FeedbackTicketsTable: FC<{
                 </div>
               )}
 
+              {(t.paragraph_excerpt || t.suggested_fix || t.attachment_name) && (
+                <div class="muted" style="font-size:.84rem;margin-bottom:8px;display:grid;gap:4px;">
+                  {t.paragraph_excerpt && <div>Đoạn {(t.paragraph_index ?? 0) + 1}: “{t.paragraph_excerpt}”</div>}
+                  {t.suggested_fix && <div>Đề xuất sửa: {t.suggested_fix}</div>}
+                  {t.attachment_name && <div><a href={`/api/feedback/tickets/${t.id}/attachment`}>Xem ảnh đính kèm riêng tư: {t.attachment_name}</a></div>}
+                </div>
+              )}
               <p style="margin:0 0 10px;white-space:pre-line;font-size:0.88rem;">{t.body}</p>
 
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -1034,6 +1070,13 @@ export const FeedbackTicketsTable: FC<{
                 )}
                 {isOpen ? (
                   <>
+                    {t.status !== 'in_progress' && (
+                      <form action={`/api/admin/feedback/${t.id}/resolve`} method="post" style="margin:0;">
+                        <input type="hidden" name="status" value="in_progress" />
+                        <input type="hidden" name="redirect_to" value={redirectTo} />
+                        <button type="submit" class="btn btn-sm">🛠 Đang xử lý</button>
+                      </form>
+                    )}
                     <form action={`/api/admin/feedback/${t.id}/resolve`} method="post" style="margin:0;">
                       <input type="hidden" name="status" value="resolved" />
                       <input type="hidden" name="redirect_to" value={redirectTo} />

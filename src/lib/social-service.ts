@@ -9,7 +9,13 @@ import type {
   SeriesRow,
   StoryRow,
 } from '../types';
-import { slugify } from './markdown';
+import {
+  extractParagraphAnchors,
+  resolveParagraphAnchor,
+  slugify,
+  type ParagraphAnchor,
+} from './markdown';
+import { ensureDot5Schema } from './dot5-schema';
 import { syncStoryFts } from './novel-service';
 import { applyWordFilters } from './advanced-service';
 
@@ -17,6 +23,27 @@ export async function createNotification(
   db: D1Database,
   input: { userId: string; type: string; title: string; body?: string; linkUrl?: string }
 ): Promise<void> {
+  const settingColumn = input.type === 'comment_reply'
+    ? 'notify_replies'
+    : input.type === 'comment_like'
+      ? 'notify_likes'
+      : input.type.includes('comment') || input.type === 'new_review'
+        ? 'notify_comments'
+        : input.type.includes('chapter')
+          ? 'notify_chapters'
+          : input.type.includes('request')
+            ? 'notify_requests'
+            : input.type.includes('feedback') || input.type.includes('ticket')
+              ? 'notify_tickets'
+              : null;
+  if (settingColumn) {
+    const setting = await db
+      .prepare(`SELECT ${settingColumn} AS enabled FROM user_settings WHERE user_id = ? LIMIT 1`)
+      .bind(input.userId)
+      .first<{ enabled: number }>()
+      .catch(() => null);
+    if (setting && !setting.enabled) return;
+  }
   await db
     .prepare(
       `INSERT INTO notifications (id, user_id, type, title, body, link_url)
@@ -42,73 +69,204 @@ export async function getUnreadNotificationCount(db: D1Database, userId?: string
   return row?.cnt || 0;
 }
 
-export async function getUserNotifications(db: D1Database, userId: string, limit = 50): Promise<NotificationRow[]> {
+export async function getUserNotifications(
+  db: D1Database,
+  userId: string,
+  limit = 50,
+  filter: { unreadOnly?: boolean; type?: string } = {}
+): Promise<NotificationRow[]> {
+  const where = ['user_id = ?'];
+  const binds: unknown[] = [userId];
+  if (filter.unreadOnly) where.push('is_read = 0');
+  const type = String(filter.type || '').trim().slice(0, 40);
+  if (type && type !== 'all') {
+    where.push('type = ?');
+    binds.push(type);
+  }
+  binds.push(Math.max(1, Math.min(200, limit)));
   const res = await db
-    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?')
-    .bind(userId, limit)
+    .prepare(`SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`)
+    .bind(...binds)
     .all<NotificationRow>();
   return res.results || [];
 }
 
-// --- COMMENTS (Chapter + Paragraph-level + Threaded + Private) ---
-export async function listComments(
-  db: D1Database,
-  opts: {
-    storyId: string;
-    chapterId?: string | null;
-    paragraphIndex?: number | null;
-    viewerUserId?: string | null;
-    storyAuthorId?: string | null;
-  }
-): Promise<CommentRow[]> {
-  const where: string[] = ['c.story_id = ?', 'c.is_deleted = 0'];
-  const binds: unknown[] = [opts.storyId];
+// --- COMMENTS (story/chapter/paragraph + threaded + likes + spoiler) ---
+export interface CommentListOptions {
+  storyId: string;
+  chapterId?: string | null;
+  paragraphIndex?: number | null;
+  paragraphId?: string | null;
+  paragraphExcerpt?: string | null;
+  currentParagraphs?: ParagraphAnchor[];
+  viewerUserId?: string | null;
+  storyAuthorId?: string | null;
+  storyOnly?: boolean;
+  sort?: 'best' | 'newest' | 'oldest';
+  page?: number;
+  pageSize?: number;
+}
 
-  if (opts.chapterId) {
+export interface CommentPage {
+  comments: CommentRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  sort: 'best' | 'newest' | 'oldest';
+}
+
+const COMMENT_COLUMNS = `
+  c.id, c.story_id, c.chapter_id, c.paragraph_index, c.paragraph_id,
+  COALESCE(c.paragraph_excerpt, '') AS paragraph_excerpt, c.parent_id,
+  c.user_id, u.display_name AS author_name, u.username AS author_username,
+  u.role AS author_role, c.body, c.is_private, COALESCE(c.is_spoiler, 0) AS is_spoiler,
+  COALESCE(c.likes_count, 0) AS likes_count, c.edited_at, c.updated_at, c.created_at`;
+
+function canSeeComment(row: CommentRow, opts: CommentListOptions): boolean {
+  if (!row.is_private) return true;
+  return opts.viewerUserId === row.user_id || opts.viewerUserId === opts.storyAuthorId;
+}
+
+export async function listCommentsPage(
+  db: D1Database,
+  opts: CommentListOptions
+): Promise<CommentPage> {
+  await ensureDot5Schema(db);
+  const sort = opts.sort === 'newest' || opts.sort === 'oldest' ? opts.sort : 'best';
+  const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+  const pageSize = Math.max(1, Math.min(50, Math.floor(Number(opts.pageSize) || 20)));
+  const where: string[] = [
+    'c.story_id = ?',
+    'c.is_deleted = 0',
+    "COALESCE(c.moderation_status, 'visible') = 'visible'",
+    'c.parent_id IS NULL',
+  ];
+  const binds: unknown[] = [opts.storyId];
+  const paragraphMode = typeof opts.paragraphIndex === 'number' || Boolean(opts.paragraphId);
+
+  if (opts.storyOnly) {
+    where.push('c.chapter_id IS NULL', 'c.paragraph_index IS NULL');
+  } else if (opts.chapterId) {
     where.push('c.chapter_id = ?');
     binds.push(opts.chapterId);
+    where.push(paragraphMode ? 'c.paragraph_index IS NOT NULL' : 'c.paragraph_index IS NULL');
   }
-  if (typeof opts.paragraphIndex === 'number') {
-    where.push('c.paragraph_index = ?');
-    binds.push(opts.paragraphIndex);
-  } else if (opts.chapterId) {
-    where.push('c.paragraph_index IS NULL');
-  }
-
-  // Respect user_mutes for logged-in viewer
   if (opts.viewerUserId) {
     where.push(
       `c.user_id NOT IN (SELECT target_value FROM user_mutes WHERE user_id = ? AND target_type = 'user')`
     );
     binds.push(opts.viewerUserId);
   }
-
+  const order =
+    sort === 'newest'
+      ? 'c.created_at DESC'
+      : sort === 'oldest'
+        ? 'c.created_at ASC'
+        : 'COALESCE(c.likes_count, 0) DESC, c.created_at DESC';
+  const viewerBind = opts.viewerUserId || '';
   const res = await db
     .prepare(
-      `SELECT c.id, c.story_id, c.chapter_id, c.paragraph_index, c.parent_id,
-              c.user_id, u.display_name AS author_name, u.role AS author_role,
-              c.body, c.is_private, c.created_at
+      `SELECT ${COMMENT_COLUMNS},
+              CASE WHEN EXISTS (
+                SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?
+              ) THEN 1 ELSE 0 END AS viewer_liked
        FROM comments c
        JOIN users u ON u.id = c.user_id
        WHERE ${where.join(' AND ')}
-       ORDER BY c.created_at ASC
-       LIMIT 200`
+       ORDER BY ${order}
+       LIMIT 1000`
     )
-    .bind(...binds)
+    .bind(viewerBind, ...binds)
     .all<CommentRow>();
 
-  const rows = res.results || [];
-  // Filter private comments so only commenter or story author can see them
-  return rows.filter((r) => {
-    if (!r.is_private) return true;
-    return opts.viewerUserId === r.user_id || opts.viewerUserId === opts.storyAuthorId;
+  let tops = (res.results || []).filter((row) => canSeeComment(row, opts));
+  if (paragraphMode) {
+    const paragraphs = opts.currentParagraphs || [];
+    tops = tops.filter((row) => {
+      if (paragraphs.length) {
+        const resolved = resolveParagraphAnchor(paragraphs, {
+          paragraphId: row.paragraph_id,
+          paragraphIndex: row.paragraph_index,
+          paragraphExcerpt: row.paragraph_excerpt,
+        });
+        if (!resolved) return false;
+        if (opts.paragraphId) return resolved.id === opts.paragraphId;
+        return resolved.index === opts.paragraphIndex;
+      }
+      if (opts.paragraphId && row.paragraph_id) return row.paragraph_id === opts.paragraphId;
+      return row.paragraph_index === opts.paragraphIndex;
+    });
+  }
+
+  const total = tops.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageTops = tops.slice((safePage - 1) * pageSize, safePage * pageSize);
+  let replies: CommentRow[] = [];
+  if (pageTops.length) {
+    const placeholders = pageTops.map(() => '?').join(',');
+    const replyWhere = [
+      `c.parent_id IN (${placeholders})`,
+      'c.is_deleted = 0',
+      "COALESCE(c.moderation_status, 'visible') = 'visible'",
+    ];
+    const replyBinds: unknown[] = pageTops.map((row) => row.id);
+    if (opts.viewerUserId) {
+      replyWhere.push(
+        `c.user_id NOT IN (SELECT target_value FROM user_mutes WHERE user_id = ? AND target_type = 'user')`
+      );
+      replyBinds.push(opts.viewerUserId);
+    }
+    const replyRes = await db
+      .prepare(
+        `SELECT ${COMMENT_COLUMNS},
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?
+                ) THEN 1 ELSE 0 END AS viewer_liked
+         FROM comments c
+         JOIN users u ON u.id = c.user_id
+         WHERE ${replyWhere.join(' AND ')}
+         ORDER BY c.created_at ASC
+         LIMIT 1000`
+      )
+      .bind(viewerBind, ...replyBinds)
+      .all<CommentRow>();
+    replies = (replyRes.results || []).filter((row) => canSeeComment(row, opts));
+  }
+  const replyCounts = new Map<string, number>();
+  for (const reply of replies) {
+    if (reply.parent_id) replyCounts.set(reply.parent_id, (replyCounts.get(reply.parent_id) || 0) + 1);
+  }
+  for (const top of pageTops) top.reply_count = replyCounts.get(top.id) || 0;
+  return {
+    comments: [...pageTops, ...replies],
+    total,
+    page: safePage,
+    pageSize,
+    totalPages,
+    sort,
+  };
+}
+
+export async function listComments(
+  db: D1Database,
+  opts: CommentListOptions
+): Promise<CommentRow[]> {
+  const result = await listCommentsPage(db, {
+    ...opts,
+    page: opts.page || 1,
+    pageSize: opts.pageSize || 50,
+    sort: opts.sort || 'best',
   });
+  return result.comments;
 }
 
 export interface RecentCommentItem {
   id: string;
   body: string;
   paragraph_index: number | null;
+  is_spoiler?: number;
   created_at: string;
   author_name: string;
   author_username: string;
@@ -123,25 +281,21 @@ export async function listRecentPublicComments(
   db: D1Database,
   limit = 8
 ): Promise<RecentCommentItem[]> {
+  await ensureDot5Schema(db);
   const safeLimit = Math.min(Math.max(limit, 1), 30);
   const res = await db
     .prepare(
-      `SELECT c.id,
-              c.body,
-              c.paragraph_index,
-              c.created_at,
-              u.display_name AS author_name,
-              u.username AS author_username,
-              s.id AS story_id,
-              s.slug AS story_slug,
-              s.title AS story_title,
-              ch.chapter_number,
-              ch.title AS chapter_title
+      `SELECT c.id, c.body, c.paragraph_index, COALESCE(c.is_spoiler, 0) AS is_spoiler,
+              c.created_at, u.display_name AS author_name, u.username AS author_username,
+              s.id AS story_id, s.slug AS story_slug, s.title AS story_title,
+              ch.chapter_number, ch.title AS chapter_title
        FROM comments c
        JOIN stories s ON s.id = c.story_id
        JOIN users u ON u.id = c.user_id
        LEFT JOIN chapters ch ON ch.id = c.chapter_id
-       WHERE c.is_deleted = 0 AND c.is_private = 0 AND s.is_published = 1
+       WHERE c.is_deleted = 0 AND COALESCE(c.moderation_status, 'visible') = 'visible'
+         AND c.is_private = 0 AND s.is_published = 1
+         AND (c.chapter_id IS NULL OR ch.is_published = 1)
        ORDER BY c.created_at DESC
        LIMIT ?`
     )
@@ -152,21 +306,32 @@ export async function listRecentPublicComments(
 
 export async function getParagraphCommentCounts(
   db: D1Database,
-  chapterId: string
+  chapterId: string,
+  chapterContentMd?: string
 ): Promise<Record<number, number>> {
+  await ensureDot5Schema(db);
   const res = await db
     .prepare(
-      `SELECT paragraph_index, COUNT(*) AS cnt
+      `SELECT paragraph_index, paragraph_id, COALESCE(paragraph_excerpt, '') AS paragraph_excerpt
        FROM comments
-       WHERE chapter_id = ? AND paragraph_index IS NOT NULL AND is_deleted = 0 AND is_private = 0
-       GROUP BY paragraph_index`
+       WHERE chapter_id = ? AND paragraph_index IS NOT NULL AND parent_id IS NULL
+         AND is_deleted = 0 AND COALESCE(moderation_status, 'visible') = 'visible' AND is_private = 0
+       LIMIT 2000`
     )
     .bind(chapterId)
-    .all<{ paragraph_index: number; cnt: number }>();
-
+    .all<{ paragraph_index: number; paragraph_id: string | null; paragraph_excerpt: string }>();
+  const paragraphs = chapterContentMd ? extractParagraphAnchors(chapterContentMd) : [];
   const map: Record<number, number> = {};
-  for (const r of res.results || []) {
-    map[r.paragraph_index] = r.cnt;
+  for (const row of res.results || []) {
+    const resolved = paragraphs.length
+      ? resolveParagraphAnchor(paragraphs, {
+          paragraphId: row.paragraph_id,
+          paragraphIndex: row.paragraph_index,
+          paragraphExcerpt: row.paragraph_excerpt,
+        })
+      : null;
+    const index = resolved ? resolved.index : row.paragraph_index;
+    map[index] = (map[index] || 0) + 1;
   }
   return map;
 }
@@ -177,92 +342,300 @@ export async function postComment(
     storyId: string;
     chapterId?: string | null;
     paragraphIndex?: number | null;
+    paragraphId?: string | null;
+    paragraphExcerpt?: string | null;
     parentId?: string | null;
     userId: string;
     userName: string;
     body: string;
     isPrivate?: boolean;
+    isSpoiler?: boolean;
   }
 ): Promise<CommentRow> {
+  await ensureDot5Schema(db);
   const cleanBody = await applyWordFilters(db, input.body.trim());
   if (cleanBody.length < 1 || cleanBody.length > 3000) {
     throw new Error('Nội dung bình luận phải từ 1 đến 3000 ký tự.');
+  }
+  const recent = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              SUM(CASE WHEN body = ? THEN 1 ELSE 0 END) AS duplicates
+       FROM comments
+       WHERE user_id = ? AND created_at >= datetime('now', '-60 seconds')`
+    )
+    .bind(cleanBody, input.userId)
+    .first<{ cnt: number; duplicates: number }>();
+  if ((recent?.cnt || 0) >= 10) throw new Error('Bạn bình luận quá nhanh. Vui lòng đợi một phút.');
+  if ((recent?.duplicates || 0) >= 2) throw new Error('Bình luận trùng lặp quá nhiều lần.');
+
+  const story = await db
+    .prepare('SELECT slug, title, author_id, is_published FROM stories WHERE id = ? LIMIT 1')
+    .bind(input.storyId)
+    .first<{ slug: string; title: string; author_id: string; is_published: number }>();
+  if (!story) throw new Error('Không tìm thấy truyện.');
+
+  let chapterId = input.chapterId || null;
+  let paragraphIndex =
+    typeof input.paragraphIndex === 'number' && Number.isFinite(input.paragraphIndex)
+      ? Math.max(0, Math.floor(input.paragraphIndex))
+      : null;
+  let paragraphId = input.paragraphId ? String(input.paragraphId).slice(0, 80) : null;
+  let paragraphExcerpt = String(input.paragraphExcerpt || '').trim().slice(0, 500);
+  let parentId = input.parentId || null;
+  let parentUserId: string | null = null;
+
+  if (parentId) {
+    const parent = await db
+      .prepare(
+        `SELECT id, story_id, chapter_id, paragraph_index, paragraph_id, paragraph_excerpt,
+                parent_id, user_id, is_deleted, moderation_status
+         FROM comments WHERE id = ? LIMIT 1`
+      )
+      .bind(parentId)
+      .first<any>();
+    if (!parent || parent.story_id !== input.storyId || parent.is_deleted || parent.moderation_status !== 'visible') {
+      throw new Error('Bình luận gốc không còn khả dụng.');
+    }
+    parentId = parent.parent_id || parent.id;
+    parentUserId = parent.user_id;
+    chapterId = parent.chapter_id || null;
+    paragraphIndex = parent.paragraph_index ?? null;
+    paragraphId = parent.paragraph_id || null;
+    paragraphExcerpt = parent.paragraph_excerpt || '';
+  }
+
+  let chapterNumber: number | null = null;
+  if (chapterId) {
+    const chapter = await db
+      .prepare('SELECT story_id, chapter_number, is_published FROM chapters WHERE id = ? LIMIT 1')
+      .bind(chapterId)
+      .first<{ story_id: string; chapter_number: number; is_published: number }>();
+    if (!chapter || chapter.story_id !== input.storyId) throw new Error('Chương không thuộc truyện này.');
+    chapterNumber = chapter.chapter_number;
+  } else {
+    paragraphIndex = null;
+    paragraphId = null;
+    paragraphExcerpt = '';
   }
 
   const id = `cmt-${crypto.randomUUID().slice(0, 12)}`;
   await db.batch([
     db
       .prepare(
-        `INSERT INTO comments (id, story_id, chapter_id, paragraph_index, parent_id, user_id, body, is_private)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO comments (
+           id, story_id, chapter_id, paragraph_index, paragraph_id, paragraph_excerpt,
+           parent_id, user_id, body, is_private, is_spoiler, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
       )
       .bind(
         id,
         input.storyId,
-        input.chapterId || null,
-        typeof input.paragraphIndex === 'number' ? input.paragraphIndex : null,
-        input.parentId || null,
+        chapterId,
+        paragraphIndex,
+        paragraphId,
+        paragraphExcerpt,
+        parentId,
         input.userId,
         cleanBody,
-        input.isPrivate ? 1 : 0
+        input.isPrivate ? 1 : 0,
+        input.isSpoiler ? 1 : 0
       ),
     db.prepare('UPDATE stories SET comments_count = comments_count + 1 WHERE id = ?').bind(input.storyId),
   ]);
 
-  // Interconnected notifications: notify parent commenter or story author
-  const story = await db
-    .prepare('SELECT slug, title, author_id FROM stories WHERE id = ? LIMIT 1')
-    .bind(input.storyId)
-    .first<{ slug: string; title: string; author_id: string }>();
-
-  if (story) {
-    let linkUrl = `/story/${story.slug}`;
-    if (input.chapterId) {
-      const ch = await db
-        .prepare('SELECT chapter_number FROM chapters WHERE id = ? LIMIT 1')
-        .bind(input.chapterId)
-        .first<{ chapter_number: number }>();
-      if (ch) linkUrl = `/story/${story.slug}/chapter/${ch.chapter_number}`;
-    }
-
-    if (input.parentId) {
-      const parent = await db
-        .prepare('SELECT user_id FROM comments WHERE id = ? LIMIT 1')
-        .bind(input.parentId)
-        .first<{ user_id: string }>();
-      if (parent && parent.user_id !== input.userId) {
-        await createNotification(db, {
-          userId: parent.user_id,
-          type: 'comment_reply',
-          title: `${input.userName} đã trả lời bình luận của bạn`,
-          body: cleanBody.slice(0, 140),
-          linkUrl,
-        });
-      }
-    } else if (story.author_id !== input.userId) {
-      await createNotification(db, {
-        userId: story.author_id,
-        type: typeof input.paragraphIndex === 'number' ? 'paragraph_comment' : 'new_comment',
-        title: `${input.userName} bình luận trong "${story.title}"`,
-        body: cleanBody.slice(0, 140),
-        linkUrl,
-      });
-    }
+  const linkUrl = chapterNumber
+    ? `/story/${story.slug}/chapter/${chapterNumber}${paragraphIndex !== null ? `#para-${paragraphIndex}` : '#comments'}`
+    : `/story/${story.slug}?tab=comments#story-comments`;
+  if (parentUserId && parentUserId !== input.userId) {
+    await createNotification(db, {
+      userId: parentUserId,
+      type: 'comment_reply',
+      title: `${input.userName} đã trả lời bình luận của bạn`,
+      body: input.isSpoiler ? 'Nội dung trả lời có chứa spoiler.' : cleanBody.slice(0, 140),
+      linkUrl,
+    }).catch(() => {});
+  } else if (!parentId && story.author_id !== input.userId) {
+    await createNotification(db, {
+      userId: story.author_id,
+      type: paragraphIndex !== null ? 'paragraph_comment' : 'new_comment',
+      title: `${input.userName} bình luận trong "${story.title}"`,
+      body: input.isSpoiler ? 'Bình luận có chứa spoiler.' : cleanBody.slice(0, 140),
+      linkUrl,
+    }).catch(() => {});
   }
 
   return {
     id,
     story_id: input.storyId,
-    chapter_id: input.chapterId || null,
-    paragraph_index: typeof input.paragraphIndex === 'number' ? input.paragraphIndex : null,
-    parent_id: input.parentId || null,
+    chapter_id: chapterId,
+    paragraph_index: paragraphIndex,
+    paragraph_id: paragraphId,
+    paragraph_excerpt: paragraphExcerpt,
+    parent_id: parentId,
     user_id: input.userId,
     author_name: input.userName,
     author_role: 'reader',
     body: cleanBody,
     is_private: input.isPrivate ? 1 : 0,
+    is_spoiler: input.isSpoiler ? 1 : 0,
+    likes_count: 0,
+    viewer_liked: 0,
     created_at: new Date().toISOString(),
   };
+}
+
+export async function toggleCommentLike(
+  db: D1Database,
+  input: { commentId: string; userId: string; userName: string }
+): Promise<{ liked: boolean; likesCount: number }> {
+  await ensureDot5Schema(db);
+  const comment = await db
+    .prepare(
+      `SELECT c.id, c.user_id, c.story_id, c.chapter_id, c.paragraph_index, c.is_private,
+              s.slug AS story_slug, s.author_id, ch.chapter_number
+       FROM comments c
+       JOIN stories s ON s.id = c.story_id
+       LEFT JOIN chapters ch ON ch.id = c.chapter_id
+       WHERE c.id = ? AND c.is_deleted = 0
+         AND COALESCE(c.moderation_status, 'visible') = 'visible'
+       LIMIT 1`
+    )
+    .bind(input.commentId)
+    .first<any>();
+  if (!comment) throw new Error('Không tìm thấy bình luận.');
+  if (comment.is_private && comment.user_id !== input.userId && comment.author_id !== input.userId) {
+    throw new Error('Không tìm thấy bình luận.');
+  }
+  const existing = await db
+    .prepare('SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ? LIMIT 1')
+    .bind(input.commentId, input.userId)
+    .first();
+  if (existing) {
+    await db.batch([
+      db.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?').bind(input.commentId, input.userId),
+      db.prepare('UPDATE comments SET likes_count = MAX(0, COALESCE(likes_count, 0) - 1) WHERE id = ?').bind(input.commentId),
+    ]);
+  } else {
+    await db.batch([
+      db.prepare('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)').bind(input.commentId, input.userId),
+      db.prepare('UPDATE comments SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?').bind(input.commentId),
+    ]);
+    if (comment.user_id !== input.userId) {
+      const linkUrl = comment.chapter_number
+        ? `/story/${comment.story_slug}/chapter/${comment.chapter_number}#comments`
+        : `/story/${comment.story_slug}?tab=comments#story-comments`;
+      await createNotification(db, {
+        userId: comment.user_id,
+        type: 'comment_like',
+        title: `${input.userName} đã thích bình luận của bạn`,
+        body: '',
+        linkUrl,
+      }).catch(() => {});
+    }
+  }
+  const row = await db
+    .prepare('SELECT COALESCE(likes_count, 0) AS likes_count FROM comments WHERE id = ?')
+    .bind(input.commentId)
+    .first<{ likes_count: number }>();
+  return { liked: !existing, likesCount: row?.likes_count || 0 };
+}
+
+export async function updateOwnComment(
+  db: D1Database,
+  input: { commentId: string; userId: string; body?: string; isSpoiler?: boolean; delete?: boolean }
+): Promise<CommentRow | null> {
+  await ensureDot5Schema(db);
+  const row = await db
+    .prepare('SELECT * FROM comments WHERE id = ? AND user_id = ? LIMIT 1')
+    .bind(input.commentId, input.userId)
+    .first<any>();
+  if (!row || row.is_deleted) throw new Error('Không tìm thấy bình luận của bạn.');
+  const createdMs = Date.parse(String(row.created_at).replace(' ', 'T') + 'Z');
+  if (!Number.isFinite(createdMs) || Date.now() - createdMs > 30 * 60 * 1000) {
+    throw new Error('Chỉ có thể sửa hoặc xóa bình luận trong 30 phút đầu.');
+  }
+  if (input.delete) {
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE comments SET is_deleted = 1, moderation_status = 'deleted',
+                  body = '', updated_at = datetime('now') WHERE id = ?`
+        )
+        .bind(input.commentId),
+      db
+        .prepare('UPDATE stories SET comments_count = MAX(0, comments_count - 1) WHERE id = ?')
+        .bind(row.story_id),
+    ]);
+    return null;
+  }
+  const cleanBody = await applyWordFilters(db, String(input.body || '').trim());
+  if (cleanBody.length < 1 || cleanBody.length > 3000) {
+    throw new Error('Nội dung bình luận phải từ 1 đến 3000 ký tự.');
+  }
+  await db
+    .prepare(
+      `UPDATE comments SET body = ?, is_spoiler = ?, edited_at = datetime('now'),
+              updated_at = datetime('now') WHERE id = ?`
+    )
+    .bind(cleanBody, input.isSpoiler ? 1 : 0, input.commentId)
+    .run();
+  return { ...row, body: cleanBody, is_spoiler: input.isSpoiler ? 1 : 0, edited_at: new Date().toISOString() };
+}
+
+export async function reportComment(
+  db: D1Database,
+  input: { commentId: string; reporterId: string; reason: string }
+): Promise<{ id: string }> {
+  await ensureDot5Schema(db);
+  const reason = input.reason.trim().slice(0, 1000);
+  if (reason.length < 5) throw new Error('Lý do báo cáo cần ít nhất 5 ký tự.');
+  const comment = await db
+    .prepare(
+      `SELECT c.id, c.user_id, c.body, s.title AS story_title
+       FROM comments c JOIN stories s ON s.id = c.story_id
+       WHERE c.id = ? AND c.is_deleted = 0
+         AND COALESCE(c.moderation_status, 'visible') = 'visible' LIMIT 1`
+    )
+    .bind(input.commentId)
+    .first<any>();
+  if (!comment) throw new Error('Không tìm thấy bình luận.');
+  const duplicate = await db
+    .prepare(
+      `SELECT id FROM reports
+       WHERE reporter_id = ? AND target_type = 'comment' AND target_id = ? AND status = 'open'
+       LIMIT 1`
+    )
+    .bind(input.reporterId, input.commentId)
+    .first<{ id: string }>();
+  if (duplicate) return duplicate;
+  const id = `rpt-${crypto.randomUUID().slice(0, 12)}`;
+  await db
+    .prepare(
+      `INSERT INTO reports (id, reporter_id, target_type, target_id, reason, status, priority, updated_at)
+       VALUES (?, ?, 'comment', ?, ?, 'open', 70, datetime('now'))`
+    )
+    .bind(id, input.reporterId, input.commentId, reason)
+    .run()
+    .catch(async () => {
+      await db
+        .prepare('INSERT INTO reports (id, reporter_id, target_type, target_id, reason) VALUES (?, ?, ?, ?, ?)')
+        .bind(id, input.reporterId, 'comment', input.commentId, reason)
+        .run();
+    });
+  const admins = await db
+    .prepare("SELECT id FROM users WHERE role IN ('moderator', 'admin', 'super_admin') AND is_banned = 0 LIMIT 20")
+    .all<{ id: string }>();
+  for (const admin of admins.results || []) {
+    await createNotification(db, {
+      userId: admin.id,
+      type: 'moderation_report',
+      title: `Báo cáo bình luận trong "${comment.story_title}"`,
+      body: reason.slice(0, 140),
+      linkUrl: '/admin#moderation',
+    }).catch(() => {});
+  }
+  return { id };
 }
 
 // --- STORY REVIEWS (1-5 Stars + Upvote / Downvote Helpful Score) ---
@@ -285,12 +658,63 @@ export async function ensureReviewVoteSchema(db: D1Database): Promise<void> {
   _reviewVotesEnsured = true;
 }
 
+export interface ReviewEligibility {
+  eligible: boolean;
+  chaptersRead: number;
+  totalChapters: number;
+  requiredChapters: number;
+  progressPercent: number;
+  hasExistingReview: boolean;
+}
+
+export async function getReviewEligibility(
+  db: D1Database,
+  storyId: string,
+  userId: string
+): Promise<ReviewEligibility> {
+  await ensureDot5Schema(db);
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM chapters
+          WHERE story_id = ? AND is_published = 1
+            AND COALESCE(moderation_status, 'visible') = 'visible') AS total_chapters,
+         (SELECT COUNT(DISTINCT cr.chapter_id) FROM chapter_reads cr
+          JOIN chapters ch ON ch.id = cr.chapter_id
+          WHERE cr.story_id = ? AND cr.user_id = ? AND ch.is_published = 1) AS chapters_read,
+         (SELECT COUNT(*) FROM reviews WHERE story_id = ? AND user_id = ?) AS existing_reviews,
+         COALESCE((SELECT last_chapter_number FROM reading_history
+                   WHERE story_id = ? AND user_id = ? LIMIT 1), 0) AS last_chapter_number`
+    )
+    .bind(storyId, storyId, userId, storyId, userId, storyId, userId)
+    .first<any>()
+    .catch(() => null);
+  const totalChapters = Math.max(0, Number(row?.total_chapters) || 0);
+  const chaptersRead = Math.max(
+    Math.min(totalChapters || Number.MAX_SAFE_INTEGER, Number(row?.chapters_read) || 0),
+    Math.min(totalChapters, Number(row?.last_chapter_number) || 0)
+  );
+  const requiredChapters =
+    totalChapters <= 1 ? totalChapters : Math.max(2, Math.min(10, Math.ceil(totalChapters * 0.05)));
+  const progressPercent = totalChapters ? Math.min(100, (chaptersRead / totalChapters) * 100) : 0;
+  const hasExistingReview = Number(row?.existing_reviews || 0) > 0;
+  return {
+    eligible: hasExistingReview || totalChapters === 0 || chaptersRead >= requiredChapters,
+    chaptersRead,
+    totalChapters,
+    requiredChapters,
+    progressPercent: Math.round(progressPercent * 10) / 10,
+    hasExistingReview,
+  };
+}
+
 export async function listStoryReviews(
   db: D1Database,
   storyId: string,
   viewerUserId?: string | null
 ): Promise<ReviewRow[]> {
   try {
+    await ensureDot5Schema(db);
     await ensureReviewVoteSchema(db);
     if (viewerUserId) {
       const res = await db
@@ -423,29 +847,46 @@ export async function voteStoryReview(
 
 export async function upsertStoryReview(
   db: D1Database,
-  input: { storyId: string; userId: string; userName: string; ratingScore: number; title?: string; body: string }
+  input: { storyId: string; userId: string; userName: string; ratingScore: number; title?: string; body: string; isSpoiler?: boolean }
 ): Promise<void> {
+  await ensureDot5Schema(db);
   const score = Math.min(5, Math.max(1, Math.round(input.ratingScore)));
   const cleanBody = await applyWordFilters(db, input.body.trim());
-  if (cleanBody.length < 5) throw new Error('Đánh giá cần ít nhất 5 ký tự.');
+  if (cleanBody.length < 5 || cleanBody.length > 5000) {
+    throw new Error('Đánh giá cần từ 5 đến 5000 ký tự.');
+  }
+  const eligibility = await getReviewEligibility(db, input.storyId, input.userId);
+  if (!eligibility.eligible) {
+    throw new Error(
+      `Hãy đọc ít nhất ${eligibility.requiredChapters} chương (hiện ${eligibility.chaptersRead}/${eligibility.totalChapters}) trước khi đánh giá để nhận xét đáng tin hơn.`
+    );
+  }
 
   await db
     .prepare(
-      `INSERT INTO reviews (id, story_id, user_id, rating_score, title, body)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO reviews (
+         id, story_id, user_id, rating_score, title, body, is_spoiler,
+         chapters_read_at_review, progress_percent, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(story_id, user_id) DO UPDATE SET
          rating_score = excluded.rating_score,
          title = excluded.title,
          body = excluded.body,
-         created_at = datetime('now')`
+         is_spoiler = excluded.is_spoiler,
+         chapters_read_at_review = MAX(reviews.chapters_read_at_review, excluded.chapters_read_at_review),
+         progress_percent = MAX(reviews.progress_percent, excluded.progress_percent),
+         updated_at = datetime('now')`
     )
     .bind(
       `rev-${crypto.randomUUID().slice(0, 10)}`,
       input.storyId,
       input.userId,
       score,
-      (input.title || '').trim(),
-      cleanBody
+      (input.title || '').trim().slice(0, 160),
+      cleanBody,
+      input.isSpoiler ? 1 : 0,
+      eligibility.chaptersRead,
+      eligibility.progressPercent
     )
     .run();
 
@@ -469,8 +910,8 @@ export async function upsertStoryReview(
       userId: story.author_id,
       type: 'new_review',
       title: `${input.userName} đánh giá ${score}★ cho "${story.title}"`,
-      body: cleanBody.slice(0, 140),
-      linkUrl: `/story/${story.slug}#reviews`,
+      body: input.isSpoiler ? 'Đánh giá có chứa spoiler.' : cleanBody.slice(0, 140),
+      linkUrl: `/story/${story.slug}?tab=reviews#reviews`,
     });
   }
 }
@@ -1155,16 +1596,16 @@ export async function resolveOrCreateUserPseudByName(
 export async function getStoryCoauthors(
   db: D1Database,
   storyId: string
-): Promise<{ id: string; display_name: string; email: string }[]> {
+): Promise<{ id: string; display_name: string; username: string }[]> {
   const res = await db
     .prepare(
-      `SELECT u.id, u.display_name, u.email
+      `SELECT u.id, u.display_name, u.username
        FROM story_coauthors sc
        JOIN users u ON u.id = sc.user_id
        WHERE sc.story_id = ?`
     )
     .bind(storyId)
-    .all<{ id: string; display_name: string; email: string }>();
+    .all<{ id: string; display_name: string; username: string }>();
   return res.results || [];
 }
 
@@ -1239,7 +1680,10 @@ export async function getUserLibrary(db: D1Database, userId: string) {
     db
       .prepare(
         `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug,
-                rh.last_chapter_number, rh.updated_at AS read_updated_at
+                rh.last_chapter_number, rh.scroll_percent, rh.paragraph_index,
+                rh.updated_at AS read_updated_at,
+                (SELECT COUNT(*) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND ch.chapter_number > rh.last_chapter_number) AS new_chapters_count,
+                (SELECT MIN(ch.chapter_number) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND ch.chapter_number > rh.last_chapter_number) AS next_unread_chapter
          FROM reading_history rh
          JOIN stories s ON s.id = rh.story_id
          JOIN users u ON u.id = s.author_id
@@ -1249,12 +1693,17 @@ export async function getUserLibrary(db: D1Database, userId: string) {
          ORDER BY rh.updated_at DESC LIMIT 30`
       )
       .bind(userId)
-      .all<StoryRow & { last_chapter_number: number; read_updated_at: string }>(),
+      .all<StoryRow & { last_chapter_number: number; scroll_percent: number; paragraph_index: number | null; read_updated_at: string; new_chapters_count: number; next_unread_chapter: number | null }>(),
     db
       .prepare(
         `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug,
-                f.notify_updates
+                f.notify_updates,
+                rh.last_chapter_number AS followed_last_chapter_number,
+                rh.scroll_percent AS followed_scroll_percent,
+                (SELECT COUNT(*) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS new_chapters_count,
+                (SELECT MIN(ch.chapter_number) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS next_unread_chapter
          FROM follows f
+         LEFT JOIN reading_history rh ON rh.user_id = f.user_id AND rh.story_id = s.id
          JOIN stories s ON s.id = f.target_id
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
@@ -1263,12 +1712,17 @@ export async function getUserLibrary(db: D1Database, userId: string) {
          ORDER BY s.last_chapter_at DESC LIMIT 30`
       )
       .bind(userId)
-      .all<StoryRow & { notify_updates: number }>(),
+      .all<StoryRow & { notify_updates: number; followed_last_chapter_number: number | null; followed_scroll_percent: number | null; new_chapters_count: number; next_unread_chapter: number | null }>(),
     db
       .prepare(
         `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug,
-                b.notes AS bookmark_notes, b.is_private AS bookmark_private, b.is_rec AS bookmark_rec
+                b.notes AS bookmark_notes, b.is_private AS bookmark_private, b.is_rec AS bookmark_rec,
+                rh.last_chapter_number AS bookmark_last_chapter_number,
+                rh.scroll_percent AS bookmark_scroll_percent,
+                (SELECT COUNT(*) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS new_chapters_count,
+                (SELECT MIN(ch.chapter_number) FROM chapters ch WHERE ch.story_id = s.id AND ch.is_published = 1 AND rh.last_chapter_number IS NOT NULL AND ch.chapter_number > rh.last_chapter_number) AS next_unread_chapter
          FROM bookmarks b
+         LEFT JOIN reading_history rh ON rh.user_id = b.user_id AND rh.story_id = s.id
          JOIN stories s ON s.id = b.story_id
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
@@ -1277,7 +1731,7 @@ export async function getUserLibrary(db: D1Database, userId: string) {
          ORDER BY b.updated_at DESC LIMIT 30`
       )
       .bind(userId)
-      .all<StoryRow & { bookmark_notes: string; bookmark_private: number; bookmark_rec: number }>(),
+      .all<StoryRow & { bookmark_notes: string; bookmark_private: number; bookmark_rec: number; bookmark_last_chapter_number: number | null; bookmark_scroll_percent: number | null; new_chapters_count: number; next_unread_chapter: number | null }>(),
     db
       .prepare(
         `SELECT col.*, (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id = col.id) AS item_count

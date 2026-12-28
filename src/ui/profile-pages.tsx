@@ -2,6 +2,7 @@
 import type { FC } from 'hono/jsx';
 import type { CollectionRow, PseudRow, SeriesRow, SessionUser, StoryRow } from '../types';
 import type { NominationLedgerItem, UserNominationStatus } from '../lib/nomination-service';
+import type { PublicUploaderStats, UserSettings } from '../lib/dot5-service';
 import { formatRoleVi } from '../lib/vi-labels';
 import { Layout } from './layout';
 
@@ -71,6 +72,9 @@ export const ProfilePage: FC<{
           <a href={`/u/${profile.username}`} class="btn btn-sm">👁 Xem trang công khai</a>
           <a href="/studio" class="btn btn-primary btn-sm">✍ Phòng Sáng Tác</a>
           <a href="/library" class="btn btn-sm">📚 Tủ Sách</a>
+          <a href="/settings" class="btn btn-sm">⚙ Cài đặt</a>
+          <a href="/requests" class="btn btn-sm">📚 Yêu cầu truyện</a>
+          <a href="/feedback/tickets" class="btn btn-sm">🎫 Ticket của tôi</a>
         </div>
       </div>
 
@@ -244,8 +248,29 @@ export const ProfilePage: FC<{
             <textarea name="bio" rows={3} placeholder="Đôi lời giới thiệu về bạn hoặc gu đọc truyện...">{profile.bio}</textarea>
           </div>
           <div>
-            <label class="muted">Đường dẫn ảnh đại diện hoặc tải ảnh lên (&lt;350KB)</label>
-            <input class="input" name="avatar_url" value={profile.avatar_url || ''} placeholder="https://..." style="margin-bottom:6px;" />
+            <label class="muted">Ảnh đại diện hiện tại hoặc tải ảnh mới lên (&lt;350KB)</label>
+            {profile.avatar_url && (
+              <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+                <img src={profile.avatar_url} alt="Ảnh đại diện hiện tại" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:1px solid var(--border-strong);" />
+                <span class="muted" style="font-size:0.82rem;">
+                  Đang dùng ảnh hiện tại. Để trống ô URL bên dưới để giữ nguyên, hoặc tải ảnh mới để thay thế.
+                </span>
+              </div>
+            )}
+            <input type="hidden" name="avatar_keep" value={profile.avatar_url ? '1' : '0'} />
+            <input
+              class="input"
+              name="avatar_url"
+              value={
+                profile.avatar_url &&
+                profile.avatar_url.length <= 2048 &&
+                !profile.avatar_url.startsWith('data:')
+                  ? profile.avatar_url
+                  : ''
+              }
+              placeholder="URL ảnh mới https://... (để trống để giữ ảnh hiện tại)"
+              style="margin-bottom:6px;"
+            />
             <input class="input" type="file" name="avatar_file" accept="image/*" />
           </div>
           <button type="submit" class="btn btn-primary">Lưu thay đổi hồ sơ</button>
@@ -328,9 +353,9 @@ export const ProfilePage: FC<{
             </h3>
             <div class="meta-row" style="margin-bottom:10px;">
               <span>📖 {s.chapter_count} chương</span>
-              <span>👁 {s.views} lượt đọc</span>
-              <span>🎫 {s.nominations_count || 0} đề cử</span>
-              <span>❤ {s.kudos_count} yêu thích</span>
+              {s.views > 0 && <span>👁 {s.views.toLocaleString()} lượt đọc</span>}
+              {(s.nominations_count || 0) > 0 && <span>🎫 {(s.nominations_count || 0).toLocaleString()} đề cử</span>}
+              {s.kudos_count > 0 && <span>❤ {s.kudos_count.toLocaleString()} yêu thích</span>}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               <a href={`/studio/story/${s.id}`} class="btn btn-primary btn-sm">
@@ -367,8 +392,20 @@ export const PublicProfilePage: FC<{
   stories: StoryRow[];
   seriesList: SeriesRow[];
   collections: CollectionRow[];
-}> = ({ user, unreadNotifications, profile, pseuds, stories, seriesList, collections }) => (
-  <Layout title={`Hồ Sơ: ${profile.display_name}`} user={user} unreadNotifications={unreadNotifications}>
+  uploaderStats?: PublicUploaderStats;
+  recentNominations?: Array<Record<string, any>>;
+  isFollowingUploader?: boolean;
+  profileSettings?: UserSettings;
+}> = ({ user, unreadNotifications, profile, pseuds, stories, seriesList, collections, uploaderStats, recentNominations = [], isFollowingUploader = false, profileSettings }) => (
+  <Layout
+    title={`Người đăng: ${profile.display_name}`}
+    user={user}
+    unreadNotifications={unreadNotifications}
+    description={profile.bio || `Truyện đã đăng bởi ${profile.display_name} trên OmniNovel.`}
+    canonicalUrl={`https://thegioimoiomninovel.id.vn/u/${profile.username}`}
+    ogImage={profile.avatar_url}
+    noIndex={profileSettings ? !profileSettings.profile_public : false}
+  >
     <section class="story-banner" style="margin-top:22px;">
       <div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap;">
         {profile.avatar_url ? (
@@ -399,8 +436,46 @@ export const PublicProfilePage: FC<{
             </div>
           )}
         </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          {user && user.id !== profile.id ? (
+            <form action={`/api/uploaders/${profile.id}/follow`} method="post" style="margin:0;">
+              <input type="hidden" name="redirect_to" value={`/u/${profile.username}`} />
+              <button type="submit" class={`btn btn-sm ${isFollowingUploader ? '' : 'btn-primary'}`}>
+                {isFollowingUploader ? '✓ Đang theo dõi người đăng' : '+ Theo dõi người đăng'}
+              </button>
+            </form>
+          ) : !user ? (
+            <a href="/auth" class="btn btn-primary btn-sm">Đăng nhập để theo dõi</a>
+          ) : (
+            <a href="/settings" class="btn btn-sm">⚙ Cài đặt riêng tư</a>
+          )}
+        </div>
       </div>
+      {uploaderStats && (
+        <div class="stat-strip" style="margin-top:20px;margin-bottom:0;">
+          <div class="stat-tile"><strong>{uploaderStats.storyCount.toLocaleString()}</strong><span>Truyện đã đăng</span></div>
+          <div class="stat-tile"><strong>{uploaderStats.chapterCount.toLocaleString()}</strong><span>Chương</span></div>
+          <div class="stat-tile"><strong>{uploaderStats.wordCount.toLocaleString()}</strong><span>Từ</span></div>
+          <div class="stat-tile"><strong>{uploaderStats.viewCount.toLocaleString()}</strong><span>Lượt đọc</span></div>
+          <div class="stat-tile"><strong>{uploaderStats.nominationCount.toLocaleString()}</strong><span>Đề cử</span></div>
+          <div class="stat-tile"><strong>{uploaderStats.followerCount.toLocaleString()}</strong><span>Người theo dõi</span></div>
+        </div>
+      )}
     </section>
+
+    {recentNominations.length > 0 && (
+      <section class="card" style="margin-top:18px;">
+        <h3 style="margin-top:0;">🎫 Đề cử gần đây</h3>
+        <div style="display:grid;gap:8px;">
+          {recentNominations.map((n) => (
+            <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:8px;">
+              <a href={`/story/${n.story_slug}`}>{n.story_title}</a>
+              <span class="muted">+{n.ticket_count} đề cử · {n.created_at}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    )}
 
     <div class="section-head">
       <h2>Tác phẩm đã xuất bản ({stories.length})</h2>
@@ -415,16 +490,16 @@ export const PublicProfilePage: FC<{
             <p class="muted" style="margin:0 0 8px;">{s.summary}</p>
             <div class="meta-row">
               <span>📖 {s.chapter_count} chương</span>
-              <span>👁 {s.views} lượt đọc</span>
-              <span>🎫 {s.nominations_count || 0} đề cử</span>
-              <span>❤ {s.kudos_count} yêu thích</span>
+              {s.views > 0 && <span>👁 {s.views.toLocaleString()} lượt đọc</span>}
+              {(s.nominations_count || 0) > 0 && <span>🎫 {(s.nominations_count || 0).toLocaleString()} đề cử</span>}
+              {s.kudos_count > 0 && <span>❤ {s.kudos_count.toLocaleString()} yêu thích</span>}
             </div>
           </a>
         ))
       )}
     </div>
 
-    {(seriesList.length > 0 || collections.length > 0) && (
+    {(seriesList.length > 0 || (profileSettings?.show_library !== 0 && collections.length > 0)) && (
       <div class="grid grid-2" style="margin-top:18px;">
         <section class="card">
           <h3 style="margin-top:0;">📚 Bộ truyện ({seriesList.length})</h3>
@@ -435,8 +510,9 @@ export const PublicProfilePage: FC<{
           ))}
         </section>
         <section class="card">
-          <h3 style="margin-top:0;">🗂 Bộ sưu tập công khai ({collections.length})</h3>
-          {collections.map((c) => (
+          <h3 style="margin-top:0;">🗂 Bộ sưu tập công khai ({profileSettings?.show_library === 0 ? 0 : collections.length})</h3>
+          {profileSettings?.show_library === 0 && <p class="muted">Người đăng đã ẩn tủ sách/bộ sưu tập.</p>}
+          {(profileSettings?.show_library === 0 ? [] : collections).map((c) => (
             <div style="padding:8px 0;border-bottom:1px solid var(--border);">
               <a href={`/collections/${c.slug}`} style="font-weight:700;">{c.title}</a>
             </div>
