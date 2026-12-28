@@ -1,0 +1,11 @@
+Đặt các file nhạc nền .mp3 của bạn vào thư mục này rồi chạy: npm.cmd run deploy
+
+Tên file mặc định mà trình đọc Thế Giới Mới sẽ tự động phát (không cần YouTube):
+1. dan-tranh.mp3   -> Nhạc nền "🎶 Đàn Tranh Cổ Phong"
+2. piano.mp3       -> Nhạc nền "🎹 Piano Ấm Áp"
+3. mua-dem.mp3     -> Nhạc nền "🌧 Mưa Đêm & Đàn Nhẹ"
+4. tinh-lang.mp3   -> Nhạc nền "🌌 Không Gian Tĩnh Lặng"
+
+Lưu ý:
+- Nên dùng file MP3 nhẹ (128kbps, dưới 20MB/file) để người đọc tải tức thì.
+- Nếu chưa chép file nào, hệ thống tự động phát bản nhạc nền tích hợp sẵn.

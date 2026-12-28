@@ -1,0 +1,113 @@
+name = "omninovel"
+main = "src/index.tsx"
+compatibility_date = "2025-01-29"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+routes = [
+  { pattern = "thegioimoiomninovel.id.vn/*", zone_name = "thegioimoiomninovel.id.vn" },
+  { pattern = "www.thegioimoiomninovel.id.vn/*", zone_name = "thegioimoiomninovel.id.vn" }
+]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[vars]
+APP_NAME = "Thế Giới Mới"
+# Cập nhật APP_URL thành URL tên miền chính thức của bạn
+APP_URL = "https://thegioimoiomninovel.id.vn"
+R2_CDN_URL = "https://cdn.thegioimoiomninovel.id.vn"
+# Thêm các tài khoản Gmail quản trị viên mặc định (phân tách bởi dấu phẩy)
+ADMIN_EMAILS = "trungykh2017@gmail.com,phamanhphuc1vt123@gmail.com"
+ALLOW_DEV_AUTH = "false"
+# Dịch vụ gửi email Resend: có thể nhập trực tiếp RESEND_API_KEY tại trang /admin hoặc chạy:
+# npx wrangler secret put RESEND_API_KEY
+RESEND_FROM_EMAIL = "Thế Giới Mới <noreply@thegioimoiomninovel.id.vn>"
+# Dịch vụ theo dõi lỗi Sentry: có thể dán trực tiếp SENTRY_DSN tại trang /admin hoặc chạy:
+# npx wrangler secret put SENTRY_DSN
+SENTRY_ENVIRONMENT = "production"
+# Dịch vụ xác thực người dùng Clerk: có thể dán trực tiếp CLERK_PUBLISHABLE_KEY & CLERK_SECRET_KEY tại trang /admin
+
+[[d1_databases]]
+binding = "DB"
+database_name = "omninovel-db"
+database_id = "53fa8673-2e51-4166-9572-ad624f297b48"
+migrations_dir = "migrations"
+
+[[d1_databases]]
+binding = "SHARD_1"
+database_name = "omninovel-shard-1"
+database_id = "9e2d2d99-600f-44dd-997c-9ada4fc5f684"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_2"
+database_name = "omninovel-shard-2"
+database_id = "ea5b1504-d006-4c44-8166-17fd04156e10"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_3"
+database_name = "omninovel-shard-3"
+database_id = "b404b68b-e312-4bea-a288-3fed27ad9bff"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_4"
+database_name = "omninovel-shard-4"
+database_id = "358b7169-60fe-477e-90c6-9c806f638757"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_5"
+database_name = "omninovel-shard-5"
+database_id = "d4643b95-f657-46f4-a707-ef1e04280542"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_6"
+database_name = "omninovel-shard-6"
+database_id = "c81f4a61-fb6c-4979-ba37-76618e94e83d"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_7"
+database_name = "omninovel-shard-7"
+database_id = "2f3a6a72-1fd8-45aa-8926-5807a104142f"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_8"
+database_name = "omninovel-shard-8"
+database_id = "5c3b025a-8d5d-45b2-b2f1-76e3b8166a3f"
+migrations_dir = "migrations_shard"
+
+[[d1_databases]]
+binding = "SHARD_9"
+database_name = "omninovel-shard-9"
+database_id = "a25ffee2-4165-4d1e-b8a6-c9e809f42560"
+migrations_dir = "migrations_shard"
+
+# Cron Trigger: Gom lô & đồng bộ lượt đọc từ bộ đệm về DB chính mỗi 5 phút (kèm lọc gian lận phiên)
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Bỏ dấu # bên dưới nếu muốn gắn thêm Cloudflare KV làm lớp cache TTL chống trùng lượt đọc
+# [[kv_namespaces]]
+# binding = "VIEW_CACHE"
+# id = "<kv_namespace_id>"
+
+# Cloudflare R2: Lưu gói 50 chương (.json.gz), mục lục (.json.gz), EPUB và ảnh bìa WebP qua CDN Custom Domain
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "omninovel-media"
+
+# Cloudflare Durable Objects (SQLite-backed Free/Paid): Khu tán gẫu cộng đồng (Troll Box) thời gian thực khi lượng người online tăng lên
+[[durable_objects.bindings]]
+name = "TROLL_BOX_DO"
+class_name = "TrollBoxRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TrollBoxRoom"]

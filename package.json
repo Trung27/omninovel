@@ -1,0 +1,23 @@
+{
+  "name": "omninovel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Unified Edge Novel Publishing & Reading Platform merging Fictioneer, Novel, Novel-Plus, AO3, and Kiption on Cloudflare Workers + D1 + R2",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "db:migrate:local": "wrangler d1 migrations apply omninovel-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply omninovel-db --remote"
+  },
+  "dependencies": {
+    "hono": "^4.6.14"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250129.0",
+    "typescript": "^5.7.3",
+    "wrangler": "^3.105.0"
+  }
+}

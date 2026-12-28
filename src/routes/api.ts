@@ -1,0 +1,2418 @@
+import { Hono, type Context } from 'hono';
+import { getCookie, setCookie } from 'hono/cookie';
+import type { AppVariables, Env, StoryRow, UserRole } from '../types';
+import {
+  clearSessionCookie,
+  createSessionCookie,
+  hashPassword,
+  isAdminRole,
+  normalizeEmail,
+  resolveWhitelistedRole,
+  upsertGoogleUser,
+  verifyPassword,
+} from '../lib/auth';
+import { r2TocObjectKey, uploadImageToR2 } from '../lib/r2';
+import {
+  createStory,
+  deleteStoryAndAssets,
+  invalidateStoryEpubCache,
+  publishChapter,
+  updateChapterDetails,
+  updateStoryDetails,
+} from '../lib/novel-service';
+import {
+  canEditStory,
+  ensureUniqueInitialCreatorName,
+  isCreatorNameTakenByOtherUser,
+  resolveOrCreateUserPseudByName,
+} from '../lib/social-service';
+import { setChapterPassword, writeAuditLog } from '../lib/advanced-service';
+import {
+  buildOmniEmailHtml,
+  createAndSendPasswordResetEmail,
+  markPasswordResetTokenUsed,
+  sendNewChapterFollowerEmailsIfEnabled,
+  sendResendEmail,
+  sendWelcomeEmailIfEnabled,
+  updateEmailConfig,
+  verifyPasswordResetToken,
+} from '../lib/email-service';
+import {
+  captureClientBrowserError,
+  clearErrorLogs,
+  sendSentryTestError,
+  updateSentryConfig,
+  type ClientErrorInput,
+} from '../lib/sentry-service';
+import {
+  exchangeClerkTokenForOmniUser,
+  exchangeClerkVerifiedSignUpForOmniUser,
+  getClerkConfig,
+  testClerkConnection,
+  updateClerkConfig,
+} from '../lib/clerk-service';
+import {
+  capturePostHogEvent,
+  clearAnalyticsLogs,
+  getPostHogConfig,
+  sendPostHogTestEvent,
+  updatePostHogConfig,
+  type ClientPostHogInput,
+} from '../lib/posthog-service';
+import {
+  checkUpstashRateLimit,
+  invalidateOmniRedisCache,
+  testUpstashConnection,
+  touchUpstashOnlinePresence,
+  updateUpstashConfig,
+} from '../lib/upstash-service';
+import {
+  deleteStoryFromPinecone,
+  syncAllStoriesToPinecone,
+  syncSingleStoryToPinecone,
+  testPineconeConnection,
+  updatePineconeConfig,
+} from '../lib/pinecone-service';
+import {
+  buildOfflineStoryPack,
+  createChapterPackViewToken,
+  deleteChapterById,
+  flushPendingViews,
+  getViewSettings,
+  processChapterView,
+  recalculateAllStoryViews,
+  syncOfflineChapterViews,
+  syncStoryViewsFromChapters,
+  toggleChapterPublishState,
+  updateViewSettings,
+  type ChapterViewPayload,
+  type OfflineViewEntry,
+} from '../lib/view-service';
+import { socialApiRoutes } from './social-api';
+import { phase3ApiRoutes } from './phase3-api';
+import { getStudioHrefByWorkType, normalizeAudience, normalizeWorkType } from '../lib/vi-labels';
+import {
+  computePackRange,
+  gunzipToUtf8,
+  migrateLegacyChaptersToShards,
+  readRawChapterPackGzipBlob,
+  rebuildChapterPack,
+} from '../lib/shard-service';
+import { purgeR2EpubCache } from '../lib/r2';
+import {
+  createFeedbackTicket,
+  listAdminChatThreads,
+  listChatMessagesForThread,
+  postAdminChatMessage,
+  resolveFeedbackTicket,
+  updateSiteAnnouncement,
+  type AdminSupportKey,
+} from '../lib/support-service';
+import {
+  clearAllTrollBoxMessages,
+  deleteTrollBoxMessage,
+  getTrollBoxSnapshot,
+  postTrollBoxMessage,
+  updateTrollBoxSettings,
+} from '../lib/trollbox-service';
+import {
+  ensureDailyLoginNominationTicket,
+  getUserNominationStatus,
+  listRecentStoryNominations,
+  nominateStoryWithTickets,
+} from '../lib/nomination-service';
+
+export const apiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+apiRoutes.route('/', socialApiRoutes);
+apiRoutes.route('/', phase3ApiRoutes);
+
+function runBackground(
+  c: { executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } },
+  task: Promise<unknown>
+): void {
+  try {
+    if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+      c.executionCtx.waitUntil(task);
+      return;
+    }
+  } catch {
+    // Fallback when running outside Cloudflare Worker execution context
+  }
+  task.catch(() => {});
+}
+
+function resolveRequestOrigin(c: { req: { url: string }; env: Env }): string {
+  try {
+    const reqOrigin = new URL(c.req.url).origin;
+    if (reqOrigin.startsWith('https://') || reqOrigin.startsWith('http://localhost')) {
+      return reqOrigin;
+    }
+  } catch {}
+  return (c.env.APP_URL || 'http://localhost:8787').replace(/\/$/, '');
+}
+
+// --- AUTH: Google OAuth 2.0 (Gmail) ---
+apiRoutes.get('/auth/google', (c) => {
+  const clientId = c.env.GOOGLE_CLIENT_ID;
+  if (!clientId) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Chưa cấu hình GOOGLE_CLIENT_ID trong biến môi trường.'));
+  }
+  const redirectUri = `${resolveRequestOrigin(c)}/api/auth/google/callback`;
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    prompt: 'select_account',
+  });
+  return c.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+apiRoutes.get('/auth/google/callback', async (c) => {
+  const oauthErr = c.req.query('error');
+  if (oauthErr) {
+    const msg =
+      oauthErr === 'access_denied'
+        ? 'Bạn đã hủy đăng nhập Google.'
+        : `Xác thực Google OAuth thất bại (${oauthErr}).`;
+    return c.redirect('/auth?error=' + encodeURIComponent(msg));
+  }
+
+  const code = c.req.query('code');
+  if (!code || !c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_CLIENT_SECRET) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Xác thực Google OAuth thất bại.'));
+  }
+  const redirectUri = `${resolveRequestOrigin(c)}/api/auth/google/callback`;
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      code,
+      client_id: c.env.GOOGLE_CLIENT_ID,
+      client_secret: c.env.GOOGLE_CLIENT_SECRET,
+      redirect_uri: redirectUri,
+      grant_type: 'authorization_code',
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Không thể đổi mã Google OAuth. Vui lòng thử lại.'));
+  }
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenJson.access_token) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Google không trả về token truy cập.'));
+  }
+  const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+  });
+  if (!userInfoRes.ok) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Không thể đọc thông tin tài khoản Gmail.'));
+  }
+  const profile = (await userInfoRes.json()) as {
+    email?: string;
+    sub?: string;
+    name?: string;
+    picture?: string;
+  };
+  if (!profile.email) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Tài khoản Google không cung cấp email.'));
+  }
+
+  const normalizedEmail = normalizeEmail(profile.email);
+  const existedBefore = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE (google_sub IS NOT NULL AND google_sub = ?) OR email = ? LIMIT 1'
+  )
+    .bind(profile.sub || '', normalizedEmail)
+    .first();
+
+  let user;
+  try {
+    user = await upsertGoogleUser(c.env, {
+      email: profile.email,
+      sub: profile.sub,
+      name: profile.name,
+      picture: profile.picture,
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Không thể đăng nhập bằng Google.';
+    return c.redirect('/auth?error=' + encodeURIComponent(errMsg));
+  }
+
+  await createSessionCookie(c, user);
+  await ensureDailyLoginNominationTicket(c.env.DB, user.id, { bypassL1Cache: true }).catch(() => {});
+  if (!existedBefore) {
+    runBackground(c, sendWelcomeEmailIfEnabled(c.env, { email: user.email, displayName: user.display_name }));
+  }
+  runBackground(
+    c,
+    capturePostHogEvent(c.env, {
+      source: 'server',
+      event: existedBefore ? 'user_logged_in' : 'user_registered',
+      user,
+      path: '/auth',
+      ip: c.req.header('cf-connecting-ip') || '',
+      userAgent: c.req.header('user-agent') || '',
+      properties: { auth_method: 'google_oauth' },
+    })
+  );
+  return c.redirect(isAdminRole(user.role) ? '/admin' : '/');
+});
+
+// --- AUTH: Local Dev Gmail Quick Sign-In (only when ALLOW_DEV_AUTH=true) ---
+apiRoutes.post('/auth/dev-gmail', async (c) => {
+  if (c.env.ALLOW_DEV_AUTH !== 'true') {
+    return c.json({ error: 'Dev auth is disabled in production.' }, 403);
+  }
+  const form = await c.req.parseBody();
+  const email = normalizeEmail(String(form.email || ''));
+  if (!email.includes('@')) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Vui lòng nhập địa chỉ Gmail hợp lệ.'));
+  }
+  const user = await upsertGoogleUser(c.env, {
+    email,
+    name: email.split('@')[0],
+  });
+  await createSessionCookie(c, user);
+  await ensureDailyLoginNominationTicket(c.env.DB, user.id, { bypassL1Cache: true }).catch(() => {});
+  return c.redirect(isAdminRole(user.role) ? '/admin' : '/studio');
+});
+
+// --- AUTH: Email + Password Login / Register ---
+apiRoutes.post('/auth/login', async (c) => {
+  const clientIp = c.req.header('cf-connecting-ip') || 'anon';
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'auth_login',
+    actor: clientIp,
+    limit: 15,
+    windowSeconds: 60,
+  });
+  if (!rl.allowed) {
+    return c.redirect(
+      '/auth?error=' +
+        encodeURIComponent(`Thao tác quá nhanh. Vui lòng thử lại sau ${rl.retryAfterSeconds} giây.`)
+    );
+  }
+
+  const form = await c.req.parseBody();
+  const email = normalizeEmail(String(form.email || ''));
+  const password = String(form.password || '');
+  const mode = String(form.mode || 'login');
+  const displayName = String(form.display_name || '').trim();
+
+  if (!email.includes('@') || password.length < 6) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Email không hợp lệ hoặc mật khẩu dưới 6 ký tự.'));
+  }
+
+  if (mode === 'register') {
+    const exists = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+    if (exists) {
+      return c.redirect('/auth?error=' + encodeURIComponent('Email này đã được đăng ký.'));
+    }
+    const id = `usr-${crypto.randomUUID().slice(0, 12)}`;
+    const baseUser = email.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 18) || 'user';
+    const username = `${baseUser}_${crypto.randomUUID().slice(0, 4)}`;
+    const hash = await hashPassword(password);
+    const whitelisted = await resolveWhitelistedRole(c.env, email);
+    const role: UserRole = whitelisted || 'author';
+    if (displayName) {
+      if (displayName.length < 2) {
+        return c.redirect('/auth?error=' + encodeURIComponent('Tên người đăng cần ít nhất 2 ký tự.'));
+      }
+      const taken = await isCreatorNameTakenByOtherUser(c.env.DB, id, displayName);
+      if (taken) {
+        return c.redirect(
+          '/auth?error=' +
+            encodeURIComponent(`Tên người đăng "${displayName}" đã được tài khoản khác sử dụng. Vui lòng chọn tên khác.`)
+        );
+      }
+    }
+    const finalName = displayName
+      ? displayName
+      : await ensureUniqueInitialCreatorName(c.env.DB, id, baseUser);
+
+    await c.env.DB.prepare(
+      `INSERT INTO users (id, email, username, display_name, password_hash, role, is_verified)
+       VALUES (?, ?, ?, ?, ?, ?, 1)`
+    )
+      .bind(id, email, username, finalName, hash, role)
+      .run();
+
+    await c.env.DB.prepare('INSERT OR IGNORE INTO pseuds (id, user_id, name, is_default) VALUES (?, ?, ?, 1)')
+      .bind(`psd-${crypto.randomUUID().slice(0, 10)}`, id, finalName)
+      .run();
+
+    const newUser = {
+      id,
+      email,
+      username,
+      display_name: finalName,
+      role,
+      avatar_url: null,
+    };
+    await createSessionCookie(c, newUser);
+    await ensureDailyLoginNominationTicket(c.env.DB, newUser.id, { bypassL1Cache: true }).catch(() => {});
+    runBackground(c, sendWelcomeEmailIfEnabled(c.env, { email, displayName: finalName }));
+    runBackground(
+      c,
+      capturePostHogEvent(c.env, {
+        source: 'server',
+        event: 'user_registered',
+        user: newUser,
+        path: '/auth',
+        ip: c.req.header('cf-connecting-ip') || '',
+        userAgent: c.req.header('user-agent') || '',
+        properties: { auth_method: 'email_password' },
+      })
+    );
+    return c.redirect(isAdminRole(role) ? '/admin' : '/');
+  }
+
+  const row = await c.env.DB.prepare(
+    'SELECT id, email, username, display_name, password_hash, role, avatar_url, is_banned FROM users WHERE email = ? LIMIT 1'
+  )
+    .bind(email)
+    .first<{
+      id: string;
+      email: string;
+      username: string;
+      display_name: string;
+      password_hash: string | null;
+      role: UserRole;
+      avatar_url: string | null;
+      is_banned: number;
+    }>();
+
+  if (!row || row.is_banned || !(await verifyPassword(password, row.password_hash))) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Sai email hoặc mật khẩu.'));
+  }
+
+  const loggedInUser = {
+    id: row.id,
+    email: row.email,
+    username: row.username,
+    display_name: row.display_name,
+    role: row.role,
+    avatar_url: row.avatar_url,
+  };
+  await createSessionCookie(c, loggedInUser);
+  await ensureDailyLoginNominationTicket(c.env.DB, loggedInUser.id, { bypassL1Cache: true }).catch(() => {});
+  runBackground(
+    c,
+    capturePostHogEvent(c.env, {
+      source: 'server',
+      event: 'user_logged_in',
+      user: loggedInUser,
+      path: '/auth',
+      ip: c.req.header('cf-connecting-ip') || '',
+      userAgent: c.req.header('user-agent') || '',
+      properties: { auth_method: 'email_password' },
+    })
+  );
+  return c.redirect(isAdminRole(row.role) ? '/admin' : '/');
+});
+
+apiRoutes.post('/auth/logout', async (c) => {
+  clearSessionCookie(c);
+  const clerkCfg = await getClerkConfig(c.env).catch(() => null);
+  if (clerkCfg?.isReady) {
+    return c.redirect('/auth?clerk_signout=1');
+  }
+  return c.redirect('/');
+});
+
+// --- AUTH: Clerk JWT Session / Verified OAuth SignUp Exchange ---
+apiRoutes.post('/auth/clerk/exchange', async (c) => {
+  let token = '';
+  let signUpId = '';
+  try {
+    const body = (await c.req.json()) as { token?: string; signUpId?: string };
+    token = String(body.token || '').trim();
+    signUpId = String(body.signUpId || '').trim();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu phiên Clerk không hợp lệ.' }, 400);
+  }
+
+  if (!token && !signUpId) {
+    return c.json({ ok: false, error: 'Thiếu mã phiên đăng nhập Clerk.' }, 400);
+  }
+
+  try {
+    const { user, isNewUser } = token
+      ? await exchangeClerkTokenForOmniUser(c.env, token)
+      : await exchangeClerkVerifiedSignUpForOmniUser(c.env, signUpId);
+    await createSessionCookie(c, user);
+    await ensureDailyLoginNominationTicket(c.env.DB, user.id, { bypassL1Cache: true }).catch(() => {});
+    if (isNewUser) {
+      runBackground(c, sendWelcomeEmailIfEnabled(c.env, { email: user.email, displayName: user.display_name }));
+    }
+    runBackground(
+      c,
+      capturePostHogEvent(c.env, {
+        source: 'server',
+        event: isNewUser ? 'user_registered' : 'user_logged_in',
+        user,
+        path: '/auth',
+        ip: c.req.header('cf-connecting-ip') || '',
+        userAgent: c.req.header('user-agent') || '',
+        properties: { auth_method: 'clerk_oauth' },
+      })
+    );
+    return c.json({
+      ok: true,
+      redirectTo: isAdminRole(user.role) ? '/admin' : '/',
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Xác thực Clerk thất bại.';
+    return c.json({ ok: false, error: msg }, 401);
+  }
+});
+
+// --- AUTH: Forgot Password & Reset Password via Resend Email ---
+apiRoutes.post('/auth/forgot-password', async (c) => {
+  const clientIp = c.req.header('cf-connecting-ip') || 'anon';
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'forgot_pw',
+    actor: clientIp,
+    limit: 5,
+    windowSeconds: 300,
+  });
+  if (!rl.allowed) {
+    return c.redirect(
+      '/forgot-password?err=' +
+        encodeURIComponent(`Bạn đã gửi quá nhiều yêu cầu. Vui lòng đợi ${rl.retryAfterSeconds} giây.`)
+    );
+  }
+
+  const form = await c.req.parseBody();
+  const email = normalizeEmail(String(form.email || ''));
+  if (!email.includes('@')) {
+    return c.redirect('/forgot-password?err=' + encodeURIComponent('Vui lòng nhập địa chỉ email hợp lệ.'));
+  }
+
+  const res = await createAndSendPasswordResetEmail(c.env, email);
+  if (!res.ok) {
+    return c.redirect('/forgot-password?err=' + encodeURIComponent(res.userNotice));
+  }
+  return c.redirect('/forgot-password?msg=' + encodeURIComponent(res.userNotice));
+});
+
+apiRoutes.post('/auth/reset-password', async (c) => {
+  const form = await c.req.parseBody();
+  const token = String(form.token || '').trim();
+  const newPassword = String(form.new_password || '');
+  const confirmPassword = String(form.confirm_password || '');
+
+  if (newPassword.length < 6 || newPassword !== confirmPassword) {
+    return c.redirect(
+      `/reset-password?token=${encodeURIComponent(token)}&err=` +
+        encodeURIComponent('Mật khẩu mới phải từ 6 ký tự và hai ô mật khẩu phải trùng khớp.')
+    );
+  }
+
+  const verified = await verifyPasswordResetToken(c.env.DB, token);
+  if (!verified) {
+    return c.redirect(
+      '/forgot-password?err=' +
+        encodeURIComponent('Liên kết đặt lại mật khẩu đã hết hạn hoặc không hợp lệ. Vui lòng yêu cầu liên kết mới.')
+    );
+  }
+
+  const hashed = await hashPassword(newPassword);
+  await c.env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
+    .bind(hashed, verified.user_id)
+    .run();
+  await markPasswordResetTokenUsed(c.env.DB, verified.id, verified.user_id);
+
+  return c.redirect(
+    '/auth?msg=' + encodeURIComponent('Đã đặt lại mật khẩu mới thành công! Bạn có thể đăng nhập ngay bên dưới.')
+  );
+});
+
+// --- STORIES & CHAPTERS ---
+apiRoutes.post('/stories', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+
+  const body = await c.req.parseBody();
+  const title = String(body.title || '').trim();
+  const summary = String(body.summary || '').trim();
+  const workType = normalizeWorkType(String(body.work_type || 'original'));
+  if (!title) {
+    return c.redirect(getStudioHrefByWorkType(workType) + '?msg=' + encodeURIComponent('Vui lòng nhập tên truyện.'));
+  }
+
+  let coverR2Key: string | null = null;
+  let coverUrl: string | null = null;
+  const coverFile = body.cover;
+  if (coverFile instanceof File && coverFile.size > 0) {
+    const uploaded = await uploadImageToR2(c.env, coverFile, 'covers');
+    coverR2Key = uploaded.key;
+    coverUrl = uploaded.url;
+  }
+
+  let resolvedPseudId = String(body.pseud_id || '') || null;
+  const creatorAlias = String(body.translator_name || body.converter_name || '').trim();
+  if ((workType === 'convert' || workType === 'translated') && creatorAlias.length >= 2) {
+    try {
+      resolvedPseudId = await resolveOrCreateUserPseudByName(c.env.DB, user.id, creatorAlias, 'Người đăng');
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Tên người đăng không hợp lệ.';
+      return c.redirect(getStudioHrefByWorkType(workType) + '?err=' + encodeURIComponent(errMsg));
+    }
+  }
+
+  const created = await createStory(c.env.DB, {
+    authorId: user.id,
+    pseudId: resolvedPseudId,
+    title,
+    summary,
+    categoryId: String(body.category_id || '') || null,
+    rating: (String(body.rating || 'G') as StoryRow['rating']) || 'G',
+    status: 'ongoing',
+    workType,
+    audience: body.audience ? normalizeAudience(String(body.audience)) : undefined,
+    originalAuthor: String(body.original_author || ''),
+    sourceUrl: String(body.source_url || ''),
+    coverR2Key,
+    coverUrl,
+    tagsRaw: String(body.tags || ''),
+  });
+
+  runBackground(c, invalidateOmniRedisCache(c.env));
+  runBackground(c, syncSingleStoryToPinecone(c.env, created.id));
+  runBackground(
+    c,
+    capturePostHogEvent(c.env, {
+      source: 'server',
+      event: 'story_created',
+      user,
+      path: `/story/${created.slug}`,
+      ip: c.req.header('cf-connecting-ip') || '',
+      userAgent: c.req.header('user-agent') || '',
+      properties: { story_id: created.id, story_slug: created.slug, title, work_type: workType },
+    })
+  );
+
+  return c.redirect(`/story/${created.slug}`);
+});
+
+apiRoutes.post('/chapters', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+
+  const body = await c.req.parseBody();
+  const storyId = String(body.story_id || '');
+  const title = String(body.title || '').trim();
+  const contentMd = String(body.content_md || '').trim();
+
+  const allowed = await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role));
+  if (!allowed) {
+    return c.json({ error: 'Bạn không có quyền đăng chương cho truyện này.' }, 403);
+  }
+
+  const isDraft = body.is_draft === '1' || body.is_draft === 'on';
+  const created = await publishChapter(c.env, {
+    storyId,
+    title,
+    contentMd,
+    authorNoteTop: String(body.author_note_top || ''),
+    isVip: body.is_vip === '1' || body.is_vip === 'on',
+    isPublished: !isDraft,
+  });
+
+  const chapterPassword = String(body.chapter_password || '').trim();
+  if (chapterPassword) {
+    await setChapterPassword(c.env, created.id, chapterPassword);
+  }
+
+  if (isDraft) {
+    const redirectTo = String(body.redirect_to || '');
+    return c.redirect(redirectTo || `/studio/story/${storyId}?msg=` + encodeURIComponent('Đã lưu chương mới ở chế độ Bản nháp (ẩn).'));
+  }
+
+  const storyRow = await c.env.DB.prepare('SELECT title FROM stories WHERE id = ? LIMIT 1')
+    .bind(storyId)
+    .first<{ title: string }>();
+  if (storyRow) {
+    runBackground(
+      c,
+      sendNewChapterFollowerEmailsIfEnabled(c.env, {
+        storyId,
+        storySlug: created.storySlug,
+        storyTitle: storyRow.title,
+        chapterNumber: created.chapterNumber,
+        chapterTitle: title,
+      })
+    );
+  }
+
+  runBackground(c, invalidateOmniRedisCache(c.env));
+  runBackground(
+    c,
+    capturePostHogEvent(c.env, {
+      source: 'server',
+      event: 'chapter_published',
+      user,
+      path: `/story/${created.storySlug}/chapter/${created.chapterNumber}`,
+      ip: c.req.header('cf-connecting-ip') || '',
+      userAgent: c.req.header('user-agent') || '',
+      properties: {
+        story_id: storyId,
+        story_slug: created.storySlug,
+        chapter_id: created.id,
+        chapter_number: created.chapterNumber,
+      },
+    })
+  );
+
+  if (created.chapterNumber === 1) {
+    runBackground(c, syncSingleStoryToPinecone(c.env, storyId));
+  }
+  const redirectTo = String(body.redirect_to || '');
+  return c.redirect(redirectTo || `/story/${created.storySlug}/chapter/${created.chapterNumber}`);
+});
+
+// --- AUTHOR / CO-AUTHOR STORY & CHAPTER MANAGEMENT (Update / Delete Story, Update Chapter) ---
+apiRoutes.post('/stories/:id/update', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const storyId = c.req.param('id');
+
+  const allowed = await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role));
+  if (!allowed) {
+    return c.json({ error: 'Bạn không có quyền chỉnh sửa tác phẩm này.' }, 403);
+  }
+
+  const body = await c.req.parseBody();
+  const title = String(body.title || '').trim();
+  const summary = String(body.summary || '').trim();
+  if (!title) {
+    return c.redirect(`/studio/story/${storyId}?err=` + encodeURIComponent('Tên truyện không được để trống.'));
+  }
+
+  let newCoverR2Key: string | null | undefined = undefined;
+  let newCoverUrl: string | null | undefined = undefined;
+  const coverFile = body.cover;
+  if (coverFile instanceof File && coverFile.size > 0) {
+    try {
+      const uploaded = await uploadImageToR2(c.env, coverFile, 'covers');
+      newCoverR2Key = uploaded.key;
+      newCoverUrl = uploaded.url;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi tải ảnh bìa mới.';
+      return c.redirect(`/studio/story/${storyId}?err=` + encodeURIComponent(msg));
+    }
+  }
+
+  const workType = normalizeWorkType(String(body.work_type || 'original'));
+  let resolvedPseudId = String(body.pseud_id || '') || null;
+  const creatorAlias = String(body.translator_name || body.converter_name || '').trim();
+  if ((workType === 'convert' || workType === 'translated') && creatorAlias.length >= 2) {
+    try {
+      resolvedPseudId = await resolveOrCreateUserPseudByName(c.env.DB, user.id, creatorAlias, 'Người đăng');
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Tên người đăng không hợp lệ.';
+      return c.redirect(`/studio/story/${storyId}?err=` + encodeURIComponent(errMsg));
+    }
+  }
+
+  try {
+    await updateStoryDetails(c.env, storyId, {
+      title,
+      updateSlug: body.update_slug === '1' || body.update_slug === 'on',
+      summary,
+      categoryId: String(body.category_id || '') || null,
+      rating: (String(body.rating || 'G') as StoryRow['rating']) || 'G',
+      status: (String(body.status || 'ongoing') as StoryRow['status']) || 'ongoing',
+      workType,
+      audience: normalizeAudience(String(body.audience || 'male')),
+      pseudId: resolvedPseudId,
+      originalAuthor: String(body.original_author || ''),
+      sourceUrl: String(body.source_url || ''),
+      isPublished: String(body.is_published ?? '1') !== '0',
+      newCoverR2Key,
+      newCoverUrl,
+      removeCover: body.remove_cover === '1' || body.remove_cover === 'on',
+      tagsRaw: String(body.tags ?? ''),
+    });
+
+    runBackground(c, invalidateOmniRedisCache(c.env));
+    runBackground(c, syncSingleStoryToPinecone(c.env, storyId));
+    return c.redirect(
+      `/studio/story/${storyId}?msg=` + encodeURIComponent('Đã lưu thay đổi thông tin tác phẩm thành công!')
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Không thể cập nhật tác phẩm.';
+    return c.redirect(`/studio/story/${storyId}?err=` + encodeURIComponent(msg));
+  }
+});
+
+apiRoutes.post('/stories/:id/delete', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const storyId = c.req.param('id');
+
+  const story = await c.env.DB.prepare('SELECT id, author_id, title, work_type FROM stories WHERE id = ? LIMIT 1')
+    .bind(storyId)
+    .first<{ id: string; author_id: string; title: string; work_type?: string }>();
+  if (!story) {
+    return c.redirect('/studio?msg=' + encodeURIComponent('Không tìm thấy tác phẩm cần xóa.'));
+  }
+
+  // Only primary author (owner) or Admin can permanently delete an entire story
+  if (story.author_id !== user.id && !isAdminRole(user.role)) {
+    return c.json({ error: 'Chỉ chủ sở hữu tác phẩm hoặc Quản trị viên mới có quyền xóa vĩnh viễn truyện.' }, 403);
+  }
+
+  const deleted = await deleteStoryAndAssets(c.env, storyId);
+  runBackground(c, deleteStoryFromPinecone(c.env, storyId));
+  runBackground(c, invalidateOmniRedisCache(c.env));
+  if (isAdminRole(user.role) && story.author_id !== user.id) {
+    await writeAuditLog(c.env.DB, user.email, 'story_delete', storyId, story.title);
+  }
+
+  const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+  const customRedirect = String(form.redirect_to || '');
+  if (customRedirect) return c.redirect(customRedirect);
+
+  const dest = getStudioHrefByWorkType(deleted?.workType);
+  return c.redirect(`${dest}?msg=` + encodeURIComponent(`Đã xóa vĩnh viễn tác phẩm "${story.title}".`));
+});
+
+apiRoutes.post('/chapters/:id/update', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const chapterId = c.req.param('id');
+
+  const ch = await c.env.DB.prepare('SELECT id, story_id FROM chapters WHERE id = ? LIMIT 1')
+    .bind(chapterId)
+    .first<{ id: string; story_id: string }>();
+  if (!ch) return c.text('Không tìm thấy chương.', 404);
+
+  const allowed = await canEditStory(c.env.DB, ch.story_id, user.id, isAdminRole(user.role));
+  if (!allowed) {
+    return c.json({ error: 'Bạn không có quyền chỉnh sửa chương này.' }, 403);
+  }
+
+  const body = await c.req.parseBody();
+  const isDraft = body.is_draft === '1' || body.is_draft === 'on' || String(body.is_published || '1') === '0';
+
+  try {
+    const updated = await updateChapterDetails(c.env, chapterId, {
+      chapterNumber: Number(body.chapter_number),
+      title: String(body.title || ''),
+      contentMd: String(body.content_md || ''),
+      authorNoteTop: String(body.author_note_top || ''),
+      authorNoteBottom: String(body.author_note_bottom || ''),
+      isVip: body.is_vip === '1' || body.is_vip === 'on',
+      isPublished: !isDraft,
+    });
+
+    const clearPassword = body.clear_password === '1' || body.clear_password === 'on';
+    const newPassword = String(body.chapter_password || '').trim();
+    if (clearPassword) {
+      await setChapterPassword(c.env, chapterId, '');
+    } else if (newPassword) {
+      await setChapterPassword(c.env, chapterId, newPassword);
+    }
+
+    const settings = await getViewSettings(c.env.DB, true);
+    if (settings.story_views_sync_mode === 'recalculate_sum') {
+      await syncStoryViewsFromChapters(c.env.DB, updated.storyId);
+    }
+
+    const feedbackId = String(body.feedback_id || '').trim();
+    if (feedbackId) {
+      await resolveFeedbackTicket(c.env.DB, {
+        id: feedbackId,
+        status: 'resolved',
+        resolvedBy: user.email,
+        adminNote: `Đã chỉnh sửa Chương ${updated.chapterNumber}`,
+      }).catch(() => {});
+    }
+
+    const afterAction = String(body.after_action || 'stay');
+    if (afterAction === 'read' && updated.isPublished) {
+      return c.redirect(`/story/${updated.storySlug}/chapter/${updated.chapterNumber}`);
+    }
+    if (afterAction === 'manage_story') {
+      return c.redirect(
+        `/studio/story/${updated.storyId}?msg=` +
+          encodeURIComponent(`Đã cập nhật Chương ${updated.chapterNumber} thành công!`)
+      );
+    }
+    return c.redirect(
+      `/studio/chapter/${chapterId}?msg=` +
+        encodeURIComponent(
+          feedbackId
+            ? `Đã lưu Chương ${updated.chapterNumber} và tự động đóng phiếu báo lỗi #${feedbackId}!`
+            : `Đã lưu chỉnh sửa Chương ${updated.chapterNumber} thành công!`
+        )
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi cập nhật chương.';
+    return c.redirect(`/studio/chapter/${chapterId}?err=` + encodeURIComponent(msg));
+  }
+});
+
+// --- VALID VIEW TRACKING (Browser Trigger + sendBeacon/Fetch + Anti-Cheat + Cooldown + Batch Buffer) ---
+apiRoutes.post('/chapters/:id/view', async (c) => {
+  const chapterId = c.req.param('id');
+  let payload: ChapterViewPayload = {};
+  try {
+    const raw = await c.req.text();
+    payload = (raw ? JSON.parse(raw) : {}) as ChapterViewPayload;
+  } catch {
+    return c.json({ counted: false, reason: 'invalid_payload', message: 'Dữ liệu JSON không hợp lệ.' }, 400);
+  }
+
+  const result = await processChapterView(c, chapterId, payload);
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) {
+    return c.json(
+      user && result.nomination ? { ok: true, nomination: result.nomination } : { ok: true },
+      200
+    );
+  }
+  return c.json(result, 200);
+});
+
+// --- OFFLINE 50-CHAPTER DOWNLOAD PACK (With Signed Offline Sync Token) ---
+apiRoutes.get('/stories/:slug/offline-pack', async (c) => {
+  const slug = c.req.param('slug');
+  const user = c.get('user');
+  const from = Number(c.req.query('from') || '1');
+  const limit = Number(c.req.query('limit') || '50');
+
+  const pack = await buildOfflineStoryPack(c.env, slug, user, from, limit);
+  if (!pack) {
+    return c.json({ error: 'Không tìm thấy truyện để tải đọc offline.' }, 404);
+  }
+  return c.json(pack, 200);
+});
+
+// --- LIGHTWEIGHT STORY TABLE OF CONTENTS (MỤC LỤC) FOR READER DRAWER (EDGE-CACHED) ---
+apiRoutes.get('/stories/:slug/toc', async (c) => {
+  const slug = c.req.param('slug');
+  const user = c.get('user');
+  const story = await c.env.DB.prepare(
+    'SELECT id, slug, title, author_id, is_published, chapter_count, updated_at FROM stories WHERE slug = ? LIMIT 1'
+  )
+    .bind(slug)
+    .first<{
+      id: string;
+      slug: string;
+      title: string;
+      author_id: string;
+      is_published: number;
+      chapter_count: number;
+      updated_at: string;
+    }>();
+  if (!story) {
+    return c.json({ error: 'Không tìm thấy truyện.' }, 404);
+  }
+
+  const canManage = user ? await canEditStory(c.env.DB, story.id, user.id, isAdminRole(user.role)) : false;
+  if (!story.is_published && !canManage) {
+    return c.json({ error: 'Tác phẩm đang tạm ẩn.' }, 404);
+  }
+
+  const cache = (caches as unknown as { default?: Cache }).default;
+  const verKey = encodeURIComponent(`${story.chapter_count || 0}-${story.updated_at || ''}`);
+  const baseCacheReq = new Request(
+    `https://toc-cache.omninovel.internal/story/${story.id}/v/${verKey}/m/${canManage ? 1 : 0}`
+  );
+
+  type RawTocRow = { id: string; chapter_number: number; title: string; is_published: number; is_vip: number };
+  let rawChapters: RawTocRow[] | null = null;
+
+  if (cache) {
+    const hit = await cache.match(baseCacheReq).catch(() => undefined);
+    if (hit) {
+      if (!user && story.is_published && !canManage) {
+        const guestBody = await hit.text();
+        const parsed = JSON.parse(guestBody) as RawTocRow[];
+        const chapters = parsed.map((ch) => ({
+          n: ch.chapter_number,
+          t: ch.title,
+          r: 0,
+          v: ch.is_vip ? 1 : 0,
+          h: 0,
+        }));
+        return c.json(
+          { slug: story.slug, title: story.title, total: chapters.length, chapters },
+          200,
+          { 'Cache-Control': 'public, max-age=300' }
+        );
+      }
+      rawChapters = (await hit.json().catch(() => null)) as RawTocRow[] | null;
+    }
+  }
+
+  if (!rawChapters && !canManage && c.env.MEDIA_BUCKET) {
+    const r2Toc = await c.env.MEDIA_BUCKET.get(r2TocObjectKey(story.id)).catch(() => null);
+    if (r2Toc) {
+      try {
+        const jsonStr = await gunzipToUtf8(await r2Toc.arrayBuffer());
+        const parsed = JSON.parse(jsonStr) as {
+          chapters?: { id?: string; n: number; t: string; v?: number; h?: number }[];
+        };
+        if (Array.isArray(parsed.chapters)) {
+          rawChapters = parsed.chapters.map((it) => ({
+            id: it.id || '',
+            chapter_number: it.n,
+            title: it.t,
+            is_published: it.h ? 0 : 1,
+            is_vip: it.v ? 1 : 0,
+          }));
+        }
+      } catch {}
+    }
+  }
+
+  const [chaptersRes, readsRes] = await Promise.all([
+    rawChapters
+      ? Promise.resolve({ results: rawChapters })
+      : c.env.DB.prepare(
+          canManage
+            ? 'SELECT id, chapter_number, title, is_published, is_vip FROM chapters WHERE story_id = ? ORDER BY chapter_number ASC'
+            : 'SELECT id, chapter_number, title, is_published, is_vip FROM chapters WHERE story_id = ? AND is_published = 1 ORDER BY chapter_number ASC'
+        )
+          .bind(story.id)
+          .all<RawTocRow>(),
+    user
+      ? c.env.DB.prepare('SELECT chapter_id FROM chapter_reads WHERE user_id = ? AND story_id = ?')
+          .bind(user.id, story.id)
+          .all<{ chapter_id: string }>()
+      : Promise.resolve({ results: [] as { chapter_id: string }[] }),
+  ]);
+
+  const list = chaptersRes.results || [];
+  if (!rawChapters && cache) {
+    c.executionCtx.waitUntil(
+      cache
+        .put(
+          baseCacheReq,
+          new Response(JSON.stringify(list), {
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=600',
+            },
+          })
+        )
+        .catch(() => {})
+    );
+  }
+
+  const readSet = new Set((readsRes.results || []).map((r) => r.chapter_id));
+  const chapters = list.map((ch) => ({
+    n: ch.chapter_number,
+    t: ch.title,
+    r: readSet.has(ch.id) ? 1 : 0,
+    v: ch.is_vip ? 1 : 0,
+    h: ch.is_published ? 0 : 1,
+  }));
+
+  return c.json(
+    { slug: story.slug, title: story.title, total: chapters.length, chapters },
+    200,
+    !user && story.is_published && !canManage ? { 'Cache-Control': 'public, max-age=300' } : undefined
+  );
+});
+
+// --- ZERO-CPU 10-CHAPTER GZIP BLOB PACK PASSTHROUGH (Content-Encoding: gzip -> Browser auto-gunzip + IndexedDB cache) ---
+apiRoutes.get('/stories/:storyId/chapter-pack/:packIndex', async (c) => {
+  const storyId = c.req.param('storyId');
+  const packIndex = Number(c.req.param('packIndex'));
+  if (!storyId || !Number.isInteger(packIndex) || packIndex < 0 || packIndex > 10000) {
+    return c.json({ error: 'Chỉ số gói chương không hợp lệ.' }, 400);
+  }
+
+  let pack = await readRawChapterPackGzipBlob(c.env, storyId, packIndex);
+  if (!pack) {
+    // Lazy self-heal: if public chapters exist in this 10-chapter window, build Gzip BLOB pack on first access
+    const story = await c.env.DB.prepare('SELECT id, is_published, rating FROM stories WHERE id = ? LIMIT 1')
+      .bind(storyId)
+      .first<{ id: string; is_published: number; rating: string }>();
+    if (!story || !story.is_published) {
+      return c.json({ error: 'Không tìm thấy tác phẩm.' }, 404);
+    }
+    const built = await rebuildChapterPack(c.env, storyId, packIndex, { purgePlainAfterPack: true });
+    if (built.packedChapters > 0) {
+      pack = await readRawChapterPackGzipBlob(c.env, storyId, packIndex);
+    }
+  }
+
+  if (!pack) {
+    return c.json({ error: 'Gói chương chưa có chương công khai hoặc cần mở khóa riêng.' }, 404);
+  }
+
+  const { startChapter, endChapter } = computePackRange(packIndex);
+  const packViewToken = await createChapterPackViewToken(c.env, storyId, startChapter, endChapter);
+  const etag = `W/"cp-${storyId}-${packIndex}-${pack.compressedBytes}-${pack.chapterCount}"`;
+
+  if (c.req.header('if-none-match') === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        'X-Omni-Pack-Token': packViewToken,
+      },
+    });
+  }
+
+  // Stream raw Gzip binary bytes directly from D1 BLOB with Content-Encoding: gzip + encodeBody: 'manual'
+  // (`encodeBody: 'manual'` tells Cloudflare Workers runtime NOT to re-compress the already-gzipped bytes -> 0ms CPU!)
+  const rawBody = pack.gzipBytes.buffer.slice(
+    pack.gzipBytes.byteOffset,
+    pack.gzipBytes.byteOffset + pack.gzipBytes.byteLength
+  ) as ArrayBuffer;
+
+  return new Response(rawBody, {
+    status: 200,
+    encodeBody: 'manual',
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Encoding': 'gzip',
+      'Content-Length': String(rawBody.byteLength),
+      'Cache-Control': 'private, max-age=300',
+      ETag: etag,
+      'X-Omni-Pack-Token': packViewToken,
+      'X-Omni-Pack-Range': `${pack.startChapter}-${pack.endChapter}`,
+      'X-Omni-Pack-Count': String(pack.chapterCount),
+    },
+  } as ResponseInit);
+});
+
+// --- OFFLINE READING BATCH VIEW SYNC ---
+apiRoutes.post('/chapters/views/sync', async (c) => {
+  let body: { entries?: OfflineViewEntry[]; deviceId?: string; offlineToken?: string } = {};
+  try {
+    const raw = await c.req.text();
+    body = (raw ? JSON.parse(raw) : {}) as {
+      entries?: OfflineViewEntry[];
+      deviceId?: string;
+      offlineToken?: string;
+    };
+  } catch {
+    return c.json({ accepted: 0, skipped: 0, error: 'Dữ liệu đồng bộ offline không hợp lệ.' }, 400);
+  }
+
+  const entries = Array.isArray(body.entries) ? body.entries : [];
+  if (entries.length === 0) {
+    return c.json({ accepted: 0, skipped: 0, details: [] });
+  }
+  const result = await syncOfflineChapterViews(c, entries, {
+    deviceId: body.deviceId,
+    offlineToken: body.offlineToken,
+  });
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) {
+    return c.json(
+      user && result.nominationTicketsAwarded
+        ? { ok: true, nominationTicketsAwarded: result.nominationTicketsAwarded }
+        : { ok: true }
+    );
+  }
+  return c.json(result);
+});
+
+// --- CHAPTER HIDE / SHOW / DELETE (Respects story_views_sync_mode: independent vs recalculate_sum) ---
+apiRoutes.post('/chapters/:id/toggle-publish', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const chapterId = c.req.param('id');
+
+  const ch = await c.env.DB.prepare('SELECT story_id FROM chapters WHERE id = ? LIMIT 1')
+    .bind(chapterId)
+    .first<{ story_id: string }>();
+  if (!ch) return c.text('Không tìm thấy chương.', 404);
+
+  const allowed = await canEditStory(c.env.DB, ch.story_id, user.id, isAdminRole(user.role));
+  if (!allowed) return c.json({ error: 'Bạn không có quyền ẩn/hiện chương này.' }, 403);
+
+  const updated = await toggleChapterPublishState(c.env, chapterId);
+  if (!updated) return c.text('Không tìm thấy chương.', 404);
+  await invalidateStoryEpubCache(c.env, updated.storyId);
+  runBackground(c, invalidateOmniRedisCache(c.env));
+
+  const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+  const redirectTo = String(form.redirect_to || '');
+  return c.redirect(redirectTo || `/story/${updated.storySlug}`);
+});
+
+apiRoutes.post('/chapters/:id/delete', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const chapterId = c.req.param('id');
+
+  const ch = await c.env.DB.prepare('SELECT story_id FROM chapters WHERE id = ? LIMIT 1')
+    .bind(chapterId)
+    .first<{ story_id: string }>();
+  if (!ch) return c.text('Không tìm thấy chương.', 404);
+
+  const allowed = await canEditStory(c.env.DB, ch.story_id, user.id, isAdminRole(user.role));
+  if (!allowed) return c.json({ error: 'Bạn không có quyền xóa chương này.' }, 403);
+
+  const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
+  const redirectTo = String(form.redirect_to || '');
+
+  const deleted = await deleteChapterById(c.env, chapterId);
+  if (!deleted) return c.text('Không tìm thấy chương.', 404);
+  await invalidateStoryEpubCache(c.env, deleted.storyId);
+  runBackground(c, invalidateOmniRedisCache(c.env));
+
+  if (redirectTo) return c.redirect(redirectTo);
+  return c.redirect(`/story/${deleted.storySlug}`);
+});
+
+// --- ADMIN: VIEW COUNTING, BATCH FLUSH & ANTI-CHEAT SETTINGS ---
+apiRoutes.post('/admin/views/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  await updateViewSettings(c.env.DB, {
+    min_read_seconds: Number(form.min_read_seconds),
+    min_scroll_percent: Number(form.min_scroll_percent),
+    cooldown_seconds: Number(form.cooldown_minutes) * 60,
+    cooldown_mode: String(form.cooldown_mode) === 'end_of_day' ? 'end_of_day' : 'fixed',
+    min_chapter_words: Number(form.min_chapter_words),
+    batch_mode: String(form.batch_mode) === 'direct' ? 'direct' : 'buffered',
+    batch_flush_interval_seconds: Number(form.batch_flush_minutes) * 60,
+    story_views_sync_mode: String(form.story_views_sync_mode) === 'recalculate_sum' ? 'recalculate_sum' : 'independent',
+    velocity_limit_2m: Number(form.velocity_limit_2m),
+    subnet_velocity_limit_2m: Number(form.subnet_velocity_limit_2m || 60),
+  });
+  await writeAuditLog(c.env.DB, user.email, 'view_settings_update', 'view_settings', 'Cập nhật cấu hình tính lượt đọc & chống gian lận');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình tính lượt đọc & Anti-Cheat!'));
+});
+
+apiRoutes.post('/admin/views/flush', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await flushPendingViews(c.env);
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'views_batch_flush',
+    'pending_view_events',
+    `Đồng bộ ${res.flushedViews} lượt đọc (${res.chaptersUpdated} chương, ${res.storiesUpdated} truyện), hủy ${res.rejectedViews} lượt gian lận`
+  );
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(
+        `Đã đồng bộ lô lượt đọc: +${res.flushedViews} hợp lệ (${res.chaptersUpdated} chương), hủy ${res.rejectedViews} lượt nghi vấn gian lận.`
+      )
+  );
+});
+
+apiRoutes.post('/admin/views/recalculate-all', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const count = await recalculateAllStoryViews(c.env.DB);
+  runBackground(c, invalidateOmniRedisCache(c.env));
+  await writeAuditLog(c.env.DB, user.email, 'views_recalculate_sum', 'stories', `Đồng bộ lại tổng lượt đọc theo SUM(chapters.views) cho ${count} truyện`);
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`Đã đồng bộ lại tổng lượt đọc ngoài bìa theo SUM(chapters.views) cho ${count} tác phẩm.`)
+  );
+});
+
+// --- INTERCONNECTED READER ENGAGEMENT (Kudos / Follow / Bookmark) ---
+apiRoutes.post('/stories/:id/kudos', async (c) => {
+  const storyId = c.req.param('id');
+  const user = c.get('user');
+  const actorKey = user ? `u:${user.id}` : `ip:${c.req.header('cf-connecting-ip') || 'guest'}`;
+
+  const existing = await c.env.DB.prepare(
+    'SELECT 1 FROM story_kudos WHERE story_id = ? AND actor_key = ? LIMIT 1'
+  )
+    .bind(storyId, actorKey)
+    .first();
+
+  let active = false;
+  if (existing) {
+    await c.env.DB.batch([
+      c.env.DB.prepare('DELETE FROM story_kudos WHERE story_id = ? AND actor_key = ?').bind(storyId, actorKey),
+      c.env.DB.prepare('UPDATE stories SET kudos_count = MAX(0, kudos_count - 1) WHERE id = ?').bind(storyId),
+    ]);
+    active = false;
+  } else {
+    await c.env.DB.batch([
+      c.env.DB.prepare('INSERT INTO story_kudos (story_id, actor_key, user_id) VALUES (?, ?, ?)').bind(
+        storyId,
+        actorKey,
+        user?.id || null
+      ),
+      c.env.DB.prepare('UPDATE stories SET kudos_count = kudos_count + 1 WHERE id = ?').bind(storyId),
+    ]);
+    active = true;
+  }
+
+  const row = await c.env.DB.prepare('SELECT kudos_count FROM stories WHERE id = ?')
+    .bind(storyId)
+    .first<{ kudos_count: number }>();
+  return c.json({ active, count: row?.kudos_count || 0 });
+});
+
+apiRoutes.post('/stories/:id/follow', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Vui lòng đăng nhập.' }, 401);
+  const storyId = c.req.param('id');
+
+  const existing = await c.env.DB.prepare(
+    "SELECT 1 FROM follows WHERE user_id = ? AND target_type = 'story' AND target_id = ? LIMIT 1"
+  )
+    .bind(user.id, storyId)
+    .first();
+
+  let active = false;
+  if (existing) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM follows WHERE user_id = ? AND target_type = 'story' AND target_id = ?").bind(
+        user.id,
+        storyId
+      ),
+      c.env.DB.prepare('UPDATE stories SET follows_count = MAX(0, follows_count - 1) WHERE id = ?').bind(storyId),
+    ]);
+    active = false;
+  } else {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        "INSERT INTO follows (user_id, target_type, target_id, notify_updates) VALUES (?, 'story', ?, 1)"
+      ).bind(user.id, storyId),
+      c.env.DB.prepare('UPDATE stories SET follows_count = follows_count + 1 WHERE id = ?').bind(storyId),
+    ]);
+    active = true;
+  }
+
+  const row = await c.env.DB.prepare('SELECT follows_count FROM stories WHERE id = ?')
+    .bind(storyId)
+    .first<{ follows_count: number }>();
+  return c.json({ active, count: row?.follows_count || 0 });
+});
+
+apiRoutes.post('/follows/:storyId/toggle-notify', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const storyId = c.req.param('storyId');
+
+  await c.env.DB.prepare(
+    `UPDATE follows
+     SET notify_updates = CASE WHEN notify_updates = 1 THEN 0 ELSE 1 END
+     WHERE user_id = ? AND target_type = 'story' AND target_id = ?`
+  )
+    .bind(user.id, storyId)
+    .run();
+
+  return c.redirect('/library?msg=' + encodeURIComponent('Đã cập nhật cài đặt nhận thông báo chương mới qua Email.'));
+});
+
+apiRoutes.post('/stories/:id/bookmark', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Vui lòng đăng nhập.' }, 401);
+  const storyId = c.req.param('id');
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM bookmarks WHERE user_id = ? AND story_id = ? LIMIT 1'
+  )
+    .bind(user.id, storyId)
+    .first();
+
+  let active = false;
+  if (existing) {
+    await c.env.DB.batch([
+      c.env.DB.prepare('DELETE FROM bookmarks WHERE user_id = ? AND story_id = ?').bind(user.id, storyId),
+      c.env.DB.prepare('UPDATE stories SET bookmarks_count = MAX(0, bookmarks_count - 1) WHERE id = ?').bind(storyId),
+    ]);
+    active = false;
+  } else {
+    await c.env.DB.batch([
+      c.env.DB.prepare('INSERT INTO bookmarks (id, user_id, story_id) VALUES (?, ?, ?)').bind(
+        `bmk-${crypto.randomUUID().slice(0, 10)}`,
+        user.id,
+        storyId
+      ),
+      c.env.DB.prepare('UPDATE stories SET bookmarks_count = bookmarks_count + 1 WHERE id = ?').bind(storyId),
+    ]);
+    active = true;
+  }
+
+  const row = await c.env.DB.prepare('SELECT bookmarks_count FROM stories WHERE id = ?')
+    .bind(storyId)
+    .first<{ bookmarks_count: number }>();
+  return c.json({ active, count: row?.bookmarks_count || 0 });
+});
+
+// --- PHIẾU ĐỀ CỬ (FREE DAILY NOMINATION TICKETS & STORY NOMINATION) ---
+apiRoutes.get('/nominations/me', async (c) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Vui lòng đăng nhập để xem Ví Phiếu Đề Cử.', requireAuth: true }, 401);
+  }
+  const status = await getUserNominationStatus(c.env.DB, user.id);
+  return c.json({ status });
+});
+
+apiRoutes.get('/stories/:id/nominations', async (c) => {
+  const storyId = c.req.param('id');
+  const limit = Math.min(Math.max(Number(c.req.query('limit')) || 10, 1), 30);
+  const recent = await listRecentStoryNominations(c.env.DB, storyId, limit);
+  return c.json({ nominations: recent });
+});
+
+apiRoutes.post('/stories/:id/nominate', async (c) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Vui lòng đăng nhập để dùng Phiếu Đề Cử.', requireAuth: true }, 401);
+  }
+
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'nominate_story',
+    actor: user.id,
+    limit: 20,
+    windowSeconds: 60,
+  });
+  if (!rl.allowed) {
+    return c.json({ error: `Bạn thao tác quá nhanh. Vui lòng đợi ${rl.retryAfterSeconds} giây.` }, 429);
+  }
+
+  const storyId = c.req.param('id');
+  const contentType = c.req.header('content-type') || '';
+  let payload: Record<string, unknown> = {};
+  if (contentType.includes('application/json')) {
+    payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  } else {
+    payload = (await c.req.parseBody().catch(() => ({}))) as Record<string, unknown>;
+  }
+
+  const ticketCount = Math.max(1, Math.floor(Number(payload.ticket_count ?? payload.tickets ?? 1) || 1));
+  const note = String(payload.note || '').trim();
+
+  try {
+    const res = await nominateStoryWithTickets(c.env.DB, {
+      userId: user.id,
+      userDisplayName: user.display_name,
+      storyId,
+      ticketCount,
+      note,
+    });
+
+    runBackground(c, invalidateOmniRedisCache(c.env));
+    runBackground(
+      c,
+      capturePostHogEvent(c.env, {
+        source: 'server',
+        event: 'story_nominated',
+        user,
+        path: `/story/${storyId}`,
+        ip: c.req.header('cf-connecting-ip') || '',
+        userAgent: c.req.header('user-agent') || '',
+        properties: { story_id: storyId, ticket_count: res.ticketCount },
+      })
+    );
+
+    const recent = await listRecentStoryNominations(c.env.DB, storyId, 10);
+    return c.json({
+      ok: true,
+      ticketCount: res.ticketCount,
+      balance: res.balance,
+      storyNominationsCount: res.storyNominationsCount,
+      recent,
+      message: `Đã gửi thành công ${res.ticketCount} Phiếu Đề Cử!`,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Không thể gửi Phiếu Đề Cử lúc này.';
+    return c.json({ error: msg }, 400);
+  }
+});
+
+// --- ADMIN: Multi-Gmail Admin Whitelist & Feature Flags ---
+apiRoutes.post('/admin/whitelist', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const email = normalizeEmail(String(form.email || ''));
+  const role = String(form.role || 'admin') as 'admin' | 'super_admin' | 'moderator';
+  const note = String(form.note || '').trim();
+
+  if (!email.includes('@')) {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Email không hợp lệ.'));
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO admin_whitelist (email, role, note, added_by_email)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET role = excluded.role, note = excluded.note`
+  )
+    .bind(email, role, note, user.email)
+    .run();
+
+  // Immediately upgrade existing account if already registered
+  await c.env.DB.prepare("UPDATE users SET role = ?, updated_at = datetime('now') WHERE email = ?")
+    .bind(role, email)
+    .run();
+
+  return c.redirect('/admin?msg=' + encodeURIComponent(`Đã cấp quyền ${role} cho Gmail ${email}.`));
+});
+
+apiRoutes.post('/admin/whitelist/remove', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const email = normalizeEmail(String(form.email || ''));
+  if (email === user.email) {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Không thể tự gỡ quyền của chính bạn.'));
+  }
+
+  await c.env.DB.prepare('DELETE FROM admin_whitelist WHERE email = ?').bind(email).run();
+  await c.env.DB.prepare(
+    "UPDATE users SET role = 'author', updated_at = datetime('now') WHERE email = ? AND role != 'super_admin'"
+  )
+    .bind(email)
+    .run();
+
+  return c.redirect('/admin?msg=' + encodeURIComponent(`Đã gỡ ${email} khỏi danh sách quản trị.`));
+});
+
+apiRoutes.post('/admin/flags/toggle', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const key = String(form.key || '');
+  await c.env.DB.prepare(
+    "UPDATE feature_flags SET enabled = CASE WHEN enabled = 1 THEN 0 ELSE 1 END, updated_at = datetime('now') WHERE key = ?"
+  )
+    .bind(key)
+    .run();
+
+  return c.redirect('/admin?msg=' + encodeURIComponent(`Đã cập nhật trạng thái feature flag: ${key}.`));
+});
+
+// --- ADMIN: RESEND EMAIL SERVICE SETTINGS & TEST SENDER ---
+apiRoutes.post('/admin/email/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  await updateEmailConfig(c.env.DB, {
+    newApiKey: String(form.api_key || '').trim(),
+    clearDbApiKey: form.clear_api_key === '1' || form.clear_api_key === 'on',
+    fromEmail: String(form.from_email || '').trim(),
+    replyTo: String(form.reply_to || '').trim(),
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    enableWelcome: form.enable_welcome === '1' || form.enable_welcome === 'on',
+    enablePasswordReset: form.enable_password_reset === '1' || form.enable_password_reset === 'on',
+    enableChapterUpdates: form.enable_chapter_updates === '1' || form.enable_chapter_updates === 'on',
+    enableAdminReports: form.enable_admin_reports === '1' || form.enable_admin_reports === 'on',
+  });
+
+  await writeAuditLog(c.env.DB, user.email, 'resend_settings_update', 'email_settings', 'Cập nhật cấu hình dịch vụ gửi email Resend');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình dịch vụ gửi email Resend!') + '#resend-email');
+});
+
+apiRoutes.post('/admin/email/test', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const toEmail = normalizeEmail(String(form.to_email || user.email));
+  if (!toEmail.includes('@')) {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Địa chỉ email nhận thử không hợp lệ.') + '#resend-email');
+  }
+
+  const appName = c.env.APP_NAME || 'Thế Giới Mới';
+  const appUrl = (c.env.APP_URL || 'https://omninovel.thegioimoi.workers.dev').replace(/\/$/, '');
+  const html = buildOmniEmailHtml({
+    appName,
+    appUrl,
+    heading: '✅ Kết nối Resend Email thành công!',
+    bodyHtml: `
+      <p>Xin chào Quản trị viên <strong>${user.display_name}</strong>,</p>
+      <p>Đây là email kiểm tra được gửi trực tiếp từ hệ thống <strong>${appName}</strong> thông qua dịch vụ <strong>Resend API</strong> trên Cloudflare Workers.</p>
+      <p>Các tính năng gửi mail tự động (Quên mật khẩu, Chào mừng thành viên mới, Báo chương mới cho người theo dõi, Cảnh báo DMCA) đã sẵn sàng hoạt động!</p>
+    `,
+    ctaLabel: '🛡 Quay lại Bảng Quản Trị',
+    ctaUrl: `${appUrl}/admin`,
+  });
+
+  const sent = await sendResendEmail(c.env, {
+    emailType: 'admin_test',
+    to: toEmail,
+    subject: `[${appName}] Kiểm tra kết nối gửi email Resend`,
+    html,
+    bypassEnableCheck: true,
+  });
+
+  if (!sent.ok) {
+    return c.redirect(
+      '/admin?msg=' +
+        encodeURIComponent(`Gửi thử thất bại: ${sent.error}`) +
+        '#resend-email'
+    );
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`Đã gửi email thử nghiệm thành công tới ${toEmail}! (Mã Resend: ${sent.id || 'OK'})`) +
+      '#resend-email'
+  );
+});
+
+// --- SENTRY ERROR MONITORING: CLIENT TELEMETRY + ADMIN SETTINGS & TEST ---
+apiRoutes.post('/telemetry/client-error', async (c) => {
+  let payload: ClientErrorInput = {};
+  try {
+    const raw = await c.req.text();
+    if (!raw || raw.length > 8000) return c.json({ ok: false }, 400);
+    payload = JSON.parse(raw) as ClientErrorInput;
+  } catch {
+    return c.json({ ok: false }, 400);
+  }
+
+  const user = c.get('user');
+  const ua = c.req.header('user-agent') || '';
+  const ip = c.req.header('cf-connecting-ip') || '';
+  runBackground(c, captureClientBrowserError(c.env, payload, { user, userAgent: ua, ip }));
+  return c.json({ ok: true }, 202);
+});
+
+apiRoutes.post('/admin/sentry/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const updated = await updateSentryConfig(c.env.DB, {
+    newDsn: String(form.dsn || '').trim(),
+    clearDbDsn: form.clear_dsn === '1' || form.clear_dsn === 'on',
+    environment: String(form.environment || 'production').trim(),
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    captureServer: form.capture_server === '1' || form.capture_server === 'on',
+    captureClient: form.capture_client === '1' || form.capture_client === 'on',
+  });
+
+  if (!updated.ok) {
+    return c.redirect('/admin?msg=' + encodeURIComponent(`Lỗi lưu cấu hình Sentry: ${updated.error}`) + '#sentry-monitoring');
+  }
+
+  await writeAuditLog(c.env.DB, user.email, 'sentry_settings_update', 'sentry_settings', 'Cập nhật cấu hình giám sát lỗi Sentry');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình theo dõi lỗi Sentry!') + '#sentry-monitoring');
+});
+
+apiRoutes.post('/admin/sentry/test', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await sendSentryTestError(c.env, user);
+  if (!res.ok) {
+    return c.redirect('/admin?msg=' + encodeURIComponent(`Gửi thử lên Sentry thất bại: ${res.error}`) + '#sentry-monitoring');
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`Đã gửi sự kiện thử nghiệm lên Sentry thành công! (Event ID: ${res.eventId})`) +
+      '#sentry-monitoring'
+  );
+});
+
+apiRoutes.post('/admin/sentry/clear-logs', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  await clearErrorLogs(c.env.DB);
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã xóa nhật ký lỗi lưu nội bộ.') + '#sentry-monitoring');
+});
+
+// --- ADMIN: CLERK AUTHENTICATION SERVICE SETTINGS & CONNECTION TEST ---
+apiRoutes.post('/admin/clerk/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const res = await updateClerkConfig(c.env.DB, {
+    newPublishableKey: String(form.publishable_key || '').trim(),
+    newSecretKey: String(form.secret_key || '').trim(),
+    clearDbKeys: form.clear_keys === '1' || form.clear_keys === 'on',
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    keepLegacyForm: form.keep_legacy_form === '1' || form.keep_legacy_form === 'on',
+  });
+
+  if (!res.ok) {
+    return c.redirect('/admin?msg=' + encodeURIComponent(`Lỗi lưu cấu hình Clerk: ${res.error}`) + '#clerk-auth');
+  }
+
+  await writeAuditLog(c.env.DB, user.email, 'clerk_settings_update', 'clerk_settings', 'Cập nhật cấu hình xác thực người dùng Clerk');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình xác thực người dùng Clerk!') + '#clerk-auth');
+});
+
+apiRoutes.post('/admin/clerk/test', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await testClerkConnection(c.env);
+  if (!res.ok) {
+    return c.redirect('/admin?msg=' + encodeURIComponent(`Kiểm tra Clerk thất bại: ${res.error}`) + '#clerk-auth');
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(
+        `Kết nối Clerk API thành công! (Domain: ${res.frontendApi} · Tổng người dùng trên Clerk: ${res.totalUsers})${
+          res.warning ? ' — ' + res.warning : ''
+        }`
+      ) +
+      '#clerk-auth'
+  );
+});
+
+// --- POSTHOG PRODUCT ANALYTICS: FIRST-PARTY EDGE BEACON + ADMIN SETTINGS & TEST ---
+apiRoutes.post('/telemetry/posthog', async (c) => {
+  let payload: ClientPostHogInput = {};
+  try {
+    const raw = await c.req.text();
+    if (!raw || raw.length > 6000) return c.json({ ok: false }, 400);
+    payload = JSON.parse(raw) as ClientPostHogInput;
+  } catch {
+    return c.json({ ok: false }, 400);
+  }
+
+  const cfg = await getPostHogConfig(c.env);
+  const user = c.get('user');
+  const ua = c.req.header('user-agent') || '';
+  const ip = c.req.header('cf-connecting-ip') || '';
+  const cfInfo = (c.req.raw as Request & { cf?: { colo?: string } }).cf;
+
+  const extraProps: Record<string, unknown> = {
+    ...(payload.properties && typeof payload.properties === 'object' ? payload.properties : {}),
+  };
+  if (payload.title) extraProps.page_title = String(payload.title).slice(0, 160);
+  if (payload.theme) extraProps.ui_theme = String(payload.theme).slice(0, 32);
+  if (payload.screenWidth) extraProps.$screen_width = Number(payload.screenWidth) || undefined;
+  if (payload.screenHeight) extraProps.$screen_height = Number(payload.screenHeight) || undefined;
+
+  const presenceActor = user ? `u:${user.id}` : String(payload.deviceId || ip || '');
+  if (presenceActor) {
+    runBackground(c, touchUpstashOnlinePresence(c.env, presenceActor));
+  }
+
+  if (cfg.enabled && cfg.isReady && cfg.captureEdge) {
+    runBackground(
+      c,
+      capturePostHogEvent(c.env, {
+        source: 'browser',
+        event: String(payload.event || '$pageview'),
+        user,
+        deviceId: String(payload.deviceId || ''),
+        url: String(payload.url || ''),
+        path: String(payload.path || ''),
+        referrer: String(payload.referrer || ''),
+        ip,
+        userAgent: ua,
+        colo: cfInfo?.colo || 'edge',
+        properties: extraProps,
+      })
+    );
+  }
+
+  return c.json({
+    ok: true,
+    sdk:
+      cfg.enabled && cfg.isReady && cfg.enableWebSdk
+        ? {
+            k: cfg.projectApiKey,
+            h: cfg.apiHost,
+            u: user
+              ? { id: user.id, email: user.email, name: user.display_name, role: user.role }
+              : null,
+          }
+        : null,
+  });
+});
+
+apiRoutes.post('/admin/posthog/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const customHost = String(form.custom_host || '').trim();
+  const selectedHost = String(form.api_host || 'https://us.i.posthog.com').trim();
+  const res = await updatePostHogConfig(c.env.DB, {
+    newProjectApiKey: String(form.project_api_key || '').trim(),
+    clearDbKey: form.clear_key === '1' || form.clear_key === 'on',
+    apiHost: customHost || selectedHost,
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    captureEdge: form.capture_edge === '1' || form.capture_edge === 'on',
+    enableWebSdk: form.enable_web_sdk === '1' || form.enable_web_sdk === 'on',
+  });
+
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Lỗi lưu cấu hình PostHog: ${res.error}`) + '#posthog-analytics'
+    );
+  }
+
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'posthog_settings_update',
+    'posthog_settings',
+    'Cập nhật cấu hình phân tích hành vi người dùng PostHog'
+  );
+  return c.redirect(
+    '/admin?msg=' + encodeURIComponent('Đã lưu cấu hình phân tích hành vi PostHog thành công!') + '#posthog-analytics'
+  );
+});
+
+apiRoutes.post('/admin/posthog/test', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await sendPostHogTestEvent(c.env, user);
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Gửi sự kiện thử tới PostHog thất bại: ${res.error}`) + '#posthog-analytics'
+    );
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(
+        `Đã gửi sự kiện thử nghiệm (omninovel_admin_test) tới PostHog thành công! (${res.apiHost}) — Hãy mở tab Activity trên PostHog để xem trực tiếp.`
+      ) +
+      '#posthog-analytics'
+  );
+});
+
+apiRoutes.post('/admin/posthog/clear-logs', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  await clearAnalyticsLogs(c.env.DB);
+  return c.redirect(
+    '/admin?msg=' + encodeURIComponent('Đã xóa nhật ký sự kiện phân tích nội bộ.') + '#posthog-analytics'
+  );
+});
+
+// --- ADMIN: UPSTASH REDIS (EDGE CACHE, RATE LIMITING, COOLDOWN & ONLINE PRESENCE) ---
+apiRoutes.post('/admin/upstash/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const res = await updateUpstashConfig(c.env.DB, {
+    newRestUrl: String(form.rest_url || '').trim(),
+    newRestToken: String(form.rest_token || '').trim(),
+    clearDbKeys: form.clear_keys === '1' || form.clear_keys === 'on',
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    enableCache: form.enable_cache === '1' || form.enable_cache === 'on',
+    enableRateLimit: form.enable_ratelimit === '1' || form.enable_ratelimit === 'on',
+    enableViewCooldown: form.enable_view_cooldown === '1' || form.enable_view_cooldown === 'on',
+    enablePresence: form.enable_presence === '1' || form.enable_presence === 'on',
+  });
+
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Lỗi lưu cấu hình Upstash Redis: ${res.error}`) + '#upstash-redis'
+    );
+  }
+
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'upstash_settings_update',
+    'upstash_settings',
+    'Cập nhật cấu hình dịch vụ bộ nhớ đệm Upstash Redis'
+  );
+  return c.redirect(
+    '/admin?msg=' + encodeURIComponent('Đã lưu cấu hình Upstash Redis thành công!') + '#upstash-redis'
+  );
+});
+
+apiRoutes.post('/admin/upstash/test', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await testUpstashConnection(c.env);
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Kiểm tra Upstash Redis thất bại: ${res.error}`) + '#upstash-redis'
+    );
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(
+        `Kết nối Upstash Redis thành công! (Host: ${res.host} · PING: ${res.pingMs}ms · Tổng Key: ${res.totalKeys} · Online 5 phút: ${res.onlineReaders})`
+      ) +
+      '#upstash-redis'
+  );
+});
+
+apiRoutes.post('/admin/upstash/flush-cache', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const deletedCount = await invalidateOmniRedisCache(c.env);
+  await writeAuditLog(c.env.DB, user.email, 'upstash_flush_cache', 'redis_cache', `Làm mới bộ đệm Redis (${deletedCount} khóa)`);
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`Đã làm mới toàn bộ bộ đệm Cache trên Upstash Redis (${deletedCount} khóa được xóa).`) +
+      '#upstash-redis'
+  );
+});
+
+// --- ADMIN: PINECONE VECTOR DB (AI SEMANTIC SEARCH & SIMILAR STORY RECOMMENDATIONS) ---
+apiRoutes.post('/admin/pinecone/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const res = await updatePineconeConfig(c.env.DB, {
+    newApiKey: String(form.api_key || '').trim(),
+    newIndexHost: String(form.index_host || '').trim(),
+    indexName: String(form.index_name || 'omninovel-stories').trim(),
+    namespace: String(form.namespace || 'stories').trim(),
+    embedModel: String(form.embed_model || 'multilingual-e5-large').trim(),
+    clearDbKeys: form.clear_keys === '1' || form.clear_keys === 'on',
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    enableSemanticSearch: form.enable_semantic_search === '1' || form.enable_semantic_search === 'on',
+    enableRecommendations: form.enable_recommendations === '1' || form.enable_recommendations === 'on',
+    autoSync: form.auto_sync === '1' || form.auto_sync === 'on',
+  });
+
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Lỗi lưu cấu hình Pinecone: ${res.error}`) + '#pinecone-vector'
+    );
+  }
+
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'pinecone_settings_update',
+    'pinecone_settings',
+    'Cập nhật cấu hình cơ sở dữ liệu Vector Pinecone'
+  );
+  const msg = res.autoProvisionNote
+    ? `Đã lưu cấu hình Pinecone! (${res.autoProvisionNote})`
+    : 'Đã lưu cấu hình Pinecone Vector DB thành công!';
+  return c.redirect('/admin?msg=' + encodeURIComponent(msg) + '#pinecone-vector');
+});
+
+apiRoutes.post('/admin/pinecone/test', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await testPineconeConnection(c.env);
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Kiểm tra Pinecone thất bại: ${res.error}`) + '#pinecone-vector'
+    );
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(
+        `Kết nối Pinecone Vector DB thành công! (Index: ${res.indexName} · Host: ${res.indexHost} · Chiều: ${res.dimension} · Tổng Vector: ${res.totalVectors})${
+          res.note ? ' — ' + res.note : ''
+        }`
+      ) +
+      '#pinecone-vector'
+  );
+});
+
+apiRoutes.post('/admin/pinecone/sync-all', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const res = await syncAllStoriesToPinecone(c.env);
+  if (!res.ok) {
+    return c.redirect(
+      '/admin?msg=' + encodeURIComponent(`Đồng bộ Vector thất bại: ${res.error}`) + '#pinecone-vector'
+    );
+  }
+
+  await invalidateOmniRedisCache(c.env).catch(() => {});
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'pinecone_sync_all',
+    'pinecone_vectors',
+    `Đồng bộ ${res.syncedCount} truyện lên Pinecone (${res.indexHost})`
+  );
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(
+        `Đã đồng bộ thành công ${res.syncedCount} tác phẩm lên cơ sở dữ liệu Vector (${res.indexHost})!`
+      ) +
+      '#pinecone-vector'
+  );
+});
+
+// --- ADMIN: 10-DATABASE D1 SHARDING & 10-CHAPTER GZIP BLOB PACKING ---
+apiRoutes.post('/admin/shards/migrate-legacy', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+
+  const res = await migrateLegacyChaptersToShards(c.env, 40);
+  const rawMb = (res.bytesMoved / (1024 * 1024)).toFixed(2);
+  const compMb = (res.compressedBytes / (1024 * 1024)).toFixed(2);
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'd1_gzip_blob_pack',
+    'content_shards',
+    `packed_ch=${res.migrated},packs=${res.packsBuilt},remaining=${res.remaining},raw_mb=${rawMb},gzip_mb=${compMb}`
+  );
+  const msg =
+    res.migrated > 0
+      ? `Đã gom & nén Gzip BLOB ${res.migrated} chương thành ${res.packsBuilt} gói (${rawMb} MB chữ → ${compMb} MB BLOB)!` +
+        (res.remaining > 0
+          ? ` Còn ${res.remaining} chương chưa đóng gói — bấm thêm lần nữa để nén tiếp.`
+          : ' Toàn bộ chương công khai đã được đóng gói Gzip BLOB 10 chương/cục!')
+      : 'Toàn bộ chương đã được nén Gzip BLOB 10 chương/cục trên 9 Shard D1.';
+  return c.redirect('/admin?msg=' + encodeURIComponent(msg) + '#d1-sharding');
+});
+
+// --- ADMIN: CLOUDFLARE R2 STORAGE MANAGEMENT ---
+apiRoutes.post('/admin/r2/delete', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+  if (!c.env.MEDIA_BUCKET) {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Cloudflare R2 chưa được gắn.') + '#r2-storage');
+  }
+  const body = await c.req.parseBody();
+  const key = String(body.key || '').trim().replace(/^\/+/, '');
+  if (!key || key.length > 500) {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Khóa tệp R2 không hợp lệ.') + '#r2-storage');
+  }
+  await c.env.MEDIA_BUCKET.delete(key);
+  if (key.startsWith('epub/')) {
+    await c.env.DB.prepare('UPDATE stories SET epub_r2_key = NULL WHERE epub_r2_key = ?').bind(key).run().catch(() => {});
+  } else if (key.startsWith('covers/')) {
+    await c.env.DB.prepare('UPDATE stories SET cover_r2_key = NULL WHERE cover_r2_key = ?').bind(key).run().catch(() => {});
+  }
+  await writeAuditLog(c.env.DB, user.email, 'r2_delete_object', key, 'manual_admin_delete');
+  return c.redirect('/admin?msg=' + encodeURIComponent(`Đã xóa tệp R2: ${key}`) + '#r2-storage');
+});
+
+apiRoutes.post('/admin/r2/purge-epub', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+  const deleted = await purgeR2EpubCache(c.env);
+  await writeAuditLog(c.env.DB, user.email, 'r2_purge_epub', 'epub/', `deleted=${deleted}`);
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(deleted > 0 ? `Đã dọn ${deleted} tệp bộ nhớ đệm EPUB trên R2.` : 'Không có tệp EPUB đệm nào trên R2.') +
+      '#r2-storage'
+  );
+});
+
+// --- HOMEPAGE ANNOUNCEMENT, /FEEDBACK TICKETS & 2-ADMIN DIRECT AVATAR CHAT ---
+apiRoutes.post('/feedback', async (c) => {
+  const user = c.get('user');
+  const ip = c.req.header('cf-connecting-ip') || 'guest';
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'submit_feedback',
+    actor: user?.id || ip,
+    limit: 8,
+    windowSeconds: 300,
+  });
+  if (!rl.allowed) {
+    return c.redirect(
+      '/feedback?err=' +
+        encodeURIComponent(`Bạn gửi góp ý quá nhanh. Vui lòng thử lại sau ${rl.retryAfterSeconds} giây.`)
+    );
+  }
+
+  const body = await c.req.parseBody();
+  const ticketType = String(body.ticket_type || 'web') === 'chapter' ? 'chapter' : 'web';
+  try {
+    const ticket = await createFeedbackTicket(c.env, {
+      ticketType,
+      category: String(body.category || ''),
+      body: String(body.body || ''),
+      pageUrl: String(body.page_url || ''),
+      chapterId: body.chapter_id ? String(body.chapter_id) : null,
+      storyId: body.story_id ? String(body.story_id) : null,
+      storySlug: body.story_slug ? String(body.story_slug) : null,
+      chapterNumber: body.chapter_number ? Number(body.chapter_number) : null,
+      reporterUser: user,
+      reporterName: body.reporter_name ? String(body.reporter_name) : undefined,
+      reporterContact: body.reporter_contact ? String(body.reporter_contact) : undefined,
+    });
+
+    const msg =
+      ticketType === 'chapter'
+        ? `Đã gửi báo lỗi chương (#${ticket.id}) tới Admin Phạm Anh Phúc (phamanhphuc1vt123@gmail.com). Cảm ơn đạo hữu!`
+        : `Đã gửi góp ý trang web (#${ticket.id}) tới Admin Hoàng Ngọc Trung (trungykh2017@gmail.com). Cảm ơn đạo hữu!`;
+    return c.redirect(`/feedback?type=${ticketType}&msg=` + encodeURIComponent(msg));
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Không thể gửi góp ý lúc này.';
+    return c.redirect(`/feedback?type=${ticketType}&err=` + encodeURIComponent(errMsg));
+  }
+});
+
+apiRoutes.post('/admin/announcement', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+
+  const body = await c.req.parseBody();
+  const enabled = String(body.enabled || '1') === '1';
+  const badge = String(body.badge || '📢 Thông báo');
+  const style = String(body.style || 'gold');
+  const content = String(body.content || '');
+  const ctaLabel = String(body.cta_label || '');
+  const ctaUrl = String(body.cta_url || '');
+
+  await updateSiteAnnouncement(c.env.DB, {
+    enabled,
+    badge,
+    style,
+    content,
+    ctaLabel,
+    ctaUrl,
+    updatedBy: user.email,
+  });
+
+  await invalidateOmniRedisCache(c.env);
+  try {
+    const cache = (caches as unknown as { default?: Cache }).default;
+    if (cache) {
+      const origin = new URL(c.req.url).origin;
+      await Promise.all([
+        cache.delete(new Request(`${origin}/?__guest_edge_v5=0`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v5=1`, { method: 'GET' })),
+      ]);
+    }
+  } catch {}
+
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'update_announcement',
+    'site_announcement',
+    `enabled=${enabled ? 1 : 0},style=${style}`
+  );
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent('Đã cập nhật Thanh thông báo nổi đầu Trang chủ!') +
+      '#site-announcement'
+  );
+});
+
+apiRoutes.post('/admin/feedback/:id/resolve', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+
+  const id = c.req.param('id');
+  const body = await c.req.parseBody();
+  const statusRaw = String(body.status || 'resolved');
+  const status = (['resolved', 'dismissed', 'open'].includes(statusRaw)
+    ? statusRaw
+    : 'resolved') as 'resolved' | 'dismissed' | 'open';
+  const redirectTo = String(body.redirect_to || '/admin#feedback-center');
+
+  await resolveFeedbackTicket(c.env.DB, {
+    id,
+    status,
+    resolvedBy: user.email,
+    adminNote: body.admin_note ? String(body.admin_note) : undefined,
+  });
+
+  const sep = redirectTo.includes('?') ? '&' : '?';
+  const [basePart, hashPart] = redirectTo.split('#');
+  return c.redirect(
+    `${basePart}${sep}msg=${encodeURIComponent('Đã cập nhật trạng thái phiếu góp ý!')}${hashPart ? '#' + hashPart : ''}`
+  );
+});
+
+function getOrCreateChatGuestKey(c: Context<{ Bindings: Env; Variables: AppVariables }>): string {
+  let gid = getCookie(c, 'omni_chat_guest');
+  if (!gid || !/^[a-zA-Z0-9_-]{8,48}$/.test(gid)) {
+    gid = 'g_' + crypto.randomUUID().replace(/-/g, '').slice(0, 18);
+    setCookie(c, 'omni_chat_guest', gid, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      maxAge: 60 * 60 * 24 * 180,
+    });
+  }
+  return gid;
+}
+
+apiRoutes.get('/support/chat', async (c) => {
+  const user = c.get('user');
+  const adminKey: AdminSupportKey = c.req.query('admin') === 'phuc' ? 'phuc' : 'trung';
+  const viewerIsAdmin = Boolean(user && isAdminRole(user.role));
+
+  if (viewerIsAdmin) {
+    const threads = await listAdminChatThreads(c.env.DB, adminKey, 40);
+    const requestedThread = String(c.req.query('thread') || '').trim();
+    const activeThreadKey = requestedThread || (threads[0]?.thread_key ?? '');
+    const messages = activeThreadKey
+      ? await listChatMessagesForThread(c.env.DB, adminKey, activeThreadKey, true)
+      : [];
+    return c.json({ adminKey, threads, activeThreadKey, messages });
+  }
+
+  const threadKey = user ? `user:${user.id}` : `guest:${getOrCreateChatGuestKey(c)}`;
+  const messages = await listChatMessagesForThread(c.env.DB, adminKey, threadKey, false);
+  return c.json({ adminKey, threadKey, messages });
+});
+
+apiRoutes.post('/support/chat', async (c) => {
+  const user = c.get('user');
+  const ip = c.req.header('cf-connecting-ip') || 'guest';
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'admin_chat_msg',
+    actor: user?.id || ip,
+    limit: 20,
+    windowSeconds: 60,
+  });
+  if (!rl.allowed) {
+    return c.json({ error: `Bạn nhắn quá nhanh. Vui lòng đợi ${rl.retryAfterSeconds} giây.` }, 429);
+  }
+
+  const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const adminKey: AdminSupportKey = payload.admin === 'phuc' ? 'phuc' : 'trung';
+  const bodyText = String(payload.body || '').trim();
+  const viewerIsAdmin = Boolean(user && isAdminRole(user.role));
+
+  if (viewerIsAdmin && payload.thread) {
+    const threadKey = String(payload.thread).trim();
+    const msg = await postAdminChatMessage(c.env.DB, {
+      adminKey,
+      threadKey,
+      visitorName: 'Độc giả',
+      senderRole: 'admin',
+      senderName: adminKey === 'phuc' ? 'Phạm Anh Phúc' : 'Hoàng Ngọc Trung',
+      body: bodyText,
+    });
+    return c.json({ message: msg }, 201);
+  }
+
+  const threadKey = user ? `user:${user.id}` : `guest:${getOrCreateChatGuestKey(c)}`;
+  const visitorName = user
+    ? user.display_name
+    : String(payload.visitor_name || '').trim() || 'Độc giả';
+
+  const msg = await postAdminChatMessage(c.env.DB, {
+    adminKey,
+    threadKey,
+    visitorUserId: user?.id || null,
+    visitorName,
+    senderRole: 'visitor',
+    senderName: visitorName,
+    body: bodyText,
+  });
+  return c.json({ message: msg }, 201);
+});
+
+apiRoutes.post('/admin/chat/reply', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+
+  const body = await c.req.parseBody();
+  const adminKey: AdminSupportKey = String(body.admin_key || '') === 'phuc' ? 'phuc' : 'trung';
+  const threadKey = String(body.thread_key || '').trim();
+  const visitorName = String(body.visitor_name || 'Độc giả').trim();
+  const visitorUserId = String(body.visitor_user_id || '').trim() || null;
+  const text = String(body.body || '').trim();
+
+  if (threadKey && text) {
+    await postAdminChatMessage(c.env.DB, {
+      adminKey,
+      threadKey,
+      visitorUserId,
+      visitorName,
+      senderRole: 'admin',
+      senderName: adminKey === 'phuc' ? 'Phạm Anh Phúc' : 'Hoàng Ngọc Trung',
+      body: text,
+    });
+  }
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`Đã gửi tin nhắn phản hồi tới ${visitorName}!`) +
+      '#admin-chat-center'
+  );
+});
+
+// --- COMMUNITY TROLL BOX (ADAPTIVE LIGHTWEIGHT POLLING + CLOUDFLARE DURABLE OBJECTS WEBSOCKET) ---
+apiRoutes.get('/trollbox', async (c) => {
+  const afterSeq = Math.max(0, Number(c.req.query('after_seq')) || 0);
+  const snap = await getTrollBoxSnapshot(c.env);
+
+  if (afterSeq > 0 && afterSeq >= snap.latestSeq) {
+    return c.json({
+      unchanged: true,
+      enabled: snap.enabled,
+      latestSeq: snap.latestSeq,
+      onlineCount: snap.onlineCount,
+      recommendWs: snap.recommendWs,
+      transportMode: snap.transportMode,
+      doBound: snap.doBound,
+    });
+  }
+
+  const deltaMessages =
+    afterSeq > 0 ? snap.messages.filter((m) => m.seq > afterSeq) : snap.messages;
+
+  return c.json({
+    unchanged: false,
+    enabled: snap.enabled,
+    incremental: afterSeq > 0,
+    messages: deltaMessages,
+    latestSeq: snap.latestSeq,
+    onlineCount: snap.onlineCount,
+    recommendWs: snap.recommendWs,
+    transportMode: snap.transportMode,
+    doBound: snap.doBound,
+  });
+});
+
+apiRoutes.get('/trollbox/ws', async (c) => {
+  if (!c.env.TROLL_BOX_DO) {
+    return c.json({ error: 'Durable Object TrollBoxRoom chưa được gắn.' }, 503);
+  }
+  const upgrade = c.req.header('Upgrade');
+  if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
+    return c.text('Expected WebSocket Upgrade', 426);
+  }
+  const id = c.env.TROLL_BOX_DO.idFromName('global-trollbox');
+  const stub = c.env.TROLL_BOX_DO.get(id);
+  return stub.fetch(c.req.raw);
+});
+
+apiRoutes.post('/trollbox', async (c) => {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Vui lòng đăng nhập để tham gia tán gẫu.', requireAuth: true }, 401);
+  }
+
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'trollbox_post',
+    actor: user.id,
+    limit: 12,
+    windowSeconds: 60,
+  });
+  if (!rl.allowed) {
+    return c.json({ error: `Bạn nhắn quá nhanh. Đợi ${rl.retryAfterSeconds} giây nhé!` }, 429);
+  }
+
+  const payload = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  try {
+    const created = await postTrollBoxMessage(c.env, user, String(payload.body || ''));
+    await invalidateOmniRedisCache(c.env);
+    return c.json({ message: created }, 201);
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Không thể gửi tin nhắn Troll Box.' },
+      400
+    );
+  }
+});
+
+apiRoutes.delete('/trollbox/:id', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Chưa đăng nhập.' }, 401);
+
+  const id = c.req.param('id');
+  const row = await c.env.DB.prepare('SELECT user_id FROM trollbox_messages WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first<{ user_id: string }>();
+  if (!row) return c.json({ ok: true });
+
+  const canRemove = isAdminRole(user.role) || user.role === 'moderator' || row.user_id === user.id;
+  if (!canRemove) {
+    return c.json({ error: 'Không có quyền xóa tin nhắn này.' }, 403);
+  }
+
+  await deleteTrollBoxMessage(c.env, id);
+  await invalidateOmniRedisCache(c.env);
+  return c.json({ ok: true, id });
+});
+
+apiRoutes.post('/admin/trollbox/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+
+  const body = await c.req.parseBody();
+  const enabled = String(body.enabled || '1') === '1';
+  const transportMode = String(body.transport_mode || 'auto');
+  const doOnlineThreshold = Number(body.do_online_threshold) || 15;
+
+  await updateTrollBoxSettings(c.env.DB, {
+    enabled,
+    transportMode,
+    doOnlineThreshold,
+  });
+  await invalidateOmniRedisCache(c.env);
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'update_trollbox_settings',
+    'trollbox_settings',
+    `enabled=${enabled ? 1 : 0},mode=${transportMode},threshold=${doOnlineThreshold}`
+  );
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent('Đã lưu cấu hình Khu Tán Gẫu (Troll Box)!') +
+      '#trollbox-admin'
+  );
+});
+
+apiRoutes.post('/admin/trollbox/clear', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
+
+  await clearAllTrollBoxMessages(c.env);
+  await invalidateOmniRedisCache(c.env);
+  await writeAuditLog(c.env.DB, user.email, 'clear_trollbox', 'trollbox_messages', 'all');
+
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent('Đã dọn sạch toàn bộ tin nhắn trong Troll Box!') +
+      '#trollbox-admin'
+  );
+});
+
+// --- VIETNAMESE TTS AUDIO PROXY (GUARANTEED VIETNAMESE VOICE ON ALL BROWSERS) ---
+apiRoutes.get('/tts', async (c) => {
+  const raw = String(c.req.query('q') || '').replace(/\s+/g, ' ').trim();
+  if (!raw) {
+    return c.json({ error: 'Thiếu nội dung cần đọc.' }, 400);
+  }
+  const text = raw.slice(0, 200);
+  const ttsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(text)}`;
+  try {
+    const upstream = await fetch(ttsUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+    });
+    if (!upstream.ok) {
+      return c.json({ error: 'Không thể tạo giọng đọc lúc này.' }, 502);
+    }
+    const audioBuf = await upstream.arrayBuffer();
+    return new Response(audioBuf, {
+      status: 200,
+      headers: {
+        'Content-Type': 'audio/mpeg',
+        'Cache-Control': 'public, max-age=86400',
+      },
+    });
+  } catch {
+    return c.json({ error: 'Lỗi kết nối dịch vụ giọng đọc.' }, 502);
+  }
+});

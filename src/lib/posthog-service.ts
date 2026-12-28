@@ -1,0 +1,453 @@
+import type { Env, SessionUser } from '../types';
+
+export interface PostHogSettingsRow {
+  id: number;
+  project_api_key: string;
+  api_host: string;
+  enabled: number;
+  capture_edge: number;
+  enable_web_sdk: number;
+  updated_at: string;
+}
+
+export interface ResolvedPostHogConfig {
+  projectApiKey: string;
+  keySource: 'db' | 'env' | 'none';
+  maskedApiKey: string;
+  apiHost: string;
+  uiHost: string;
+  enabled: boolean;
+  captureEdge: boolean;
+  enableWebSdk: boolean;
+  isReady: boolean;
+}
+
+export interface AnalyticsLogRow {
+  id: string;
+  source: 'browser' | 'server' | 'test';
+  event_name: string;
+  distinct_id: string;
+  user_email: string;
+  path: string;
+  properties_summary: string;
+  posthog_status: 'sent' | 'skipped' | 'failed';
+  posthog_error: string;
+  created_at: string;
+}
+
+export interface ClientPostHogInput {
+  event?: string;
+  deviceId?: string;
+  url?: string;
+  path?: string;
+  title?: string;
+  referrer?: string;
+  theme?: string;
+  screenWidth?: number;
+  screenHeight?: number;
+  properties?: Record<string, unknown>;
+}
+
+let _posthogTablesEnsured = false;
+let _posthogConfigCache: { expiresAt: number; value: ResolvedPostHogConfig } | null = null;
+
+export async function ensurePostHogTables(db: D1Database): Promise<void> {
+  if (_posthogTablesEnsured) return;
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS posthog_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        project_api_key TEXT NOT NULL DEFAULT '',
+        api_host TEXT NOT NULL DEFAULT 'https://us.i.posthog.com',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        capture_edge INTEGER NOT NULL DEFAULT 1,
+        enable_web_sdk INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ),
+    db.prepare(
+      `INSERT OR IGNORE INTO posthog_settings (
+        id, project_api_key, api_host, enabled, capture_edge, enable_web_sdk
+      ) VALUES (1, '', 'https://us.i.posthog.com', 1, 1, 0)`
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS analytics_logs (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL CHECK (source IN ('browser', 'server', 'test')),
+        event_name TEXT NOT NULL,
+        distinct_id TEXT NOT NULL DEFAULT '',
+        user_email TEXT NOT NULL DEFAULT '',
+        path TEXT NOT NULL DEFAULT '',
+        properties_summary TEXT NOT NULL DEFAULT '',
+        posthog_status TEXT NOT NULL CHECK (posthog_status IN ('sent', 'skipped', 'failed')),
+        posthog_error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ),
+  ]);
+  _posthogTablesEnsured = true;
+}
+
+/**
+ * Normalizes user-entered PostHog host URLs (e.g. converting dashboard URLs
+ * `https://us.posthog.com` or `https://app.posthog.com` to ingestion host `https://us.i.posthog.com`).
+ */
+export function normalizePostHogHost(rawHost?: string): { apiHost: string; uiHost: string } {
+  const trimmed = (rawHost || '').trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return { apiHost: 'https://us.i.posthog.com', uiHost: 'https://us.posthog.com' };
+  }
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    const h = u.hostname.toLowerCase();
+    if (h === 'us.posthog.com' || h === 'app.posthog.com' || h === 'us.i.posthog.com') {
+      return { apiHost: 'https://us.i.posthog.com', uiHost: 'https://us.posthog.com' };
+    }
+    if (h === 'eu.posthog.com' || h === 'eu.i.posthog.com') {
+      return { apiHost: 'https://eu.i.posthog.com', uiHost: 'https://eu.posthog.com' };
+    }
+    const base = `${u.protocol}//${u.host}`;
+    return { apiHost: base, uiHost: base };
+  } catch {
+    return { apiHost: 'https://us.i.posthog.com', uiHost: 'https://us.posthog.com' };
+  }
+}
+
+function maskPostHogKey(key: string): string {
+  if (!key) return '';
+  if (key.length <= 12) return `${key.slice(0, 5)}••••`;
+  return `${key.slice(0, 9)}••••••${key.slice(-4)}`;
+}
+
+export async function getPostHogConfig(env: Env): Promise<ResolvedPostHogConfig> {
+  if (_posthogConfigCache && Date.now() < _posthogConfigCache.expiresAt) {
+    return _posthogConfigCache.value;
+  }
+
+  await ensurePostHogTables(env.DB);
+  const row = await env.DB.prepare('SELECT * FROM posthog_settings WHERE id = 1 LIMIT 1').first<PostHogSettingsRow>();
+
+  const dbKey = (row?.project_api_key || '').trim();
+  const envKey = (env.POSTHOG_API_KEY || '').trim();
+  const projectApiKey = dbKey || envKey;
+  const keySource: ResolvedPostHogConfig['keySource'] = dbKey ? 'db' : envKey ? 'env' : 'none';
+
+  const rawHost = (row?.api_host || '').trim() || (env.POSTHOG_HOST || '').trim() || 'https://us.i.posthog.com';
+  const { apiHost, uiHost } = normalizePostHogHost(rawHost);
+
+  const enabled = row ? Boolean(row.enabled) : true;
+  const captureEdge = row ? Boolean(row.capture_edge) : true;
+  const enableWebSdk = row ? Boolean(row.enable_web_sdk) : false;
+  const isReady = Boolean(enabled && projectApiKey.startsWith('phc_'));
+
+  const resolved: ResolvedPostHogConfig = {
+    projectApiKey,
+    keySource,
+    maskedApiKey: maskPostHogKey(projectApiKey),
+    apiHost,
+    uiHost,
+    enabled,
+    captureEdge,
+    enableWebSdk,
+    isReady,
+  };
+  _posthogConfigCache = { expiresAt: Date.now() + 60_000, value: resolved };
+  return resolved;
+}
+
+export async function updatePostHogConfig(
+  db: D1Database,
+  input: {
+    newProjectApiKey?: string;
+    clearDbKey?: boolean;
+    apiHost?: string;
+    enabled: boolean;
+    captureEdge: boolean;
+    enableWebSdk: boolean;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  await ensurePostHogTables(db);
+  const current = await db
+    .prepare('SELECT project_api_key FROM posthog_settings WHERE id = 1 LIMIT 1')
+    .first<{ project_api_key: string }>();
+
+  let nextKey = current?.project_api_key || '';
+  if (input.clearDbKey) {
+    nextKey = '';
+  } else if (input.newProjectApiKey && input.newProjectApiKey.trim().length > 0) {
+    const candidate = input.newProjectApiKey.trim();
+    if (candidate.startsWith('phx_')) {
+      return {
+        ok: false,
+        error:
+          'Bạn đang dán Personal API Key (phx_...). Hãy vào PostHog -> Project Settings và copy "Project API Key" bắt đầu bằng phc_...',
+      };
+    }
+    if (!/^phc_[A-Za-z0-9_-]{12,}$/.test(candidate)) {
+      return {
+        ok: false,
+        error: 'Project API Key của PostHog không hợp lệ. Mã chuẩn phải bắt đầu bằng phc_...',
+      };
+    }
+    nextKey = candidate;
+  }
+
+  const { apiHost } = normalizePostHogHost(input.apiHost);
+
+  await db
+    .prepare(
+      `UPDATE posthog_settings
+       SET project_api_key = ?,
+           api_host = ?,
+           enabled = ?,
+           capture_edge = ?,
+           enable_web_sdk = ?,
+           updated_at = datetime('now')
+       WHERE id = 1`
+    )
+    .bind(
+      nextKey,
+      apiHost,
+      input.enabled ? 1 : 0,
+      input.captureEdge ? 1 : 0,
+      input.enableWebSdk ? 1 : 0
+    )
+    .run();
+
+  _posthogConfigCache = null;
+  return { ok: true };
+}
+
+function summarizeProperties(props: Record<string, unknown>): string {
+  const entries: string[] = [];
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('$') || v === undefined || v === null || v === '') continue;
+    const strVal = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    entries.push(`${k}=${strVal.slice(0, 48)}`);
+    if (entries.length >= 5) break;
+  }
+  return entries.join(' · ').slice(0, 220);
+}
+
+async function writeAnalyticsLog(
+  db: D1Database,
+  row: Omit<AnalyticsLogRow, 'id' | 'created_at'>
+): Promise<void> {
+  try {
+    await ensurePostHogTables(db);
+    const id = `phl-${crypto.randomUUID().slice(0, 12)}`;
+    await db
+      .prepare(
+        `INSERT INTO analytics_logs (
+          id, source, event_name, distinct_id, user_email, path, properties_summary, posthog_status, posthog_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        row.source,
+        row.event_name.slice(0, 80),
+        row.distinct_id.slice(0, 80),
+        row.user_email.slice(0, 120),
+        row.path.slice(0, 180),
+        row.properties_summary.slice(0, 240),
+        row.posthog_status,
+        row.posthog_error.slice(0, 240)
+      )
+      .run();
+
+    // Lightweight probabilistic retention trim (keeps latest ~200 rows)
+    if (Math.random() < 0.06) {
+      await db
+        .prepare(
+          `DELETE FROM analytics_logs
+           WHERE id NOT IN (
+             SELECT id FROM analytics_logs ORDER BY created_at DESC LIMIT 200
+           )`
+        )
+        .run();
+    }
+  } catch {
+    // Never fail user requests due to telemetry logging
+  }
+}
+
+export async function capturePostHogEvent(
+  env: Env,
+  input: {
+    source: 'browser' | 'server' | 'test';
+    event: string;
+    user?: SessionUser | null;
+    deviceId?: string;
+    url?: string;
+    path?: string;
+    referrer?: string;
+    ip?: string;
+    userAgent?: string;
+    colo?: string;
+    properties?: Record<string, unknown>;
+    forceSend?: boolean;
+  }
+): Promise<{ ok: boolean; status: 'sent' | 'skipped' | 'failed'; error?: string }> {
+  const cfg = await getPostHogConfig(env);
+  const eventName = (input.event || '').trim().slice(0, 80) || '$pageview';
+  const distinctId = (input.user?.id || input.deviceId || 'anon_edge').trim().slice(0, 96);
+  const cleanProps = input.properties || {};
+
+  let pathname = (input.path || '').trim();
+  let host = '';
+  if (input.url) {
+    try {
+      const parsed = new URL(input.url);
+      pathname = pathname || parsed.pathname;
+      host = parsed.host;
+    } catch {}
+  }
+
+  const summary = summarizeProperties(cleanProps);
+
+  if (!input.forceSend) {
+    if (!cfg.enabled || !cfg.isReady) {
+      return { ok: false, status: 'skipped', error: 'PostHog chưa bật hoặc chưa có Project API Key (phc_...).' };
+    }
+    if (input.source === 'browser' && !cfg.captureEdge) {
+      return { ok: false, status: 'skipped', error: 'Đã tắt chế độ thu thập trình duyệt qua Edge.' };
+    }
+  } else if (!cfg.projectApiKey) {
+    return {
+      ok: false,
+      status: 'failed',
+      error: 'Vui lòng nhập Project API Key (phc_...) và bấm Lưu cấu hình trước khi gửi thử.',
+    };
+  }
+
+  const payload: Record<string, unknown> = {
+    api_key: cfg.projectApiKey,
+    event: eventName,
+    distinct_id: distinctId,
+    timestamp: new Date().toISOString(),
+    properties: {
+      $lib: 'omninovel-cloudflare-edge',
+      $lib_version: '1.0.0',
+      $current_url: input.url || (pathname ? `${env.APP_URL || 'https://thegioimoiomninovel.id.vn'}${pathname}` : undefined),
+      $pathname: pathname || '/',
+      $host: host || 'thegioimoiomninovel.id.vn',
+      $referrer: input.referrer || undefined,
+      $ip: input.ip || undefined,
+      $raw_user_agent: input.userAgent || undefined,
+      edge_colo: input.colo || undefined,
+      app_name: env.APP_NAME || 'Thế Giới Mới',
+      is_authenticated: Boolean(input.user),
+      user_role: input.user?.role || 'guest',
+      ...(input.user
+        ? {
+            $set: {
+              email: input.user.email,
+              name: input.user.display_name,
+              username: input.user.username,
+              role: input.user.role,
+            },
+          }
+        : {}),
+      ...(input.user && input.deviceId && input.deviceId !== input.user.id
+        ? { $anon_distinct_id: input.deviceId }
+        : {}),
+      ...cleanProps,
+    },
+  };
+
+  try {
+    const res = await fetch(`${cfg.apiHost}/capture/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const txt = (await res.text().catch(() => '')).slice(0, 180);
+      const errMsg = `PostHog HTTP ${res.status}${txt ? ': ' + txt : ''}`;
+      await writeAnalyticsLog(env.DB, {
+        source: input.source,
+        event_name: eventName,
+        distinct_id: distinctId,
+        user_email: input.user?.email || '',
+        path: pathname || '/',
+        properties_summary: summary,
+        posthog_status: 'failed',
+        posthog_error: errMsg,
+      });
+      return { ok: false, status: 'failed', error: errMsg };
+    }
+
+    await writeAnalyticsLog(env.DB, {
+      source: input.source,
+      event_name: eventName,
+      distinct_id: distinctId,
+      user_email: input.user?.email || '',
+      path: pathname || '/',
+      properties_summary: summary,
+      posthog_status: 'sent',
+      posthog_error: '',
+    });
+    return { ok: true, status: 'sent' };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Lỗi mạng khi gửi dữ liệu tới PostHog.';
+    await writeAnalyticsLog(env.DB, {
+      source: input.source,
+      event_name: eventName,
+      distinct_id: distinctId,
+      user_email: input.user?.email || '',
+      path: pathname || '/',
+      properties_summary: summary,
+      posthog_status: 'failed',
+      posthog_error: errMsg,
+    });
+    return { ok: false, status: 'failed', error: errMsg };
+  }
+}
+
+export async function sendPostHogTestEvent(
+  env: Env,
+  adminUser: SessionUser
+): Promise<{ ok: boolean; apiHost?: string; error?: string }> {
+  const cfg = await getPostHogConfig(env);
+  const res = await capturePostHogEvent(env, {
+    source: 'test',
+    event: 'omninovel_admin_test',
+    user: adminUser,
+    path: '/admin#posthog-analytics',
+    url: `${env.APP_URL || 'https://thegioimoiomninovel.id.vn'}/admin#posthog-analytics`,
+    properties: {
+      message: 'Kiểm tra kết nối phân tích hành vi PostHog từ Thế Giới Mới!',
+      tested_by: adminUser.email,
+    },
+    forceSend: true,
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.error || 'Không thể gửi sự kiện kiểm tra tới PostHog.' };
+  }
+  return { ok: true, apiHost: cfg.apiHost };
+}
+
+export async function getRecentAnalyticsLogs(db: D1Database, limit = 20): Promise<AnalyticsLogRow[]> {
+  await ensurePostHogTables(db);
+  const res = await db
+    .prepare(
+      `SELECT id, source, event_name, distinct_id, user_email, path, properties_summary, posthog_status, posthog_error, created_at
+       FROM analytics_logs
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .bind(limit)
+    .all<AnalyticsLogRow>();
+  return res.results || [];
+}
+
+export async function clearAnalyticsLogs(db: D1Database): Promise<void> {
+  await ensurePostHogTables(db);
+  await db.prepare('DELETE FROM analytics_logs').run();
+}
