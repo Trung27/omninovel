@@ -73,8 +73,11 @@ test('header is one-row discovery with search, account menu and admin guard', ()
   assert.doesNotMatch(header, /Trang Chủ<\/a>\s*<a href="\/browse" class=\{`nav-link/);
   assert.match(header, /mobile-search-row/);
   assert.match(header, /min-height:44px|header-icon-btn/);
-  // Hotfix: search uses a real SVG icon, vertically centered at header height.
+  // Hotfix: magnifier lives in the round submit button, not left of the input.
   assert.equal((header.match(/<SearchIcon \/>/g) || []).length, 3);
+  assert.equal((header.match(/class="omni-search-submit" aria-label="Tìm kiếm"><SearchIcon \/><\/button>/g) || []).length, 2);
+  assert.doesNotMatch(header, /class="omni-search-submit"[^>]*>→</);
+  assert.doesNotMatch(header, /omni-search-box">\s*<SearchIcon \/>/);
   assert.doesNotMatch(header, /⌕/);
   assert.match(layout, /\.omni-search-icon \{[^}]*width: 20px; height: 20px;/);
   assert.match(layout, /\.omni-search-box \{[^}]*align-items: center;[^}]*height: 44px;/);
@@ -107,7 +110,8 @@ test('StoryCard standardizes cover, placeholder, creator, updated time and zero 
   assert.match(card, /story\.views > 0/);
   assert.match(card, /ratingAvg > 0 && \(story\.review_count \|\| 0\) > 0/);
   const layout = read('src/ui/layout.tsx');
-  assert.match(layout, /\.story-cover-wrap \{ width: 104px; aspect-ratio: 2 \/ 3;/);
+  assert.match(layout, /\.story-cover-wrap \{ width: 156px; aspect-ratio: 2 \/ 3;/);
+  assert.match(layout, /@media \(max-width: 420px\)[\s\S]*?\.story-cover-wrap \{ width: 104px; \}/);
   assert.match(layout, /-webkit-line-clamp: 2/);
 });
 

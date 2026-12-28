@@ -1446,13 +1446,13 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
 }
 
 /* STORY CARD V2 — standardized discovery card */
-.story-card { gap: 15px; }
-.story-cover-wrap { width: 104px; aspect-ratio: 2 / 3; height: auto; }
+.story-card { gap: 18px; }
+.story-cover-wrap { width: 156px; aspect-ratio: 2 / 3; height: auto; }
 .story-cover { padding: 0; }
 img.story-cover { display: block; }
 .story-cover-placeholder {
   --cover-hue: 38;
-  padding: 12px 9px; justify-content: space-between; gap: 8px;
+  padding: 16px 12px; justify-content: space-between; gap: 10px;
   background:
     radial-gradient(circle at 25% 16%, hsla(var(--cover-hue), 85%, 72%, 0.42), transparent 58%),
     linear-gradient(155deg, hsl(var(--cover-hue), 48%, 30%), hsl(calc(var(--cover-hue) + 42), 52%, 15%));
@@ -1460,27 +1460,41 @@ img.story-cover { display: block; }
 }
 .story-cover-placeholder-title {
   display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden;
-  font-size: 0.92rem; line-height: 1.28; overflow-wrap: anywhere;
+  font-size: 1.08rem; line-height: 1.3; overflow-wrap: anywhere;
 }
 .story-cover-placeholder .story-cover-sub { color: hsla(var(--cover-hue), 90%, 82%, 0.95); }
 .story-card-body { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .story-card-badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
 .story-card-title {
-  margin: 2px 0 6px; font-size: 1.08rem; line-height: 1.32;
+  margin: 3px 0 7px; font-size: 1.16rem; line-height: 1.32;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .story-card-summary {
-  margin: 0 0 10px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  margin: 0 0 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .story-card .meta-row { margin-top: auto; }
+@media (max-width: 1280px) {
+  .story-cover-wrap { width: 140px; }
+}
+@media (max-width: 1080px) {
+  .story-card { gap: 14px; }
+  .story-cover-wrap { width: 124px; }
+}
 @media (max-width: 820px) {
-  .story-cover-wrap { width: 84px; height: auto; }
+  .story-cover-wrap { width: 112px; height: auto; }
+}
+@media (max-width: 560px) {
+  .story-card { gap: 13px; }
+  .story-cover-wrap { width: 104px; }
+  .story-card-title { font-size: 1.04rem; }
+  .story-card-summary { -webkit-line-clamp: 3; }
 }
 @media (max-width: 420px) {
   .story-card { gap: 11px; }
-  .story-cover-wrap { width: 76px; }
+  .story-cover-wrap { width: 104px; }
   .story-card-title { font-size: 1rem; }
-  .story-card-summary { -webkit-line-clamp: 3; }
+  .story-cover-placeholder { padding: 12px 9px; }
+  .story-cover-placeholder-title { font-size: 0.96rem; }
 }
 
 /* BROWSE V2 — active filter chips + mobile filter sheet */
@@ -1528,7 +1542,7 @@ img.story-cover { display: block; }
 }
 .omni-search { position: relative; width: 100%; min-width: 0; margin: 0; }
 .omni-search-box {
-  display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 4px 0 15px;
+  display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 4px 0 18px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2);
 }
 .omni-search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); }
@@ -1550,6 +1564,7 @@ img.story-cover { display: block; }
   font: inherit; font-size: 1rem; font-weight: 800; line-height: 1;
 }
 .header-icon-btn .omni-search-icon { color: inherit; }
+.omni-search-submit .omni-search-icon { width: 19px; height: 19px; flex-basis: 19px; color: var(--accent-text); }
 .search-suggestions {
   position: absolute; left: 0; right: 0; top: calc(100% + 8px); z-index: 90;
   display: none; max-height: min(70vh, 520px); overflow-y: auto; padding: 7px;
@@ -1679,7 +1694,7 @@ img.story-cover { display: block; }
   .hero-title { font-size: 1.52rem; }
   .story-banner { padding: 18px 15px; margin-top: 14px; }
   .story-card { gap: 12px; }
-  .story-cover-wrap { width: 78px; height: 112px; }
+  .story-cover-wrap { width: 104px; height: auto; }
   .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .toc-grid { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .toc-search { width: 138px; }
@@ -2274,7 +2289,6 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
 
             <form class="omni-search header-search-desktop" action="/browse" method="get" role="search" data-omni-search>
               <div class="omni-search-box">
-                <SearchIcon />
                 <input
                   class="omni-search-input"
                   type="search"
@@ -2286,7 +2300,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                   aria-controls="search-suggestions-desktop"
                   data-search-input
                 />
-                <button type="submit" class="omni-search-submit" aria-label="Tìm kiếm">→</button>
+                <button type="submit" class="omni-search-submit" aria-label="Tìm kiếm"><SearchIcon /></button>
               </div>
               <div id="search-suggestions-desktop" class="search-suggestions" role="listbox" data-search-suggestions />
             </form>
@@ -2365,7 +2379,6 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
           <div id="mobile-search-row" class="mobile-search-row">
             <form class="omni-search" action="/browse" method="get" role="search" data-omni-search>
               <div class="omni-search-box">
-                <SearchIcon />
                 <input
                   class="omni-search-input"
                   type="search"
@@ -2377,7 +2390,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                   aria-controls="search-suggestions-mobile"
                   data-search-input
                 />
-                <button type="submit" class="omni-search-submit" aria-label="Tìm kiếm">→</button>
+                <button type="submit" class="omni-search-submit" aria-label="Tìm kiếm"><SearchIcon /></button>
               </div>
               <div id="search-suggestions-mobile" class="search-suggestions" role="listbox" data-search-suggestions />
             </form>
