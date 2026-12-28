@@ -96,6 +96,35 @@ test('home keeps featured above personalized for every A/B variant', () => {
   assert.ok(featuredPos >= 0 && personalizedPos > featuredPos);
 });
 
+test('hotfix4: featured carousel loops seamlessly through end clones', () => {
+  const pages = read('src/ui/pages.tsx');
+  const start = pages.indexOf('Seamless infinite featured carousel');
+  const end = pages.indexOf('Homepage Taste Collections', start);
+  const carousel = pages.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  // Clone of last slide is prepended and clone of first appended.
+  assert.match(carousel, /insertBefore\(prepareClone\(realSlides\[totalSlides - 1\]\), realSlides\[0\]\)/);
+  assert.match(carousel, /appendChild\(prepareClone\(realSlides\[0\]\)\)/);
+  assert.match(carousel, /clone\.dataset\.featuredClone = 'true'/);
+  assert.match(carousel, /clone\.setAttribute\('aria-hidden', 'true'\)/);
+  // Wrap moves one physical step into a clone, then rebases instantly.
+  assert.match(carousel, /animateTo\(pos \+ delta\)/);
+  assert.match(carousel, /if \(pos === 0\) instantTo\(totalSlides\)/);
+  assert.match(carousel, /else if \(pos === totalSlides \+ 1\) instantTo\(1\)/);
+  assert.match(carousel, /track\.style\.scrollBehavior = 'auto'/);
+  // Adjacent dot jumps across the boundary also travel through the clone.
+  assert.match(carousel, /current === totalSlides - 1 && target === 0\) animateTo\(totalSlides \+ 1\)/);
+  assert.match(carousel, /current === 0 && target === totalSlides - 1\) animateTo\(0\)/);
+  // Native swipe settles on a clone and rebases; autoplay pauses politely.
+  assert.match(carousel, /Native swipe\/drag/);
+  assert.match(carousel, /prefers-reduced-motion: reduce/);
+  assert.match(carousel, /visibilitychange/);
+  assert.match(carousel, /focusin/);
+  assert.doesNotMatch(carousel, /jumpFeaturedCarousel\(curSlide \+ delta\)/);
+  const layout = read('src/ui/layout.tsx');
+  assert.match(layout, /@media \(prefers-reduced-motion: reduce\) \{\s*\.featured-track \{ scroll-behavior: auto; \}/);
+});
+
 test('StoryCard standardizes cover, placeholder, creator, updated time and zero metrics', () => {
   const pages = read('src/ui/pages.tsx');
   const start = pages.indexOf('const StoryCard:');

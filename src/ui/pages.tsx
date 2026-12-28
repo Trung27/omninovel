@@ -996,40 +996,194 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       dangerouslySetInnerHTML={{
         __html: `
 (function initHomeInteractive(){
-  // 1) Auto-scrolling Weekly Featured Carousel (max 10 works)
+  // 1) Seamless infinite featured carousel (max 10 works).
+  // Physical layout: [clone of last][real 1..N][clone of first]. Moving past
+  // either end slides forward/backward into the matching clone, then the
+  // scroll position is reset without animation to the identical real slide,
+  // so wrapping 10 -> 1 never rewinds through the slides in between.
   var track = document.getElementById('featured-track');
+  var carouselWrap = document.getElementById('featured-carousel');
   var dots = document.querySelectorAll('#featured-dots .carousel-dot');
-  var curSlide = 0;
   var totalSlides = track ? track.children.length : 0;
+  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var pos = 1; // physical index; real slides live at 1..totalSlides
   var timer = null;
+  var animating = false;
+  var pendingAction = null;
+  var settleTimer = null;
+  var userScrollTimer = null;
+  var pauseFlags = { hover: false, focus: false, touch: false };
 
-  function updateDots(idx) {
-    dots.forEach(function(d, i) { d.classList.toggle('active', i === idx); });
+  function realIndex(physical) {
+    return ((physical - 1) % totalSlides + totalSlides) % totalSlides;
   }
+  function updateDots(idx) {
+    dots.forEach(function(d, i) {
+      d.classList.toggle('active', i === idx);
+      if (i === idx) d.setAttribute('aria-current', 'true');
+      else d.removeAttribute('aria-current');
+    });
+  }
+  function publishState() {
+    if (!track) return;
+    track.dataset.featuredPosition = String(pos);
+    track.dataset.featuredIndex = String(realIndex(pos));
+    track.dataset.featuredTotal = String(totalSlides);
+    updateDots(realIndex(pos));
+  }
+  function slideLeft(physical) {
+    var slide = track.children[physical];
+    var first = track.children[0];
+    return slide && first ? slide.offsetLeft - first.offsetLeft : 0;
+  }
+  function instantTo(physical) {
+    pos = physical;
+    track.style.scrollBehavior = 'auto';
+    track.scrollLeft = slideLeft(physical);
+    void track.offsetHeight;
+    track.style.scrollBehavior = '';
+    publishState();
+  }
+  function normalizeClone() {
+    if (pos === 0) instantTo(totalSlides);
+    else if (pos === totalSlides + 1) instantTo(1);
+  }
+  function finishTransition() {
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    normalizeClone();
+    animating = false;
+    publishState();
+    if (pendingAction) {
+      var action = pendingAction;
+      pendingAction = null;
+      action();
+    }
+  }
+  function scheduleSettleCheck() {
+    if (settleTimer) clearTimeout(settleTimer);
+    var startedAt = Date.now();
+    settleTimer = setTimeout(function checkSettled() {
+      if (Math.abs(track.scrollLeft - slideLeft(pos)) <= 2) {
+        finishTransition();
+      } else if (Date.now() - startedAt > 2000) {
+        // User interrupted the smooth scroll; adopt the nearest slide.
+        pos = Math.max(0, Math.min(totalSlides + 1, Math.round(track.scrollLeft / (track.clientWidth || 1))));
+        finishTransition();
+      } else {
+        settleTimer = setTimeout(checkSettled, 120);
+      }
+    }, reducedMotion ? 30 : 520);
+  }
+  function animateTo(physical) {
+    if (userScrollTimer) { clearTimeout(userScrollTimer); userScrollTimer = null; }
+    pos = physical;
+    publishState();
+    if (reducedMotion) {
+      instantTo(physical);
+      finishTransition();
+      return;
+    }
+    animating = true;
+    track.scrollTo({ left: slideLeft(physical), behavior: 'smooth' });
+    scheduleSettleCheck();
+  }
+  function prepareClone(slide) {
+    var clone = slide.cloneNode(true);
+    clone.dataset.featuredClone = 'true';
+    clone.setAttribute('aria-hidden', 'true');
+    clone.querySelectorAll('[id]').forEach(function(el) { el.removeAttribute('id'); });
+    clone.querySelectorAll('a, button').forEach(function(el) { el.setAttribute('tabindex', '-1'); });
+    return clone;
+  }
+  window.moveFeaturedCarousel = function(delta) {
+    if (!track || totalSlides <= 1) return;
+    if (animating) {
+      pendingAction = function() { window.moveFeaturedCarousel(delta); };
+      return;
+    }
+    normalizeClone();
+    animateTo(pos + delta);
+  };
   window.jumpFeaturedCarousel = function(idx) {
     if (!track || totalSlides <= 1) return;
-    curSlide = ((idx % totalSlides) + totalSlides) % totalSlides;
-    var slide = track.children[curSlide];
-    if (slide) {
-      track.scrollTo({ left: slide.offsetLeft - track.offsetLeft, behavior: 'smooth' });
+    var target = ((idx % totalSlides) + totalSlides) % totalSlides;
+    if (animating) {
+      pendingAction = function() { window.jumpFeaturedCarousel(target); };
+      return;
     }
-    updateDots(curSlide);
+    normalizeClone();
+    var current = realIndex(pos);
+    if (target === current) return;
+    // Adjacent wrap jumps go through the clone so they keep sliding the
+    // same direction instead of rewinding across every slide.
+    if (current === totalSlides - 1 && target === 0) animateTo(totalSlides + 1);
+    else if (current === 0 && target === totalSlides - 1) animateTo(0);
+    else animateTo(target + 1);
   };
-  window.moveFeaturedCarousel = function(delta) {
-    window.jumpFeaturedCarousel(curSlide + delta);
-  };
+  function isPaused() {
+    return reducedMotion || document.hidden || pauseFlags.hover || pauseFlags.focus || pauseFlags.touch;
+  }
   function startAuto() {
-    if (!track || totalSlides <= 1) return;
+    if (!track || totalSlides <= 1 || isPaused()) return;
     stopAuto();
     timer = setInterval(function(){ window.moveFeaturedCarousel(1); }, 3500);
   }
   function stopAuto() { if (timer) { clearInterval(timer); timer = null; } }
+  function refreshAuto() { if (isPaused()) stopAuto(); else startAuto(); }
+
   if (track && totalSlides > 1) {
+    var realSlides = Array.prototype.slice.call(track.children);
+    track.insertBefore(prepareClone(realSlides[totalSlides - 1]), realSlides[0]);
+    track.appendChild(prepareClone(realSlides[0]));
+    instantTo(1);
+    window.__featuredCarouselState = function() {
+      return {
+        position: pos,
+        index: realIndex(pos),
+        total: totalSlides,
+        scrollLeft: track.scrollLeft,
+        slideWidth: track.clientWidth,
+        animating: animating
+      };
+    };
+    // Note: no scrollend listener — a late scrollend from the previous
+    // transition can fire mid-animation and would clear the animating flag
+    // early, making the scroll handler mistake programmatic scrolling for
+    // a user swipe. Settle is detected by reaching the target position.
+    track.addEventListener('scroll', function() {
+      var width = track.clientWidth || 1;
+      var nearest = Math.max(0, Math.min(totalSlides + 1, Math.round(track.scrollLeft / width)));
+      updateDots(realIndex(nearest));
+      if (animating) return;
+      // Native swipe/drag: once scrolling settles on a clone, silently
+      // rebase to the identical real slide at the other end.
+      if (userScrollTimer) clearTimeout(userScrollTimer);
+      userScrollTimer = setTimeout(function() {
+        if (animating) return;
+        pos = Math.max(0, Math.min(totalSlides + 1, Math.round(track.scrollLeft / (track.clientWidth || 1))));
+        normalizeClone();
+        publishState();
+      }, 160);
+    }, { passive: true });
+    var resizeTimer = null;
+    window.addEventListener('resize', function() {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function() {
+        normalizeClone();
+        instantTo(pos);
+      }, 120);
+    });
     startAuto();
-    track.addEventListener('mouseenter', stopAuto);
-    track.addEventListener('mouseleave', startAuto);
-    track.addEventListener('touchstart', stopAuto, { passive: true });
-    track.addEventListener('touchend', startAuto, { passive: true });
+    var pauseTarget = carouselWrap || track;
+    pauseTarget.addEventListener('mouseenter', function() { pauseFlags.hover = true; refreshAuto(); });
+    pauseTarget.addEventListener('mouseleave', function() { pauseFlags.hover = false; refreshAuto(); });
+    pauseTarget.addEventListener('focusin', function() { pauseFlags.focus = true; refreshAuto(); });
+    pauseTarget.addEventListener('focusout', function(event) {
+      if (!pauseTarget.contains(event.relatedTarget)) { pauseFlags.focus = false; refreshAuto(); }
+    });
+    track.addEventListener('touchstart', function() { pauseFlags.touch = true; refreshAuto(); }, { passive: true });
+    track.addEventListener('touchend', function() { pauseFlags.touch = false; refreshAuto(); }, { passive: true });
+    document.addEventListener('visibilitychange', refreshAuto);
   }
 
   // 2) Homepage Taste Collections Instant Filter

@@ -1332,6 +1332,11 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
 .featured-track {
   display: flex; overflow-x: auto; scroll-snap-type: x mandatory;
   scroll-behavior: smooth; scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+@media (prefers-reduced-motion: reduce) {
+  .featured-track { scroll-behavior: auto; }
+  .carousel-dot { transition: none; }
 }
 .featured-track::-webkit-scrollbar { display: none; }
 .featured-spotlight {
