@@ -2191,6 +2191,172 @@ body.no-copy .auth-card textarea {
   .hero { padding: 24px 18px; }
   .theme-dock { width: 100%; justify-content: space-between; }
 }
+
+/* ===== iOS SAFARI / PWA OPTIMIZATION ===== */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  min-height: 100dvh;
+  overscroll-behavior-x: none;
+  -webkit-tap-highlight-color: transparent;
+}
+a, button, summary, label, input, select, textarea, [role="button"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.topbar { padding-top: env(safe-area-inset-top, 0px); }
+body.omni-scroll-locked {
+  position: fixed; left: 0; right: 0; width: 100%;
+  overflow: hidden; overscroll-behavior: none;
+}
+.p-drawer, .toc-drawer {
+  height: 100dvh;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-top: calc(20px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+}
+.toc-drawer {
+  padding-left: calc(16px + env(safe-area-inset-left, 0px));
+}
+.p-drawer {
+  padding-right: calc(20px + env(safe-area-inset-right, 0px));
+}
+.toc-drawer-list, .search-suggestions, .admin-tabs-bar, .table-wrap {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.search-suggestions { max-height: min(70dvh, 520px); }
+.featured-track {
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+.featured-spotlight { scroll-snap-stop: always; }
+@media (hover: none) {
+  .btn:hover, .card-hover:hover, .brand:hover, .featured-cta:hover,
+  .oauth-provider-btn:hover:not(:disabled), .admin-avt-trigger:hover {
+    transform: none;
+  }
+  .btn:active, .header-icon-btn:active, .carousel-arrow:active,
+  .mobile-bottom-nav a:active, .dropdown-link:active, .toc-drawer-item:active {
+    opacity: 0.82;
+  }
+  .card-hover:active { border-color: var(--border-strong); }
+}
+@media (max-width: 820px) {
+  body {
+    background-attachment: scroll;
+    padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+  .container {
+    padding-left: max(14px, env(safe-area-inset-left, 14px));
+    padding-right: max(14px, env(safe-area-inset-right, 14px));
+  }
+  .mobile-search-row {
+    padding-left: max(12px, env(safe-area-inset-left, 12px));
+    padding-right: max(12px, env(safe-area-inset-right, 12px));
+  }
+  .mobile-drawer {
+    max-height: calc(100dvh - 58px - env(safe-area-inset-top, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-left: max(20px, env(safe-area-inset-left, 20px));
+    padding-right: max(20px, env(safe-area-inset-right, 20px));
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+  .reader-mobile-bar {
+    left: max(10px, env(safe-area-inset-left, 10px));
+    right: max(10px, env(safe-area-inset-right, 10px));
+  }
+  .reader-focus-exit {
+    right: max(14px, env(safe-area-inset-right, 14px));
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    min-height: 44px;
+  }
+  .read-progress-label {
+    top: calc(66px + env(safe-area-inset-top, 0px));
+    right: max(12px, env(safe-area-inset-right, 12px));
+  }
+  .reader-mobile-bar a, .reader-mobile-bar button {
+    min-width: 0; padding: 4px 2px; font-size: 0.78rem;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .p-drawer {
+    top: auto; height: min(80dvh, 720px);
+    padding-left: max(20px, env(safe-area-inset-left, 20px));
+    padding-right: max(20px, env(safe-area-inset-right, 20px));
+  }
+  /* iOS Safari auto-zooms focused controls below 16px; keep pinch zoom allowed. */
+  input, select, textarea, [contenteditable="true"],
+  .omni-search-input, .clerk-mount-area .cl-formFieldInput,
+  .clerk-mount-area .cl-otpCodeFieldInput {
+    font-size: 16px !important;
+  }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select, .omni-search-box { min-height: 44px; }
+  .omni-search-submit { width: 44px; height: 44px; margin-right: -4px; }
+  .btn, .btn-sm, .theme-btn, .bxh-tab, .reader-tab-btn, .reader-collapse-btn,
+  .auth-seg-btn, .auth-subtab, .active-filter-chip, .admin-tab-btn,
+  .toc-drawer-item, .pw-toggle-btn, .p-cmt-btn {
+    min-height: 44px;
+  }
+  .btn-sm { padding: 8px 12px; }
+  .pw-toggle-btn { width: 44px; right: 2px; }
+  .p-cmt-btn { min-width: 44px; padding: 6px 10px; }
+  .carousel-arrow { width: 44px; height: 44px; }
+  .carousel-dots { gap: 0; }
+  .carousel-dot {
+    position: relative; width: 28px; min-width: 28px; height: 44px;
+    background: transparent;
+  }
+  .carousel-dot::before {
+    content: ""; position: absolute; left: 50%; top: 50%;
+    width: 8px; height: 8px; border-radius: 99px;
+    transform: translate(-50%, -50%);
+    background: rgba(148, 163, 184, 0.45);
+    transition: width 0.22s, background 0.22s;
+  }
+  .carousel-dot.active { width: 40px; background: transparent; }
+  .carousel-dot.active::before { width: 24px; background: #3b82f6; }
+  .featured-footer-bar { padding: 2px 10px; }
+  /* Lighter compositing on iPhone GPUs: less blur, no card backdrop pass. */
+  .card { backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .topbar, .mobile-bottom-nav {
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  }
+  .featured-bg-blur { filter: blur(18px) brightness(0.36) saturate(1.3); }
+  .ambient-orb { opacity: 0.36; }
+}
+@media (max-width: 430px) {
+  .story-cover-wrap { width: 96px; }
+  .featured-spotlight { gap: 14px; padding: 16px 14px; min-height: 0; }
+  .featured-cover-box { width: 104px; height: 148px; }
+  .featured-author, .featured-rec { font-size: 0.86rem; }
+}
+/* iPhone landscape is wider than the mobile breakpoint but still touch:
+   keep 16px controls (no focus zoom) and 44px targets there too. */
+@media (hover: none), (pointer: coarse), (max-width: 932px) {
+  input, select, textarea, [contenteditable="true"],
+  .omni-search-input, .clerk-mount-area .cl-formFieldInput,
+  .clerk-mount-area .cl-otpCodeFieldInput {
+    font-size: 16px !important;
+  }
+  .btn, .btn-sm, .theme-btn, .bxh-tab, .carousel-arrow,
+  .auth-seg-btn, .auth-subtab, .active-filter-chip, .admin-tab-btn {
+    min-height: 44px;
+  }
+  .carousel-arrow { width: 44px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .topbar-inner { min-height: 52px; }
+  .hero { padding: 16px; margin: 10px 0 12px; }
+  .featured-spotlight { min-height: 0; padding: 16px 20px; }
+  .featured-cover-box { width: 104px; height: 148px; }
+  .auth-showcase { display: none; }
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -2216,7 +2382,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
     <html lang="vi" data-theme="xianxia">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>{title} — Thế Giới Mới</title>
         {cleanDescription ? <meta name="description" content={cleanDescription} /> : null}
         <meta name="robots" content={effectiveNoIndex ? 'noindex,nofollow' : 'index,follow,max-image-preview:large'} />
@@ -2238,11 +2404,13 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         <meta name="theme-color" content="#071014" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="Thế Giới Mới" />
+        <meta name="format-detection" content="telephone=no" />
         {preloadImage ? <link rel="preload" as="image" href={preloadImage} fetchpriority="high" /> : null}
         <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=3" />
         <link rel="alternate icon" href="/favicon.ico?v=3" />
-        <link rel="apple-touch-icon" href="/favicon.svg?v=3" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-192.png" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />
         <link
@@ -2252,7 +2420,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         <style dangerouslySetInnerHTML={{ __html: STYLES }} />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem('omni_theme')||'xianxia';if(t==='dark'||t==='night')t='xianxia';if(t==='sepia')t='paper';document.documentElement.setAttribute('data-theme',t);}catch(e){}})();`,
+            __html: `(function(){try{var t=localStorage.getItem('omni_theme')||'xianxia';if(t==='dark'||t==='night')t='xianxia';if(t==='sepia')t='paper';document.documentElement.setAttribute('data-theme',t);var c={xianxia:'#071014',scifi:'#050814',paper:'#f4ecdc',light:'#f3f6fb'}[t];var m=document.querySelector('meta[name="theme-color"]');if(m&&c)m.setAttribute('content',c);}catch(e){}})();`,
           }}
         />
       </head>
@@ -2509,6 +2677,9 @@ function syncThemeButtons(theme) {
 }
 function switchOmniTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
+  var themeColors = { xianxia: '#071014', scifi: '#050814', paper: '#f4ecdc', light: '#f3f6fb' };
+  var themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta && themeColors[theme]) themeMeta.setAttribute('content', themeColors[theme]);
   try { localStorage.setItem('omni_theme', theme); } catch(e) {}
   syncThemeButtons(theme);
   if (typeof window.trackOmniEvent === 'function') {
@@ -2518,6 +2689,35 @@ function switchOmniTheme(theme) {
 (function(){
   var cur = document.documentElement.getAttribute('data-theme') || 'xianxia';
   syncThemeButtons(cur);
+})();
+
+// iOS Safari ignores overflow:hidden on body for touch scrolling; pin the
+// body while an overlay drawer is open and restore the scroll position.
+(function initOmniScrollLock() {
+  var lockedY = null;
+  function anyDrawerOpen() {
+    return Boolean(document.querySelector('.toc-drawer.open, .p-drawer.open'));
+  }
+  function sync() {
+    var open = anyDrawerOpen();
+    if (open && lockedY === null) {
+      lockedY = window.scrollY || window.pageYOffset || 0;
+      document.body.style.top = (-lockedY) + 'px';
+      document.body.classList.add('omni-scroll-locked');
+    } else if (!open && lockedY !== null) {
+      var y = lockedY;
+      lockedY = null;
+      document.body.classList.remove('omni-scroll-locked');
+      document.body.style.top = '';
+      window.scrollTo(0, y);
+    }
+  }
+  if ('MutationObserver' in window) {
+    new MutationObserver(sync).observe(document.body, {
+      attributes: true, attributeFilter: ['class'], subtree: true
+    });
+  }
+  sync();
 })();
 
 // Header discovery search: debounced suggestions, recent searches, keyboard nav.

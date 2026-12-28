@@ -224,7 +224,7 @@ export const HomeAdminAvatarChatWidget: FC<{
         .admin-avt-trigger:hover { transform: translateY(-2px); }
         .admin-chat-window {
           width: min(375px, calc(100vw - 24px));
-          height: min(500px, calc(100vh - 140px));
+          height: min(500px, calc(100dvh - 140px));
           border-radius: 18px;
           background: var(--surface-solid);
           border: 1px solid var(--border-strong);

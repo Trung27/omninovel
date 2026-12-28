@@ -327,7 +327,7 @@ app.onError((err, c) => {
     <html lang="vi">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>Lỗi hệ thống — Thế Giới Mới</title>
       </head>
       <body style="margin:0;padding:40px 16px;background:#071014;color:#f3ecdc;font-family:system-ui,sans-serif;text-align:center;">
