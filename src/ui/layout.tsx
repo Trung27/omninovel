@@ -67,6 +67,22 @@ export const BrandMark: FC<{ size?: number; idPrefix?: string; className?: strin
   );
 };
 
+const SearchIcon: FC<{ className?: string }> = ({ className = 'omni-search-icon' }) => (
+  <svg
+    class={className}
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2.2" />
+    <path d="m20 20-3.8-3.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+  </svg>
+);
+
 interface LayoutProps {
   title: string;
   user: SessionUser | null;
@@ -1510,21 +1526,30 @@ img.story-cover { display: block; }
   padding: 0 5px; border-radius: 999px; background: var(--danger); color: #fff;
   font-size: 0.68rem; font-weight: 800; display: inline-flex; align-items: center; justify-content: center;
 }
-.omni-search { position: relative; width: 100%; min-width: 0; }
+.omni-search { position: relative; width: 100%; min-width: 0; margin: 0; }
 .omni-search-box {
-  display: flex; align-items: center; gap: 7px; height: 44px; padding: 0 7px 0 13px;
+  display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 4px 0 15px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2);
 }
 .omni-search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); }
+.omni-search-icon {
+  width: 20px; height: 20px; flex: 0 0 20px; display: block;
+  color: var(--accent); pointer-events: none;
+}
 .omni-search-input {
-  flex: 1; min-width: 0; height: 42px; border: 0; outline: 0; background: transparent;
-  color: var(--text); font: inherit; font-size: 0.9rem;
+  flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; outline: 0; background: transparent;
+  color: var(--text); font: inherit; font-size: 0.9rem; line-height: 1.25;
+  appearance: none; -webkit-appearance: none;
 }
-.omni-search-input::placeholder { color: var(--muted); }
+.omni-search-input::placeholder { color: var(--muted); opacity: 1; }
+.omni-search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .omni-search-submit {
-  width: 36px; height: 36px; border: 0; border-radius: 999px; cursor: pointer; flex-shrink: 0;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-text); font-weight: 800;
+  width: 36px; height: 36px; margin: 0; padding: 0; border: 0; border-radius: 999px; cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-text);
+  font: inherit; font-size: 1rem; font-weight: 800; line-height: 1;
 }
+.header-icon-btn .omni-search-icon { color: inherit; }
 .search-suggestions {
   position: absolute; left: 0; right: 0; top: calc(100% + 8px); z-index: 90;
   display: none; max-height: min(70vh, 520px); overflow-y: auto; padding: 7px;
@@ -1566,7 +1591,7 @@ img.story-cover { display: block; }
 .dropdown-link:hover { background: var(--surface-2); }
 .dropdown-sep { height: 1px; background: var(--border); margin: 7px 3px; }
 .account-summary {
-  min-height: 44px; max-width: 190px; padding: 6px 11px; border-radius: 999px;
+  height: 44px; max-width: 190px; padding: 0 12px; border-radius: 999px; line-height: 1.25;
   display: inline-flex; align-items: center; gap: 7px;
   border: 1px solid var(--border); background: var(--surface-2); font-weight: 700; font-size: 0.86rem;
 }
@@ -2249,7 +2274,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
 
             <form class="omni-search header-search-desktop" action="/browse" method="get" role="search" data-omni-search>
               <div class="omni-search-box">
-                <span aria-hidden="true">⌕</span>
+                <SearchIcon />
                 <input
                   class="omni-search-input"
                   type="search"
@@ -2323,7 +2348,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                   onclick="var r=document.getElementById('mobile-search-row');r.classList.toggle('open');if(r.classList.contains('open')){var i=r.querySelector('[data-search-input]');if(i)i.focus();}"
                   aria-label="Mở tìm kiếm"
                 >
-                  ⌕
+                  <SearchIcon />
                 </button>
                 <button
                   type="button"
@@ -2340,7 +2365,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
           <div id="mobile-search-row" class="mobile-search-row">
             <form class="omni-search" action="/browse" method="get" role="search" data-omni-search>
               <div class="omni-search-box">
-                <span aria-hidden="true">⌕</span>
+                <SearchIcon />
                 <input
                   class="omni-search-input"
                   type="search"

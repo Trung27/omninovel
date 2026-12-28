@@ -427,7 +427,6 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       </div>
     </section>
 
-    {abVariant === 'B' ? personalizedSection : null}
     {featured.length > 0 && (
       <section style="margin-top:22px;">
         <div class="section-head" style="margin-top:0;">
@@ -519,7 +518,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       </section>
     )}
 
-    {abVariant === 'A' ? personalizedSection : null}
+    {personalizedSection}
     <section style="margin-top:24px;" aria-labelledby="home-hot-title">
       <div class="section-head" style="margin-top:0;">
         <div>

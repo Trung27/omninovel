@@ -73,6 +73,24 @@ test('header is one-row discovery with search, account menu and admin guard', ()
   assert.doesNotMatch(header, /Trang Chủ<\/a>\s*<a href="\/browse" class=\{`nav-link/);
   assert.match(header, /mobile-search-row/);
   assert.match(header, /min-height:44px|header-icon-btn/);
+  // Hotfix: search uses a real SVG icon, vertically centered at header height.
+  assert.equal((header.match(/<SearchIcon \/>/g) || []).length, 3);
+  assert.doesNotMatch(header, /⌕/);
+  assert.match(layout, /\.omni-search-icon \{[^}]*width: 20px; height: 20px;/);
+  assert.match(layout, /\.omni-search-box \{[^}]*align-items: center;[^}]*height: 44px;/);
+  assert.match(layout, /\.omni-search-input \{[^}]*height: 100%;[^}]*padding: 0;/);
+  assert.match(layout, /\.account-summary \{[^}]*height: 44px;/);
+  assert.match(layout, /\.omni-search \{[^}]*margin: 0;/);
+});
+
+test('home keeps featured above personalized for every A/B variant', () => {
+  const pages = read('src/ui/pages.tsx');
+  const homeStart = pages.indexOf('export const HomePage');
+  const home = pages.slice(homeStart);
+  assert.doesNotMatch(home, /abVariant === '[AB]' \? personalizedSection/);
+  const featuredPos = home.indexOf('⭐ Truyện Đề Cử');
+  const personalizedPos = home.indexOf('{personalizedSection}');
+  assert.ok(featuredPos >= 0 && personalizedPos > featuredPos);
 });
 
 test('StoryCard standardizes cover, placeholder, creator, updated time and zero metrics', () => {
