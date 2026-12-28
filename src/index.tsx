@@ -146,6 +146,7 @@ import {
 } from './lib/nomination-service';
 import { apiRoutes } from './routes/api';
 import {
+  applySeoEnvironmentToHtml,
   assignAbVariant,
   buildSitemapIndex,
   buildSitemapSegment,
@@ -154,6 +155,7 @@ import {
   getPersonalizationEnabled,
   getRecommendations,
   ifNoneMatchMatches,
+  isNoIndexSite,
   publicCacheHeaders,
   resyncFtsBatch,
   resolveStorySlugRedirect,
@@ -165,6 +167,29 @@ import { getAdminDashboard, getAuthorAnalyticsPeriod, getChapterIntegrity, listA
 export { TrollBoxRoom };
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+// Environment SEO guard: staging/preview must never be indexed, and canonical/OG
+// URLs follow APP_URL instead of the production origin hard-coded in page props.
+app.use('*', async (c, next) => {
+  await next();
+  if (!c.res) return;
+  const headers = new Headers(c.res.headers);
+  if (isNoIndexSite(c.env)) headers.set('X-Robots-Tag', 'noindex, nofollow');
+  const contentType = headers.get('Content-Type') || '';
+  if (!contentType.includes('text/html')) {
+    c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
+    return;
+  }
+  const html = await c.res.clone().text().catch(() => '');
+  if (!html) return;
+  headers.delete('Content-Length');
+  headers.delete('ETag');
+  c.res = new Response(applySeoEnvironmentToHtml(html, c.env), {
+    status: c.res.status,
+    statusText: c.res.statusText,
+    headers,
+  });
+});
 
 // Guest Edge HTML Cache (180s Edge TTL for unauthenticated public pages -> ~0 D1 reads & ~0ms CPU)
 app.use('*', async (c, next) => {
@@ -191,7 +216,7 @@ app.use('*', async (c, next) => {
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
-        urlObj.searchParams.set('__guest_edge_v6', ageOk);
+        urlObj.searchParams.set('__guest_edge_v7', ageOk);
         const cacheKey = new Request(urlObj.toString(), { method: 'GET' });
 
         const cached = await cache.match(cacheKey).catch(() => undefined);

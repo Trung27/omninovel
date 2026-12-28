@@ -209,3 +209,29 @@ test('push validation, A/B assignment, cover attrs and migration are safe', asyn
   }
   assert.match(migration, /Rollback/);
 });
+
+test('staging noindex and canonical follow APP_URL without affecting production', async () => {
+  const svc = await bundle();
+  const { db } = seedDb();
+  const staging = { DB: db, APP_URL: 'https://omninovel-staging.thegioimoi.workers.dev', APP_ENV: 'staging', NOINDEX_SITE: 'true' };
+  const production = { DB: db, APP_URL: 'https://thegioimoiomninovel.id.vn', APP_ENV: 'production', NOINDEX_SITE: 'false' };
+  assert.equal(svc.isNoIndexSite(staging), true);
+  assert.equal(svc.isNoIndexSite({ APP_ENV: 'preview' }), true);
+  assert.equal(svc.isNoIndexSite(production), false);
+  assert.equal(svc.isNoIndexSite({ APP_ENV: 'production' }), false);
+  assert.equal(svc.canonicalUrl(staging, 'https://thegioimoiomninovel.id.vn/story/truyen-mot'), 'https://omninovel-staging.thegioimoi.workers.dev/story/truyen-mot');
+  assert.equal(svc.canonicalUrl(production, '/browse'), 'https://thegioimoiomninovel.id.vn/browse');
+  const html = '<html><head><meta name="robots" content="index,follow,max-image-preview:large" /><link rel="canonical" href="https://thegioimoiomninovel.id.vn/" /><meta property="og:url" content="https://thegioimoiomninovel.id.vn/" /></head><body>https://thegioimoiomninovel.id.vn</body></html>';
+  const stagingHtml = svc.applySeoEnvironmentToHtml(html, staging);
+  assert.match(stagingHtml, /<meta name="robots" content="noindex,nofollow" \/>/);
+  assert.match(stagingHtml, /rel="canonical" href="https:\/\/omninovel-staging\.thegioimoi\.workers\.dev\/"/);
+  assert.match(stagingHtml, /property="og:url" content="https:\/\/omninovel-staging\.thegioimoi\.workers\.dev\/"/);
+  assert.match(stagingHtml, /<body>https:\/\/thegioimoiomninovel\.id\.vn<\/body>/);
+  assert.equal(svc.applySeoEnvironmentToHtml(html, production), html);
+  assert.equal(svc.robotsTxt(staging), 'User-agent: *\nDisallow: /\n');
+  assert.doesNotMatch(await svc.buildSitemapIndex(staging), /<sitemap>/);
+  assert.doesNotMatch(await svc.buildSitemapSegment(staging, 'stories', 1), /<url>/);
+  const index = read('src/index.tsx');
+  assert.match(index, /X-Robots-Tag/);
+  assert.match(index, /applySeoEnvironmentToHtml/);
+});

@@ -17,6 +17,8 @@ binding = "ASSETS"
 APP_NAME = "Thế Giới Mới"
 # Cập nhật APP_URL thành URL tên miền chính thức của bạn
 APP_URL = "https://thegioimoiomninovel.id.vn"
+APP_ENV = "production"
+NOINDEX_SITE = "false"
 R2_CDN_URL = "https://cdn.thegioimoiomninovel.id.vn"
 # Thêm các tài khoản Gmail quản trị viên mặc định (phân tách bởi dấu phẩy)
 ADMIN_EMAILS = "trungykh2017@gmail.com,phamanhphuc1vt123@gmail.com"

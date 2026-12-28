@@ -38,6 +38,39 @@ export function siteOrigin(env?: Env): string {
   return /^https:\/\//.test(raw) ? raw : SITE_ORIGIN;
 }
 
+export function isNoIndexSite(env?: Env): boolean {
+  const flag = String(env?.NOINDEX_SITE || '').trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(flag)) return true;
+  if (['0', 'false', 'no', 'off'].includes(flag)) return false;
+  const appEnv = String(env?.APP_ENV || '').trim().toLowerCase();
+  return ['staging', 'preview', 'development', 'dev', 'test'].includes(appEnv);
+}
+
+export function canonicalUrl(env: Env | undefined, pathOrUrl: string): string {
+  const origin = siteOrigin(env);
+  if (pathOrUrl === SITE_ORIGIN || pathOrUrl.startsWith(`${SITE_ORIGIN}/`)) {
+    return `${origin}${pathOrUrl.slice(SITE_ORIGIN.length) || '/'}`;
+  }
+  return absoluteUrl(env, pathOrUrl);
+}
+
+export function applySeoEnvironmentToHtml(html: string, env?: Env): string {
+  const origin = siteOrigin(env);
+  const headEnd = html.indexOf('</head>');
+  if (headEnd < 0) return html;
+  let head = html.slice(0, headEnd);
+  const rest = html.slice(headEnd);
+  if (origin !== SITE_ORIGIN) head = head.split(SITE_ORIGIN).join(origin);
+  if (isNoIndexSite(env)) {
+    if (/<meta name="robots" content="[^"]*"\s*\/?>/.test(head)) {
+      head = head.replace(/<meta name="robots" content="[^"]*"\s*\/?>/, '<meta name="robots" content="noindex,nofollow" />');
+    } else {
+      head = head.replace(/<title>/, '<meta name="robots" content="noindex,nofollow" /><title>');
+    }
+  }
+  return head + rest;
+}
+
 export function escapeXml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -198,6 +231,9 @@ export function sitemapIndexXml(entries: Array<{ loc: string; lastmod?: string |
 }
 
 export function robotsTxt(env?: Env): string {
+  if (isNoIndexSite(env)) {
+    return ['User-agent: *', 'Disallow: /', ''].join('\n');
+  }
   const origin = siteOrigin(env);
   return [
     'User-agent: *',
@@ -229,6 +265,7 @@ async function countRows(db: D1Database, sql: string): Promise<number> {
 }
 
 export async function buildSitemapIndex(env: Env): Promise<string> {
+  if (isNoIndexSite(env)) return sitemapIndexXml([]);
   await ensureDot6Schema(env.DB);
   const origin = siteOrigin(env);
   const [stories, chapters, categories, tags] = await Promise.all([
@@ -250,6 +287,7 @@ export async function buildSitemapIndex(env: Env): Promise<string> {
 }
 
 export async function buildSitemapSegment(env: Env, kind: string, page: number): Promise<string | null> {
+  if (isNoIndexSite(env)) return sitemapXml([]);
   await ensureDot6Schema(env.DB);
   const origin = siteOrigin(env);
   const safePage = Math.max(1, Math.floor(page || 1));

@@ -25,6 +25,8 @@ export interface Env {
   VIEW_CACHE?: KVNamespace;
   APP_NAME?: string;
   APP_URL?: string;
+  APP_ENV?: string;
+  NOINDEX_SITE?: string;
   R2_CDN_URL?: string;
   ADMIN_EMAILS?: string;
   SESSION_SECRET?: string;
