@@ -626,7 +626,7 @@ dot5ApiRoutes.post('/studio/import/preview', async (c) => {
     windowSeconds: 3600,
   });
   if (!rl.allowed) return c.json({ error: 'Bạn tạo bản xem trước import quá nhanh.' }, 429);
-  const body = await c.req.parseBody();
+  const body = await c.req.parseBody({ all: true });
   const file = body.import_file;
   const pasted = String(body.raw_content || '');
   let name = 'pasted-content.md';

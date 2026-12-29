@@ -12,6 +12,7 @@ import {
   formatWorkTypeShortVi,
 } from '../lib/vi-labels';
 import { Layout } from './layout';
+import { CategoryChips } from './category-chips';
 import type { GlossaryTerm } from '../lib/studio-service';
 
 export const ConvertStudioPage: FC<{
@@ -171,11 +172,9 @@ export const ConvertStudioPage: FC<{
             </div>
             <div>
               <label class="muted">Thể loại bổ sung (chọn nhiều)</label>
-              <select name="category_ids" multiple size={Math.min(6, Math.max(3, categories.length))}>
-                {categories.map((c) => <option value={c.id}>{c.name}</option>)}
-              </select>
+              <CategoryChips categories={categories} />
             </div>
-            <div class="grid grid-2" style="gap:10px;">
+            <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
               <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
               <div><label class="muted">Lịch đăng</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
               <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} /></div>
@@ -231,7 +230,7 @@ export const ConvertStudioPage: FC<{
                     : '0 từ'}
                 </div>
               </div>
-              <div class="grid grid-2" style="gap:10px;">
+              <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
                 <div><label class="muted">Lời người đăng đầu chương</label><input class="input" name="author_note_top" placeholder="Lời nhắn đầu chương..." /></div>
                 <div><label class="muted">Lời người đăng cuối chương</label><input class="input" name="author_note_bottom" placeholder="Lời nhắn cuối chương..." /></div>
                 <div><label class="muted">Hẹn giờ xuất bản</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
@@ -322,15 +321,13 @@ function updateConvertWordMeter(txt) {
             <div><label class="muted">Người đăng</label><input class="input" id="cn-import-creator" name="converter_name" value={user.display_name} /></div>
             <div><label class="muted">Tác giả gốc</label><input class="input" name="original_author" /></div>
             <div><label class="muted">Nguồn gốc</label><input class="input" name="source_url" placeholder="https://..." /></div>
-            <div>
+            <div style="grid-column:1 / -1;">
               <label class="muted">Thể loại truyện mới (chọn nhiều)</label>
-              <select name="category_ids" multiple size={Math.min(5, Math.max(3, categories.length))}>
-                {categories.map((c) => <option value={c.id}>{c.name}</option>)}
-              </select>
+              <CategoryChips categories={categories} />
             </div>
           </div>
           <textarea name="summary" rows={3} placeholder="Tóm tắt truyện mới (nếu tạo mới)..." />
-          <div class="grid grid-3" style="gap:10px;">
+          <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
             <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
             <div><label class="muted">Tags</label><input class="input" name="tags" list="convert-tag-suggestions" /></div>
             <div><label class="muted">Lịch đăng truyện mới</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>

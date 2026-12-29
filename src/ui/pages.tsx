@@ -69,6 +69,7 @@ import {
   formatWorkTypeShortVi,
 } from '../lib/vi-labels';
 import { BrandMark, Layout } from './layout';
+import { CategoryChips } from './category-chips';
 import { AdminOperationsPanel, type AdminOperationsData } from './admin-pages';
 import { maskEmail } from '../lib/admin-service';
 import { renderChapterMarkdown } from '../lib/markdown';
@@ -4289,7 +4290,7 @@ export const ReaderPage: FC<{
                     ← Chương trước
                   </a>
                 ) : (
-                  <span class="btn btn-sm" style="opacity:0.45;cursor:default;">← Chương trước</span>
+                  <span class="btn btn-sm is-disabled" aria-disabled="true">← Chương trước</span>
                 )}
               </span>
               <button
@@ -4311,7 +4312,7 @@ export const ReaderPage: FC<{
                     Chương sau →
                   </a>
                 ) : (
-                  <span class="btn btn-sm" style="opacity:0.45;cursor:default;">Chương mới nhất</span>
+                  <span class="btn btn-sm is-disabled" aria-disabled="true">Chương mới nhất</span>
                 )}
               </span>
             </div>
@@ -4365,7 +4366,9 @@ export const ReaderPage: FC<{
               >
                 ← Chương trước
               </a>
-            ) : null}
+            ) : (
+              <span class="btn is-disabled" aria-disabled="true">← Chương trước</span>
+            )}
           </span>
           <div style="display:inline-flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn" id="reader-bottom-toc-btn" onclick="openReaderTocDrawer()">
@@ -4402,7 +4405,7 @@ export const ReaderPage: FC<{
                 Chương sau →
               </a>
             ) : (
-              <span class="muted">Đã đến chương mới nhất</span>
+              <span class="btn is-disabled" aria-disabled="true">Chương mới nhất</span>
             )}
           </span>
         </div>
@@ -4411,13 +4414,13 @@ export const ReaderPage: FC<{
           {prevNum ? (
             <a id="reader-mobile-prev" href={`/story/${story.slug}/chapter/${prevNum}`} class="js-chapter-nav" data-target-ch={prevNum}>← Trước</a>
           ) : (
-            <span class="is-disabled">← Trước</span>
+            <span class="is-disabled" aria-disabled="true">← Trước</span>
           )}
           <button type="button" onclick="openReaderTocDrawer()">📑 Mục lục</button>
           {nextNum ? (
             <a id="reader-mobile-next" href={`/story/${story.slug}/chapter/${nextNum}`} class="js-chapter-nav" data-target-ch={nextNum}>Sau →</a>
           ) : (
-            <span class="is-disabled">Mới nhất</span>
+            <span class="is-disabled" aria-disabled="true">Mới nhất</span>
           )}
           <button type="button" onclick="setReaderToolbarCollapsed(false);toggleReaderToolPanel('font');">Aa Cài đặt</button>
         </nav>
@@ -5427,7 +5430,7 @@ function updateReaderPrevNextDom(curNum) {
       const pNum = curNum - 1;
       prevSlot.innerHTML = '<a href="/story/' + slugEnc + '/chapter/' + pNum + '" class="btn js-chapter-nav" data-target-ch="' + pNum + '">← Chương trước</a>';
     } else {
-      prevSlot.innerHTML = '';
+      prevSlot.innerHTML = '<span class="btn is-disabled" aria-disabled="true">← Chương trước</span>';
     }
   }
   if (nextSlot) {
@@ -5435,7 +5438,7 @@ function updateReaderPrevNextDom(curNum) {
       const nNum = curNum + 1;
       nextSlot.innerHTML = '<a href="/story/' + slugEnc + '/chapter/' + nNum + '" class="btn btn-primary js-next-chapter js-chapter-nav" data-target-ch="' + nNum + '">Chương sau →</a>';
     } else {
-      nextSlot.innerHTML = '<span class="muted">Đã đến chương mới nhất</span>';
+      nextSlot.innerHTML = '<span class="btn is-disabled" aria-disabled="true">Chương mới nhất</span>';
     }
   }
   const topPrev = document.getElementById('reader-top-prev-slot');
@@ -5444,22 +5447,22 @@ function updateReaderPrevNextDom(curNum) {
   if (topPrev) {
     topPrev.innerHTML = curNum > 1
       ? '<a href="/story/' + slugEnc + '/chapter/' + (curNum - 1) + '" class="btn btn-sm js-chapter-nav" data-target-ch="' + (curNum - 1) + '">← Chương trước</a>'
-      : '<span class="btn btn-sm" style="opacity:0.45;cursor:default;">← Chương trước</span>';
+      : '<span class="btn btn-sm is-disabled" aria-disabled="true">← Chương trước</span>';
   }
   if (topNext) {
     topNext.innerHTML = curNum < TOTAL_CHAPTERS
       ? '<a href="/story/' + slugEnc + '/chapter/' + (curNum + 1) + '" class="btn btn-primary btn-sm js-chapter-nav" data-target-ch="' + (curNum + 1) + '">Chương sau →</a>'
-      : '<span class="btn btn-sm" style="opacity:0.45;cursor:default;">Chương mới nhất</span>';
+      : '<span class="btn btn-sm is-disabled" aria-disabled="true">Chương mới nhất</span>';
   }
   if (topToc) topToc.textContent = '📑 ' + curNum + '/' + TOTAL_CHAPTERS;
   const mobileBar = document.querySelector('.reader-mobile-bar');
   if (mobileBar && mobileBar.children.length >= 4) {
     mobileBar.children[0].outerHTML = curNum > 1
       ? '<a id="reader-mobile-prev" href="/story/' + slugEnc + '/chapter/' + (curNum - 1) + '" class="js-chapter-nav" data-target-ch="' + (curNum - 1) + '">← Trước</a>'
-      : '<span class="is-disabled">← Trước</span>';
+      : '<span class="is-disabled" aria-disabled="true">← Trước</span>';
     mobileBar.children[2].outerHTML = curNum < TOTAL_CHAPTERS
       ? '<a id="reader-mobile-next" href="/story/' + slugEnc + '/chapter/' + (curNum + 1) + '" class="js-chapter-nav" data-target-ch="' + (curNum + 1) + '">Sau →</a>'
-      : '<span class="is-disabled">Mới nhất</span>';
+      : '<span class="is-disabled" aria-disabled="true">Mới nhất</span>';
   }
 }
 
@@ -8531,14 +8534,12 @@ export const StudioPage: FC<{
             </div>
           </div>
           <div>
-            <label class="muted">Thể loại bổ sung (giữ Ctrl/Cmd để chọn nhiều)</label>
-            <select name="category_ids" multiple size={Math.min(6, Math.max(3, categories.length))}>
-              {categories.map((c) => <option value={c.id}>{c.name}</option>)}
-            </select>
+            <label class="muted">Thể loại bổ sung (chọn nhiều)</label>
+            <CategoryChips categories={categories} />
           </div>
-          <div class="grid grid-2" style="gap:10px;">
+          <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
             <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} placeholder="Tên nhân vật chính, phân cách bằng dấu phẩy" /></div>
-            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" /><div class="muted" style="font-size:.76rem;">Để trống để đăng ngay hoặc lưu nháp bên dưới.</div></div>
+            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" /><div class="muted field-note">Để trống để đăng ngay hoặc lưu nháp bên dưới.</div></div>
             <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} placeholder="Tiêu đề tìm kiếm (tùy chọn)" /></div>
             <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} placeholder="Mô tả tìm kiếm (tùy chọn)" /></div>
           </div>
@@ -8606,7 +8607,7 @@ export const StudioPage: FC<{
                   : '0 từ'}
               </div>
             </div>
-            <div class="grid grid-2" style="gap:10px;">
+            <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
               <div><label class="muted">Lời tác giả đầu chương</label><input class="input" name="author_note_top" placeholder="Ghi chú gửi độc giả..." /></div>
               <div><label class="muted">Lời tác giả cuối chương</label><input class="input" name="author_note_bottom" placeholder="Lời nhắn cuối chương..." /></div>
               <div><label class="muted">Hẹn giờ xuất bản</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>

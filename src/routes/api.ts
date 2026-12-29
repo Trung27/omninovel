@@ -557,7 +557,7 @@ apiRoutes.post('/stories', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
 
-  const body = await c.req.parseBody();
+  const body = await c.req.parseBody({ all: true });
   const title = String(body.title || '').trim();
   const summary = String(body.summary || '').trim();
   const workType = normalizeWorkType(String(body.work_type || 'original'));
@@ -732,7 +732,7 @@ apiRoutes.post('/stories/:id/update', async (c) => {
     return c.json({ error: 'Bạn không có quyền chỉnh sửa tác phẩm này.' }, 403);
   }
 
-  const body = await c.req.parseBody();
+  const body = await c.req.parseBody({ all: true });
   const title = String(body.title || '').trim();
   const summary = String(body.summary || '').trim();
   if (!title) {

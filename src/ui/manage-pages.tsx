@@ -6,6 +6,7 @@ import type { FeedbackTicketRow } from '../lib/support-service';
 import { isAdminRole } from '../lib/auth';
 import { getStudioHrefByWorkType, getStudioLabelByWorkType } from '../lib/vi-labels';
 import { Layout } from './layout';
+import { CategoryChips } from './category-chips';
 
 function buildWindowedPages(currentPage: number, totalPages: number): (number | 'ellipsis')[] {
   if (totalPages <= 9) {
@@ -248,15 +249,13 @@ export const ManageStoryPage: FC<{
             </div>
           </div>
 
-          <div class="grid grid-3" style="gap:10px;">
-            <div>
-              <label class="muted">Thể loại bổ sung (chọn nhiều)</label>
-              <select name="category_ids" multiple size={Math.min(6, Math.max(3, categories.length))}>
-                {categories.map((c) => <option value={c.id} selected={categoryIds.includes(c.id)}>{c.name}</option>)}
-              </select>
-            </div>
+          <div>
+            <label class="muted">Thể loại bổ sung (chọn nhiều)</label>
+            <CategoryChips categories={categories} selectedIds={categoryIds} />
+          </div>
+          <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
             <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} value={story.main_characters || ''} /></div>
-            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" value={(story.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} /><div class="muted" style="font-size:.76rem;">Lịch tương lai sẽ giữ truyện ở trạng thái nháp đến hạn.</div></div>
+            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" value={(story.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} /><div class="muted field-note">Lịch tương lai sẽ giữ truyện ở trạng thái nháp đến hạn.</div></div>
             <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} value={story.seo_title || ''} /></div>
             <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320}>{story.seo_description || ''}</textarea></div>
           </div>
@@ -857,11 +856,11 @@ export const EditChapterPage: FC<{
             </details>
           </div>
 
-          <div class="grid grid-3" style="gap:10px;">
+          <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
             <div>
               <label class="muted">Hẹn giờ xuất bản</label>
               <input class="input" type="datetime-local" name="scheduled_publish_at" value={(chapter.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} />
-              <div class="muted" style="font-size:.76rem;">Lịch tương lai giữ chương ở bản nháp đến hạn.</div>
+              <div class="muted field-note">Lịch tương lai giữ chương ở bản nháp đến hạn.</div>
             </div>
             <div>
               <label class="muted">Lời tác giả đầu chương (tùy chọn)</label>

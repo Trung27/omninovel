@@ -101,7 +101,7 @@ phase3ApiRoutes.post('/stories/import', async (c) => {
   if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
-  const body = await c.req.parseBody();
+  const body = await c.req.parseBody({ all: true });
   const title = String(body.title || '').trim();
   const summary = String(body.summary || '').trim();
   const pasted = String(body.raw_content || '');
@@ -127,8 +127,9 @@ phase3ApiRoutes.post('/stories/import', async (c) => {
         newStory: {
           title,
           summary,
-          categoryIds: String(body.category_ids || body.category_id || '')
-            .split(',')
+          categoryIds: (Array.isArray(body.category_ids)
+            ? body.category_ids.map(String)
+            : String(body.category_ids || body.category_id || '').split(','))
             .map((id) => id.trim())
             .filter(Boolean),
           rating: String(body.rating || 'G'),
