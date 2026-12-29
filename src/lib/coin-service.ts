@@ -20,7 +20,31 @@ import { isExclusiveOriginal } from './monetization-service';
 export const COIN_VALUE_VND = 100;
 export const VIP_UNLOCK_DISCOUNT_PERCENT = 20;
 export const DEFAULT_CHAPTER_PRICE_COINS = 5;
+/** Author-chosen unlock price range per chapter (user decision 2026-12-30). */
+export const MIN_CHAPTER_PRICE_COINS = 5;
+export const MAX_CHAPTER_PRICE_COINS = 10;
 export const EARLY_ACCESS_DAYS = 3;
+
+export type ChapterPriceValidation =
+  | { ok: true; priceCoins: number }
+  | { ok: false; error: string };
+
+/** Hard server-side bound: integer 5-10 xu per chapter, nothing else. */
+export function validateChapterPriceCoins(value: unknown): ChapterPriceValidation {
+  const price = Number(value);
+  if (!Number.isInteger(price) || price < MIN_CHAPTER_PRICE_COINS || price > MAX_CHAPTER_PRICE_COINS) {
+    return {
+      ok: false,
+      error: `Giá mở khóa mỗi chương phải là số nguyên từ ${MIN_CHAPTER_PRICE_COINS} đến ${MAX_CHAPTER_PRICE_COINS} xu (tác giả tự chọn trong khoảng này).`,
+    };
+  }
+  return { ok: true, priceCoins: price };
+}
+
+function clampChapterPriceCoins(value: number): number {
+  const price = Math.round(Number(value) || DEFAULT_CHAPTER_PRICE_COINS);
+  return Math.max(MIN_CHAPTER_PRICE_COINS, Math.min(MAX_CHAPTER_PRICE_COINS, price));
+}
 
 export interface CoinPackage {
   id: string;
@@ -106,9 +130,10 @@ export function evaluateChapterAccess(input: {
   now?: Date;
 }): ChapterAccess {
   const now = input.now || new Date();
-  const priceCoins = Math.max(
-    1,
-    Math.round(input.config?.price_coins || input.settings.default_price_coins || DEFAULT_CHAPTER_PRICE_COINS)
+  // Clamp defensively so any legacy/out-of-range stored price still charges
+  // within the author-chosen 5-10 xu band.
+  const priceCoins = clampChapterPriceCoins(
+    input.config?.price_coins || input.settings.default_price_coins || DEFAULT_CHAPTER_PRICE_COINS
   );
   const base: ChapterAccess = {
     allowed: true,
@@ -226,7 +251,9 @@ export async function getCoinSettings(db: D1Database): Promise<CoinSettings> {
 export async function updateCoinSettings(
   db: D1Database,
   input: { authorSharePercent: number; vipPoolSharePercent: number; defaultPriceCoins: number }
-): Promise<void> {
+): Promise<{ ok: true; defaultPriceCoins: number } | { ok: false; error: string }> {
+  const validated = validateChapterPriceCoins(input.defaultPriceCoins);
+  if (!validated.ok) return validated;
   await ensureCoinSchema(db);
   const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
   await db
@@ -234,8 +261,9 @@ export async function updateCoinSettings(
       `UPDATE coin_settings SET author_share_percent = ?, vip_pool_share_percent = ?,
          default_price_coins = ?, updated_at = datetime('now') WHERE id = 1`
     )
-    .bind(clampPct(input.authorSharePercent), clampPct(input.vipPoolSharePercent), Math.max(1, Math.min(1000, Math.round(input.defaultPriceCoins || DEFAULT_CHAPTER_PRICE_COINS))))
+    .bind(clampPct(input.authorSharePercent), clampPct(input.vipPoolSharePercent), validated.priceCoins)
     .run();
+  return { ok: true, defaultPriceCoins: validated.priceCoins };
 }
 
 export async function getCoinBalance(db: D1Database, userId: string | null | undefined): Promise<number> {
@@ -297,7 +325,9 @@ export async function getStoryCoinConfig(db: D1Database, storyId: string): Promi
 export async function setStoryCoinConfig(
   db: D1Database,
   input: { storyId: string; lockFromChapter: number; priceCoins: number; updatedBy: string }
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; priceCoins: number } | { ok: false; error: string }> {
+  const validated = validateChapterPriceCoins(input.priceCoins);
+  if (!validated.ok) return validated;
   await ensureCoinSchema(db);
   const story = await db
     .prepare('SELECT id, work_type, is_exclusive_original FROM stories WHERE id = ? LIMIT 1')
@@ -312,7 +342,7 @@ export async function setStoryCoinConfig(
     };
   }
   const lockFrom = Math.max(0, Math.round(Number(input.lockFromChapter) || 0));
-  const price = Math.max(1, Math.min(1000, Math.round(Number(input.priceCoins) || DEFAULT_CHAPTER_PRICE_COINS)));
+  const price = validated.priceCoins;
   await db
     .prepare(
       `INSERT INTO story_coin_config (story_id, lock_from_chapter, price_coins, updated_by, updated_at)
@@ -322,7 +352,7 @@ export async function setStoryCoinConfig(
     )
     .bind(input.storyId, lockFrom, price, input.updatedBy)
     .run();
-  return { ok: true };
+  return { ok: true, priceCoins: price };
 }
 
 export async function hasUnlockedChapter(db: D1Database, userId: string | null | undefined, chapterId: string): Promise<boolean> {

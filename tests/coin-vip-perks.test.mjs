@@ -122,3 +122,77 @@ test('wiring: server-side rights gate, idempotent refs, leak paths closed', () =
   assert.match(migration, /CHECK \(balance >= 0\)/);
   assert.match(migration, /ref TEXT NOT NULL UNIQUE/);
 });
+
+test('chapter unlock price: author chooses integer 5-10 xu, hard server bound', async () => {
+  assert.equal(svc.MIN_CHAPTER_PRICE_COINS, 5);
+  assert.equal(svc.MAX_CHAPTER_PRICE_COINS, 10);
+  assert.equal(svc.DEFAULT_CHAPTER_PRICE_COINS, 5);
+  // Boundary values.
+  assert.equal(svc.validateChapterPriceCoins(4).ok, false);
+  assert.deepEqual(svc.validateChapterPriceCoins(5), { ok: true, priceCoins: 5 });
+  assert.deepEqual(svc.validateChapterPriceCoins(10), { ok: true, priceCoins: 10 });
+  assert.equal(svc.validateChapterPriceCoins(11).ok, false);
+  // Non-integers / junk are refused too, with a clear message.
+  for (const bad of [5.5, 0, -5, NaN, 'abc', undefined, null]) {
+    const res = svc.validateChapterPriceCoins(bad);
+    assert.equal(res.ok, false, String(bad));
+    assert.match(res.error, /từ 5 đến 10 xu/);
+  }
+  // Write paths enforce it before touching the DB.
+  const noDb = null;
+  assert.equal(
+    (await svc.setStoryCoinConfig(noDb, { storyId: 's1', lockFromChapter: 1, priceCoins: 4, updatedBy: 'a' })).ok,
+    false
+  );
+  assert.equal(
+    (await svc.setStoryCoinConfig(noDb, { storyId: 's1', lockFromChapter: 1, priceCoins: 11, updatedBy: 'a' })).ok,
+    false
+  );
+  assert.equal(
+    (await svc.updateCoinSettings(noDb, { authorSharePercent: 60, vipPoolSharePercent: 50, defaultPriceCoins: 4 })).ok,
+    false
+  );
+  assert.equal(
+    (await svc.updateCoinSettings(noDb, { authorSharePercent: 60, vipPoolSharePercent: 50, defaultPriceCoins: 11 })).ok,
+    false
+  );
+  // 5 and 10 are accepted on the story-config write path (mock D1).
+  const bound = [];
+  const mockDb = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          bound.push([sql, args]);
+          return this;
+        },
+        async run() {
+          return { meta: { changes: 1 } };
+        },
+        async first() {
+          return { id: 's1', work_type: 'original', is_exclusive_original: 1 };
+        },
+      };
+    },
+  };
+  for (const price of [5, 10]) {
+    const res = await svc.setStoryCoinConfig(mockDb, {
+      storyId: 's1',
+      lockFromChapter: 3,
+      priceCoins: price,
+      updatedBy: 'author',
+    });
+    assert.deepEqual(res, { ok: true, priceCoins: price });
+  }
+  // Legacy out-of-range stored prices are clamped into the 5-10 band at charge time.
+  const low = access({ config: { story_id: 's1', lock_from_chapter: 1, price_coins: 4 } });
+  assert.equal(low.priceCoins, 5);
+  assert.equal(low.vipPriceCoins, 4);
+  const high = access({ config: { story_id: 's1', lock_from_chapter: 1, price_coins: 11 } });
+  assert.equal(high.priceCoins, 10);
+  assert.equal(high.vipPriceCoins, 8);
+  // Admin UI exposes the 5-10 range.
+  const pages = read('src/ui/pages.tsx');
+  assert.match(pages, /name="price_coins" type="number" min="5" max="10"/);
+  assert.match(pages, /name="default_price_coins" type="number" min="5" max="10"/);
+  assert.match(pages, /500đ–1\.000đ/);
+});

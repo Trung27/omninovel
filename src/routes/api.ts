@@ -2346,13 +2346,13 @@ apiRoutes.post('/admin/stories/coin-config', async (c) => {
   const res = await setStoryCoinConfig(c.env.DB, {
     storyId,
     lockFromChapter: Number(form.lock_from_chapter || 0),
-    priceCoins: Number(form.price_coins || 5),
+    priceCoins: form.price_coins === undefined ? 5 : Number(form.price_coins),
     updatedBy: user.email,
   });
   if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#coin-vip');
   await writeAuditLog(
     c.env.DB, user.email, 'story_coin_config', storyId,
-    `Khóa xu từ chương ${Number(form.lock_from_chapter || 0)}, giá ${Number(form.price_coins || 5)} xu/chương`
+    `Khóa xu từ chương ${Number(form.lock_from_chapter || 0)}, giá ${res.priceCoins} xu/chương`
   );
   return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình khóa xu cho truyện.') + '#coin-vip');
 });
@@ -2361,11 +2361,12 @@ apiRoutes.post('/admin/coin/settings', async (c) => {
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const form = await c.req.parseBody();
-  await updateCoinSettings(c.env.DB, {
+  const res = await updateCoinSettings(c.env.DB, {
     authorSharePercent: Number(form.author_share_percent || 60),
     vipPoolSharePercent: Number(form.vip_pool_share_percent || 50),
-    defaultPriceCoins: Number(form.default_price_coins || 5),
+    defaultPriceCoins: form.default_price_coins === undefined ? 5 : Number(form.default_price_coins),
   });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#coin-vip');
   await writeAuditLog(c.env.DB, user.email, 'coin_settings_update', 'coin_settings', 'Cập nhật tỷ lệ chia doanh thu tác giả / giá xu mặc định');
   return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình xu & chia doanh thu tác giả.') + '#coin-vip');
 });
