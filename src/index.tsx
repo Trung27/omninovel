@@ -332,7 +332,7 @@ app.onError((err, c) => {
     <html lang="vi">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
         <title>Lỗi hệ thống — Thế Giới Mới</title>
       </head>
       <body style="margin:0;padding:40px 16px;background:#071014;color:#f3ecdc;font-family:system-ui,sans-serif;text-align:center;">
@@ -536,35 +536,39 @@ app.get('/sitemaps/:file', async (c) => {
 });
 
 app.get('/manifest.webmanifest', (c) => c.json({
+  id: '/',
   name: 'Thế Giới Mới — Đọc Truyện',
   short_name: 'Thế Giới Mới',
   description: 'Đọc truyện hot, chương mới và truyện hoàn thành; hỗ trợ đọc ngoại tuyến các chương bạn có quyền.',
   lang: 'vi',
+  dir: 'ltr',
   start_url: '/?source=pwa',
   scope: '/',
   display: 'standalone',
-  orientation: 'portrait',
+  display_override: ['standalone', 'minimal-ui'],
   background_color: '#071014',
   theme_color: '#071014',
+  prefer_related_applications: false,
   categories: ['books', 'entertainment'],
   icons: [
     { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
     { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-    { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
   ],
   shortcuts: [
-    { name: 'Kho truyện', url: '/browse', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
-    { name: 'Bảng xếp hạng', url: '/ranking', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
-    { name: 'Tủ sách', url: '/library', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+    { name: 'Kho truyện', short_name: 'Kho truyện', description: 'Duyệt kho truyện', url: '/browse', icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }] },
+    { name: 'Bảng xếp hạng', short_name: 'Xếp hạng', description: 'Truyện đang hot', url: '/ranking', icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }] },
+    { name: 'Tủ sách', short_name: 'Tủ sách', description: 'Truyện đang đọc dở', url: '/library', icons: [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }] },
   ],
 }, 200, { 'Content-Type': 'application/manifest+json; charset=utf-8', ...publicCacheHeaders(3600, 86400) }));
 
 app.get('/icons/:file', async (c) => {
-  const size = c.req.param('file') === 'icon-512.png' ? 512 : c.req.param('file') === 'icon-192.png' ? 192 : 0;
+  const iconFile = c.req.param('file');
+  const size = iconFile === 'icon-512.png' || iconFile === 'icon-maskable-512.png' ? 512 : iconFile === 'icon-192.png' ? 192 : 0;
   if (!size) return c.text('Không tìm thấy biểu tượng.', 404);
   const assets = (c.env as Env & { ASSETS?: { fetch: (req: Request) => Promise<Response> } }).ASSETS;
   if (assets) {
-    const assetRes = await assets.fetch(new Request(new URL(`/icons/icon-${size}.png`, c.req.url))).catch(() => null);
+    const assetRes = await assets.fetch(new Request(new URL(`/icons/${iconFile}`, c.req.url))).catch(() => null);
     if (assetRes && assetRes.ok) {
       const headers = new Headers(assetRes.headers);
       headers.set('Content-Type', 'image/png');

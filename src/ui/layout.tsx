@@ -118,7 +118,7 @@ const STYLES = `
   --danger: #f43f5e;
   --radius: 14px;
   --font-display: "Noto Serif", Georgia, serif;
-  --font-body: "Be Vietnam Pro", Inter, -apple-system, sans-serif;
+  --font-body: "Be Vietnam Pro", Roboto, "Noto Sans", system-ui, Inter, sans-serif;
   --bg-pattern:
     radial-gradient(ellipse 80% 50% at 15% 0%, rgba(45, 212, 191, 0.14), transparent 60%),
     radial-gradient(ellipse 70% 50% at 88% 8%, rgba(229, 184, 105, 0.16), transparent 55%),
@@ -146,7 +146,7 @@ const STYLES = `
   --danger: #fb7185;
   --radius: 10px;
   --font-display: "Space Grotesk", "Be Vietnam Pro", sans-serif;
-  --font-body: "Be Vietnam Pro", Inter, -apple-system, sans-serif;
+  --font-body: "Be Vietnam Pro", Roboto, "Noto Sans", system-ui, Inter, sans-serif;
   --bg-pattern:
     linear-gradient(rgba(0, 229, 255, 0.04) 1px, transparent 1px),
     linear-gradient(90deg, rgba(0, 229, 255, 0.04) 1px, transparent 1px),
@@ -175,7 +175,7 @@ const STYLES = `
   --danger: #be123c;
   --radius: 12px;
   --font-display: "Noto Serif", Georgia, serif;
-  --font-body: "Be Vietnam Pro", Georgia, serif;
+  --font-body: "Be Vietnam Pro", Roboto, "Noto Sans", system-ui, sans-serif;
   --bg-pattern:
     radial-gradient(ellipse 80% 45% at 80% 0%, rgba(180, 65, 47, 0.07), transparent 60%),
     radial-gradient(ellipse 70% 45% at 15% 15%, rgba(155, 114, 54, 0.09), transparent 55%);
@@ -202,7 +202,7 @@ const STYLES = `
   --danger: #dc2626;
   --radius: 14px;
   --font-display: "Space Grotesk", "Be Vietnam Pro", sans-serif;
-  --font-body: "Be Vietnam Pro", Inter, sans-serif;
+  --font-body: "Be Vietnam Pro", Roboto, "Noto Sans", system-ui, Inter, sans-serif;
   --bg-pattern:
     radial-gradient(ellipse 75% 45% at 85% 0%, rgba(79, 70, 229, 0.1), transparent 60%),
     radial-gradient(ellipse 65% 45% at 10% 10%, rgba(14, 165, 233, 0.1), transparent 55%);
@@ -2199,7 +2199,7 @@ html {
 }
 body {
   min-height: 100dvh;
-  overscroll-behavior-x: none;
+  overscroll-behavior-x: auto;
   -webkit-tap-highlight-color: transparent;
 }
 a, button, summary, label, input, select, textarea, [role="button"] {
@@ -2557,6 +2557,134 @@ form .studio-meta-grid { align-items: start; }
   .cat-chip { min-height: 44px; }
 }
 
+
+/* ===== ANDROID (Chrome / Samsung Internet) OPTIMIZATION ===== */
+/* Native widgets (select popup, scrollbar, autofill, date picker) follow
+   the chosen theme instead of the OS dark-mode setting. */
+[data-theme="xianxia"], [data-theme="scifi"] { color-scheme: dark; }
+[data-theme="paper"], [data-theme="sepia"], [data-theme="light"] { color-scheme: light; }
+:root { --omni-vvh: 100dvh; --omni-kb: 0px; }
+html { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+::-webkit-scrollbar-track { background: transparent; }
+input, select, textarea { caret-color: var(--accent); accent-color: var(--accent); }
+input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus,
+textarea:-webkit-autofill, select:-webkit-autofill {
+  -webkit-text-fill-color: var(--text);
+  -webkit-box-shadow: 0 0 0 1000px var(--surface-solid) inset;
+  box-shadow: 0 0 0 1000px var(--surface-solid) inset;
+  transition: background-color 9999s ease-out;
+}
+/* Samsung Internet / older Chrome: vh -> svh -> dvh fallback chain so the
+   collapsing URL bar never makes fixed bars jump. */
+body { min-height: 100vh; min-height: 100svh; min-height: 100dvh; }
+.p-drawer, .toc-drawer { height: 100vh; height: 100svh; height: 100dvh; }
+.search-suggestions { max-height: min(70vh, 520px); max-height: min(70svh, 520px); max-height: min(70dvh, 520px); }
+.featured-track { overscroll-behavior-x: contain; }
+.cat-chip-grid, .toc-drawer-list, .table-wrap { scrollbar-width: thin; }
+/* PWA install pill (Android beforeinstallprompt, shown sparingly by JS). */
+.omni-install-pill {
+  position: fixed; left: 12px; right: 12px; z-index: 68;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  display: none; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: 16px;
+  background: var(--surface-solid); border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 34px rgba(0,0,0,0.38); color: var(--text);
+  font-size: 0.88rem; line-height: 1.35;
+}
+.omni-install-pill.show { display: flex; }
+.omni-install-pill .omni-install-text { flex: 1 1 auto; min-width: 0; }
+.omni-install-pill .btn { min-height: 48px; flex-shrink: 0; }
+@media (min-width: 821px) { .omni-install-pill { left: auto; right: 20px; width: min(420px, calc(100vw - 40px)); bottom: 20px; } }
+/* Virtual keyboard open (class set from visualViewport): fixed chrome steps
+   aside so it never covers the focused field or its submit button. */
+body.omni-keyboard-open .mobile-bottom-nav,
+body.omni-keyboard-open .admin-avt-bar,
+body.omni-keyboard-open .reader-mobile-bar,
+body.omni-keyboard-open .omni-install-pill { display: none !important; }
+body.omni-keyboard-open { padding-bottom: 12px; }
+body.omni-keyboard-open .admin-chat-dock { bottom: 8px; }
+body.omni-keyboard-open .admin-chat-window { height: min(500px, calc(var(--omni-vvh) - 16px)); }
+.admin-chat-window { max-height: calc(var(--omni-vvh) - 120px); }
+@media (pointer: coarse) {
+  /* Material touch target: 48dp for primary controls on Android. */
+  .btn, .btn-sm, .theme-btn, .bxh-tab, .reader-tab-btn, .reader-collapse-btn,
+  .auth-seg-btn, .auth-subtab, .active-filter-chip, .admin-tab-btn,
+  .header-icon-btn, .mobile-toggle .btn, .featured-cta, .cat-chip,
+  .dropdown-link, .nav-link, summary.nav-link { min-height: 48px; }
+  .header-icon-btn, .carousel-arrow { width: 48px; height: 48px; min-width: 48px; }
+  .carousel-dot { height: 48px; }
+  .mobile-bottom-nav a { min-height: 56px; }
+  .reader-mobile-bar a, .reader-mobile-bar button,
+  .reader-mobile-bar .is-disabled { min-height: 48px; }
+  .omni-search-submit { width: 48px; height: 48px; }
+  .pw-toggle-btn { width: 48px; min-height: 48px; }
+  .p-cmt-btn { min-width: 48px; min-height: 48px; }
+  .vn-datetime-btn { width: 48px; }
+  .mobile-drawer .btn, .mobile-drawer .theme-btn, .reader-top-nav .btn,
+  #reader-prev-slot .btn, #reader-next-slot .btn, .auth-card .btn-primary,
+  .btn-primary { min-height: 48px !important; }
+  input[type="range"] { min-height: 48px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; }
+  /* Lightweight ripple substitute: instant pressed state, no grey flash. */
+  .btn:active, .header-icon-btn:active, .carousel-arrow:active,
+  .mobile-bottom-nav a:active, .dropdown-link:active, .cat-chip:active,
+  .theme-btn:active, .bxh-tab:active {
+    opacity: 0.85; filter: brightness(1.12);
+    transition: opacity 0.05s ease, filter 0.05s ease;
+  }
+}
+@media (max-width: 820px) {
+  /* Uniform 48px fields on phones (still equal to each other). */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
+  select, .omni-search-box { min-height: 48px; }
+  .card form .input:not(textarea), .card form select,
+  .studio-meta-grid .input:not(textarea), .studio-meta-grid select,
+  .vn-datetime .vn-datetime-text { height: 48px; min-height: 48px; }
+  .vn-datetime-btn { top: 4px; height: 40px; }
+  .card form input[type="file"].input { padding: 11px 13px; }
+  /* Weaker GPUs: cheaper blur/shadow, no ambient orbs repainting on scroll. */
+  .topbar, .mobile-bottom-nav {
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .featured-bg-blur { filter: blur(12px) brightness(0.36) saturate(1.25); }
+  .ambient-orb { display: none; }
+  .card, .featured-spotlight, .hero { box-shadow: 0 6px 18px rgba(0,0,0,0.28); }
+  /* Off-screen story cards skip rendering work until scrolled near. */
+  .story-grid .story-card, .reco-grid .story-card {
+    content-visibility: auto; contain-intrinsic-size: auto 240px;
+  }
+  /* Large system font: labels wrap/clamp instead of breaking the bar. */
+  .mobile-bottom-nav a span:last-child {
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .brand { min-width: 0; }
+  .brand-title { overflow: hidden; text-overflow: ellipsis; }
+  .reader-mobile-bar a, .reader-mobile-bar button { overflow: hidden; text-overflow: ellipsis; }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+}
+@media (max-width: 384px) {
+  .container { padding-left: max(12px, env(safe-area-inset-left, 12px)); padding-right: max(12px, env(safe-area-inset-right, 12px)); }
+  .story-cover-wrap { width: 88px; }
+  .featured-cover-box { width: 96px; height: 138px; }
+  .featured-spotlight { gap: 12px; padding: 14px 12px; }
+  .hero { padding: 18px 14px; }
+  .hero-title { font-size: 1.32rem; }
+  .mobile-bottom-nav a { font-size: 0.64rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+  }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .mobile-bottom-nav a { min-height: 48px; flex-direction: row; gap: 6px; }
+  .mobile-bottom-nav .mb-ico { font-size: 1rem; }
+  body { padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px)); }
+  .omni-install-pill { bottom: calc(70px + env(safe-area-inset-bottom, 0px)); }
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -2582,7 +2710,8 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
     <html lang="vi" data-theme="xianxia">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+        <meta name="color-scheme" content="dark light" />
         <title>{title} — Thế Giới Mới</title>
         {cleanDescription ? <meta name="description" content={cleanDescription} /> : null}
         <meta name="robots" content={effectiveNoIndex ? 'noindex,nofollow' : 'index,follow,max-image-preview:large'} />
@@ -3549,6 +3678,137 @@ if (navigator.onLine) {
     img.onerror = function() { URL.revokeObjectURL(objUrl); };
     img.src = objUrl;
   });
+})();
+`,
+          }}
+        />
+
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+// ===== Android / mobile keyboard + form hints + PWA install =====
+(function initOmniAndroidMobile() {
+  // Virtual keyboard: track visualViewport so fixed bars step aside and the
+  // focused field (chat, comment, search, studio form) stays visible.
+  var vv = window.visualViewport;
+  var baseH = window.innerHeight;
+  function isEditable(el) {
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+  }
+  function syncViewport() {
+    var h = vv ? vv.height : window.innerHeight;
+    document.documentElement.style.setProperty('--omni-vvh', Math.round(h) + 'px');
+    var kb = Math.max(0, baseH - h);
+    document.documentElement.style.setProperty('--omni-kb', Math.round(kb) + 'px');
+    var open = kb > 140 && isEditable(document.activeElement);
+    document.body.classList.toggle('omni-keyboard-open', open);
+  }
+  if (vv) { vv.addEventListener('resize', syncViewport); vv.addEventListener('scroll', syncViewport); }
+  window.addEventListener('orientationchange', function() {
+    setTimeout(function() { baseH = window.innerHeight; syncViewport(); }, 350);
+  });
+  document.addEventListener('focusin', function(e) {
+    if (!isEditable(e.target)) return;
+    setTimeout(function() {
+      syncViewport();
+      try { e.target.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (err) {}
+    }, 280);
+  });
+  document.addEventListener('focusout', function() { setTimeout(syncViewport, 120); });
+  syncViewport();
+
+  // Form hints for Android keyboards/autofill where markup left them out.
+  document.querySelectorAll('input, textarea').forEach(function(el) {
+    var type = (el.getAttribute('type') || 'text').toLowerCase();
+    var name = (el.getAttribute('name') || '').toLowerCase();
+    var id = (el.id || '').toLowerCase();
+    if (!el.hasAttribute('enterkeyhint')) {
+      if (type === 'search' || name.indexOf('search') >= 0 || name === 'keyword' || name === 'q') el.setAttribute('enterkeyhint', 'search');
+      else if (id.indexOf('chat') >= 0) el.setAttribute('enterkeyhint', 'send');
+      else if (el.tagName === 'TEXTAREA') el.setAttribute('enterkeyhint', 'enter');
+      else if (type === 'email' || type === 'password' || type === 'tel' || type === 'url') el.setAttribute('enterkeyhint', 'next');
+      else el.setAttribute('enterkeyhint', 'done');
+    }
+    if (!el.hasAttribute('inputmode')) {
+      if (type === 'search') el.setAttribute('inputmode', 'search');
+      else if (type === 'email') el.setAttribute('inputmode', 'email');
+      else if (type === 'tel') el.setAttribute('inputmode', 'tel');
+      else if (type === 'url') el.setAttribute('inputmode', 'url');
+      else if (type === 'number') el.setAttribute('inputmode', 'numeric');
+      else if (name.indexOf('phone') >= 0 || name.indexOf('sdt') >= 0) el.setAttribute('inputmode', 'tel');
+      else if (name.indexOf('chapter') >= 0 || name.indexOf('amount') >= 0 || name.indexOf('price') >= 0) el.setAttribute('inputmode', 'numeric');
+    }
+    if (!el.hasAttribute('autocomplete')) {
+      if (type === 'email' || name === 'email') el.setAttribute('autocomplete', 'email');
+      else if (type === 'tel' || name.indexOf('phone') >= 0) el.setAttribute('autocomplete', 'tel');
+      else if (name === 'name' || name === 'display_name' || name === 'full_name') el.setAttribute('autocomplete', 'name');
+      else if (name === 'username') el.setAttribute('autocomplete', 'username');
+      else if (type === 'search') el.setAttribute('autocomplete', 'off');
+    }
+    if (type === 'search' && !el.hasAttribute('autocapitalize')) el.setAttribute('autocapitalize', 'none');
+  });
+  // Cover images decode off the main thread on weak Android GPUs.
+  document.querySelectorAll('img[loading="lazy"]').forEach(function(img) {
+    if (!img.hasAttribute('decoding')) img.setAttribute('decoding', 'async');
+  });
+
+  // PWA install: capture the Android prompt, offer it once after real use,
+  // never spam: hidden when installed, dismissed for 30 days, or first visit.
+  var deferredPrompt = null;
+  var standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  var visits = 0;
+  try {
+    visits = parseInt(localStorage.getItem('omni_visit_count') || '0', 10) + 1;
+    localStorage.setItem('omni_visit_count', String(visits));
+  } catch (e) {}
+  window.addEventListener('beforeinstallprompt', function(e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    var dismissedAt = 0;
+    try { dismissedAt = parseInt(localStorage.getItem('omni_install_dismissed') || '0', 10); } catch (err) {}
+    if (standalone || visits < 2 || Date.now() - dismissedAt < 30 * 24 * 3600 * 1000) return;
+    setTimeout(showInstallPill, 4000);
+  });
+  window.addEventListener('appinstalled', function() {
+    deferredPrompt = null;
+    var pill = document.getElementById('omni-install-pill');
+    if (pill) pill.classList.remove('show');
+  });
+  function showInstallPill() {
+    if (!deferredPrompt || document.getElementById('omni-install-pill')) return;
+    var pill = document.createElement('div');
+    pill.id = 'omni-install-pill';
+    pill.className = 'omni-install-pill show';
+    pill.setAttribute('role', 'dialog');
+    pill.setAttribute('aria-label', 'Cài ứng dụng Thế Giới Mới');
+    var text = document.createElement('span');
+    text.className = 'omni-install-text';
+    text.textContent = 'Cài Thế Giới Mới vào màn hình chính để đọc nhanh hơn, kể cả ngoại tuyến.';
+    var installBtn = document.createElement('button');
+    installBtn.type = 'button';
+    installBtn.className = 'btn btn-primary btn-sm';
+    installBtn.textContent = 'Cài app';
+    var laterBtn = document.createElement('button');
+    laterBtn.type = 'button';
+    laterBtn.className = 'btn btn-sm';
+    laterBtn.textContent = 'Để sau';
+    installBtn.addEventListener('click', function() {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      deferredPrompt.userChoice.then(function() {
+        deferredPrompt = null;
+        pill.classList.remove('show');
+      }).catch(function() {});
+    });
+    laterBtn.addEventListener('click', function() {
+      try { localStorage.setItem('omni_install_dismissed', String(Date.now())); } catch (e) {}
+      pill.classList.remove('show');
+    });
+    pill.appendChild(text);
+    pill.appendChild(installBtn);
+    pill.appendChild(laterBtn);
+    document.body.appendChild(pill);
+  }
 })();
 `,
           }}
