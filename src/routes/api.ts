@@ -2346,7 +2346,7 @@ apiRoutes.post('/admin/stories/coin-config', async (c) => {
   const res = await setStoryCoinConfig(c.env.DB, {
     storyId,
     lockFromChapter: Number(form.lock_from_chapter || 0),
-    priceCoins: form.price_coins === undefined ? 5 : Number(form.price_coins),
+    priceCoins: form.price_coins === undefined ? 3 : Number(form.price_coins),
     updatedBy: user.email,
   });
   if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#coin-vip');
@@ -2364,7 +2364,7 @@ apiRoutes.post('/admin/coin/settings', async (c) => {
   const res = await updateCoinSettings(c.env.DB, {
     authorSharePercent: Number(form.author_share_percent || 60),
     vipPoolSharePercent: Number(form.vip_pool_share_percent || 50),
-    defaultPriceCoins: form.default_price_coins === undefined ? 5 : Number(form.default_price_coins),
+    defaultPriceCoins: form.default_price_coins === undefined ? 3 : Number(form.default_price_coins),
   });
   if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#coin-vip');
   await writeAuditLog(c.env.DB, user.email, 'coin_settings_update', 'coin_settings', 'Cập nhật tỷ lệ chia doanh thu tác giả / giá xu mặc định');

@@ -51,8 +51,11 @@ test('coin packages: 1 xu = 100đ with top-up bonus', () => {
 
 test('VIP perks constants: 3-day early access, 20% discount, bonus coins, badges', () => {
   assert.equal(svc.EARLY_ACCESS_DAYS, 3);
-  assert.equal(svc.vipDiscountPrice(10), 8);
+  // 20% off rounded DOWN: 3→2, 4→3, 5→4, 6→4.
+  assert.equal(svc.vipDiscountPrice(3), 2);
+  assert.equal(svc.vipDiscountPrice(4), 3);
   assert.equal(svc.vipDiscountPrice(5), 4);
+  assert.equal(svc.vipDiscountPrice(6), 4);
   assert.equal(svc.vipDiscountPrice(1), 1);
   assert.equal(svc.vipBonusCoins('reader'), 50);
   assert.equal(svc.vipBonusCoins('supporter'), 100);
@@ -62,20 +65,20 @@ test('VIP perks constants: 3-day early access, 20% discount, bonus coins, badges
 });
 
 test('translated/convert and non-house originals are never coin-locked', () => {
-  const cfg = { story_id: 's1', lock_from_chapter: 1, price_coins: 10 };
+  const cfg = { story_id: 's1', lock_from_chapter: 1, price_coins: 6 };
   assert.equal(access({ story: translated, config: cfg }).allowed, true);
   assert.equal(access({ story: { work_type: 'convert', is_exclusive_original: 0 }, config: cfg }).allowed, true);
   assert.equal(access({ story: nonHouseOriginal, config: cfg }).allowed, true);
 });
 
 test('coin lock from author-chosen chapter, free chapters before it', () => {
-  const cfg = { story_id: 's1', lock_from_chapter: 10, price_coins: 8 };
+  const cfg = { story_id: 's1', lock_from_chapter: 10, price_coins: 6 };
   assert.equal(access({ chapterNumber: 9, config: cfg }).allowed, true);
   const locked = access({ chapterNumber: 10, config: cfg });
   assert.equal(locked.allowed, false);
   assert.equal(locked.reason, 'coin_locked');
-  assert.equal(locked.priceCoins, 8);
-  assert.equal(locked.vipPriceCoins, 7); // ceil(8 * 0.8)
+  assert.equal(locked.priceCoins, 6);
+  assert.equal(locked.vipPriceCoins, 4); // floor(6 * 0.8)
   // VIP does not bypass a coin lock for free, only discounts it.
   assert.equal(access({ chapterNumber: 10, config: cfg, isVipActive: true }).allowed, false);
   // Unlocked / owner always read.
@@ -123,40 +126,40 @@ test('wiring: server-side rights gate, idempotent refs, leak paths closed', () =
   assert.match(migration, /ref TEXT NOT NULL UNIQUE/);
 });
 
-test('chapter unlock price: author chooses integer 5-10 xu, hard server bound', async () => {
-  assert.equal(svc.MIN_CHAPTER_PRICE_COINS, 5);
-  assert.equal(svc.MAX_CHAPTER_PRICE_COINS, 10);
-  assert.equal(svc.DEFAULT_CHAPTER_PRICE_COINS, 5);
+test('chapter unlock price: author chooses integer 3-6 xu, hard server bound', async () => {
+  assert.equal(svc.MIN_CHAPTER_PRICE_COINS, 3);
+  assert.equal(svc.MAX_CHAPTER_PRICE_COINS, 6);
+  assert.equal(svc.DEFAULT_CHAPTER_PRICE_COINS, 3);
   // Boundary values.
-  assert.equal(svc.validateChapterPriceCoins(4).ok, false);
-  assert.deepEqual(svc.validateChapterPriceCoins(5), { ok: true, priceCoins: 5 });
-  assert.deepEqual(svc.validateChapterPriceCoins(10), { ok: true, priceCoins: 10 });
-  assert.equal(svc.validateChapterPriceCoins(11).ok, false);
+  assert.equal(svc.validateChapterPriceCoins(2).ok, false);
+  assert.deepEqual(svc.validateChapterPriceCoins(3), { ok: true, priceCoins: 3 });
+  assert.deepEqual(svc.validateChapterPriceCoins(6), { ok: true, priceCoins: 6 });
+  assert.equal(svc.validateChapterPriceCoins(7).ok, false);
   // Non-integers / junk are refused too, with a clear message.
-  for (const bad of [5.5, 0, -5, NaN, 'abc', undefined, null]) {
+  for (const bad of [3.5, 0, -3, NaN, 'abc', undefined, null]) {
     const res = svc.validateChapterPriceCoins(bad);
     assert.equal(res.ok, false, String(bad));
-    assert.match(res.error, /từ 5 đến 10 xu/);
+    assert.match(res.error, /từ 3 đến 6 xu/);
   }
   // Write paths enforce it before touching the DB.
   const noDb = null;
   assert.equal(
-    (await svc.setStoryCoinConfig(noDb, { storyId: 's1', lockFromChapter: 1, priceCoins: 4, updatedBy: 'a' })).ok,
+    (await svc.setStoryCoinConfig(noDb, { storyId: 's1', lockFromChapter: 1, priceCoins: 2, updatedBy: 'a' })).ok,
     false
   );
   assert.equal(
-    (await svc.setStoryCoinConfig(noDb, { storyId: 's1', lockFromChapter: 1, priceCoins: 11, updatedBy: 'a' })).ok,
+    (await svc.setStoryCoinConfig(noDb, { storyId: 's1', lockFromChapter: 1, priceCoins: 7, updatedBy: 'a' })).ok,
     false
   );
   assert.equal(
-    (await svc.updateCoinSettings(noDb, { authorSharePercent: 60, vipPoolSharePercent: 50, defaultPriceCoins: 4 })).ok,
+    (await svc.updateCoinSettings(noDb, { authorSharePercent: 60, vipPoolSharePercent: 50, defaultPriceCoins: 2 })).ok,
     false
   );
   assert.equal(
-    (await svc.updateCoinSettings(noDb, { authorSharePercent: 60, vipPoolSharePercent: 50, defaultPriceCoins: 11 })).ok,
+    (await svc.updateCoinSettings(noDb, { authorSharePercent: 60, vipPoolSharePercent: 50, defaultPriceCoins: 7 })).ok,
     false
   );
-  // 5 and 10 are accepted on the story-config write path (mock D1).
+  // 3 and 6 are accepted on the story-config write path (mock D1).
   const bound = [];
   const mockDb = {
     prepare(sql) {
@@ -174,7 +177,7 @@ test('chapter unlock price: author chooses integer 5-10 xu, hard server bound', 
       };
     },
   };
-  for (const price of [5, 10]) {
+  for (const price of [3, 6]) {
     const res = await svc.setStoryCoinConfig(mockDb, {
       storyId: 's1',
       lockFromChapter: 3,
@@ -183,16 +186,16 @@ test('chapter unlock price: author chooses integer 5-10 xu, hard server bound', 
     });
     assert.deepEqual(res, { ok: true, priceCoins: price });
   }
-  // Legacy out-of-range stored prices are clamped into the 5-10 band at charge time.
-  const low = access({ config: { story_id: 's1', lock_from_chapter: 1, price_coins: 4 } });
-  assert.equal(low.priceCoins, 5);
-  assert.equal(low.vipPriceCoins, 4);
-  const high = access({ config: { story_id: 's1', lock_from_chapter: 1, price_coins: 11 } });
-  assert.equal(high.priceCoins, 10);
-  assert.equal(high.vipPriceCoins, 8);
-  // Admin UI exposes the 5-10 range.
+  // Legacy out-of-range stored prices are clamped into the 3-6 band at charge time.
+  const low = access({ config: { story_id: 's1', lock_from_chapter: 1, price_coins: 2 } });
+  assert.equal(low.priceCoins, 3);
+  assert.equal(low.vipPriceCoins, 2);
+  const high = access({ config: { story_id: 's1', lock_from_chapter: 1, price_coins: 10 } });
+  assert.equal(high.priceCoins, 6);
+  assert.equal(high.vipPriceCoins, 4);
+  // Admin UI exposes the 3-6 range.
   const pages = read('src/ui/pages.tsx');
-  assert.match(pages, /name="price_coins" type="number" min="5" max="10"/);
-  assert.match(pages, /name="default_price_coins" type="number" min="5" max="10"/);
-  assert.match(pages, /500đ–1\.000đ/);
+  assert.match(pages, /name="price_coins" type="number" min="3" max="6"/);
+  assert.match(pages, /name="default_price_coins" type="number" min="3" max="6"/);
+  assert.match(pages, /300đ–600đ/);
 });

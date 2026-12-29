@@ -19,17 +19,17 @@ import { isExclusiveOriginal } from './monetization-service';
 
 export const COIN_VALUE_VND = 100;
 export const VIP_UNLOCK_DISCOUNT_PERCENT = 20;
-export const DEFAULT_CHAPTER_PRICE_COINS = 5;
+export const DEFAULT_CHAPTER_PRICE_COINS = 3;
 /** Author-chosen unlock price range per chapter (user decision 2026-12-30). */
-export const MIN_CHAPTER_PRICE_COINS = 5;
-export const MAX_CHAPTER_PRICE_COINS = 10;
+export const MIN_CHAPTER_PRICE_COINS = 3;
+export const MAX_CHAPTER_PRICE_COINS = 6;
 export const EARLY_ACCESS_DAYS = 3;
 
 export type ChapterPriceValidation =
   | { ok: true; priceCoins: number }
   | { ok: false; error: string };
 
-/** Hard server-side bound: integer 5-10 xu per chapter, nothing else. */
+/** Hard server-side bound: integer 3-6 xu per chapter, nothing else. */
 export function validateChapterPriceCoins(value: unknown): ChapterPriceValidation {
   const price = Number(value);
   if (!Number.isInteger(price) || price < MIN_CHAPTER_PRICE_COINS || price > MAX_CHAPTER_PRICE_COINS) {
@@ -75,9 +75,9 @@ export function vipBonusCoins(planId: string): number {
   return VIP_BONUS_COINS[planId] || 0;
 }
 
-/** VIP unlock price: 20% off, rounded up, at least 1 xu. */
+/** VIP unlock price: 20% off, rounded DOWN (3→2, 4→3, 5→4, 6→4), at least 1 xu. */
 export function vipDiscountPrice(priceCoins: number): number {
-  return Math.max(1, Math.ceil(priceCoins * (100 - VIP_UNLOCK_DISCOUNT_PERCENT) / 100));
+  return Math.max(1, Math.floor(priceCoins * (100 - VIP_UNLOCK_DISCOUNT_PERCENT) / 100));
 }
 
 export function vipBadgeLabel(planId: string | null | undefined): string | null {
@@ -131,7 +131,7 @@ export function evaluateChapterAccess(input: {
 }): ChapterAccess {
   const now = input.now || new Date();
   // Clamp defensively so any legacy/out-of-range stored price still charges
-  // within the author-chosen 5-10 xu band.
+  // within the author-chosen 3-6 xu band.
   const priceCoins = clampChapterPriceCoins(
     input.config?.price_coins || input.settings.default_price_coins || DEFAULT_CHAPTER_PRICE_COINS
   );
@@ -195,7 +195,7 @@ export async function ensureCoinSchema(db: D1Database): Promise<void> {
        PRIMARY KEY (user_id, chapter_id))`,
     `CREATE TABLE IF NOT EXISTS story_coin_config (
        story_id TEXT PRIMARY KEY, lock_from_chapter INTEGER NOT NULL DEFAULT 0,
-       price_coins INTEGER NOT NULL DEFAULT 5, updated_by TEXT NOT NULL DEFAULT '',
+       price_coins INTEGER NOT NULL DEFAULT 3, updated_by TEXT NOT NULL DEFAULT '',
        updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
     `CREATE TABLE IF NOT EXISTS author_revenue_ledger (
        id TEXT PRIMARY KEY, author_id TEXT, story_id TEXT, source TEXT NOT NULL,
@@ -207,7 +207,7 @@ export async function ensureCoinSchema(db: D1Database): Promise<void> {
        id INTEGER PRIMARY KEY CHECK (id = 1),
        author_share_percent INTEGER NOT NULL DEFAULT 60,
        vip_pool_share_percent INTEGER NOT NULL DEFAULT 50,
-       default_price_coins INTEGER NOT NULL DEFAULT 5,
+       default_price_coins INTEGER NOT NULL DEFAULT 3,
        early_access_days INTEGER NOT NULL DEFAULT 3,
        early_access_from TEXT NOT NULL DEFAULT (datetime('now')),
        updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
@@ -541,7 +541,7 @@ export async function listCoinAdminData(db: D1Database): Promise<CoinAdminData> 
       .prepare(
         `SELECT s.id, s.slug, s.title, COALESCE(s.author_name, '') AS author_name, s.chapter_count,
                 COALESCE(cfg.lock_from_chapter, 0) AS lock_from_chapter,
-                COALESCE(cfg.price_coins, 5) AS price_coins
+                COALESCE(cfg.price_coins, 3) AS price_coins
          FROM stories s LEFT JOIN story_coin_config cfg ON cfg.story_id = s.id
          WHERE s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1
          ORDER BY s.updated_at DESC LIMIT 50`

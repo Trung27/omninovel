@@ -118,7 +118,7 @@ export const VipPage: FC<{
       <p class="muted" style="max-width:700px;margin:0 auto;line-height:1.7;">
         Gói VIP chỉ gắn với <strong style="color:var(--accent);">truyện sáng tác gốc và độc quyền</strong> của
         Thế Giới Mới: <strong>đọc sớm chương mới ngay khi đăng</strong> (độc giả thường chờ 3 ngày),
-        <strong> giảm 20% giá mở khóa xu</strong>, tặng xu mỗi kỳ, huy hiệu VIP, nghe TTS ưu tiên.
+        <strong> giảm 20% giá mở khóa xu</strong> (chương khóa 3–6 xu, VIP còn 2–4 xu), tặng xu mỗi kỳ, huy hiệu VIP, nghe TTS ưu tiên.
         Một phần tiền VIP vào quỹ chia cho tác giả gốc.
       </p>
       <p style="max-width:700px;margin:10px auto 0;line-height:1.7;font-weight:700;">
@@ -498,7 +498,7 @@ export const CoinPage: FC<{
       <p class="muted" style="max-width:700px;margin:0 auto;line-height:1.7;">
         <strong style="color:var(--accent);">1 xu = 100đ.</strong> Xu dùng để mở khóa chương của
         truyện sáng tác gốc độc quyền — mở chương nào đọc vĩnh viễn chương đó, và một phần doanh thu
-        được chia cho tác giả. Truyện dịch/convert vẫn đọc miễn phí, không khóa xu.
+        được chia cho tác giả. Giá mở khóa do tác giả chọn 3–6 xu/chương (300đ–600đ), nạp 50.000đ được 525 xu, mở khoảng 87–175 chương. Truyện dịch/convert vẫn đọc miễn phí, không khóa xu.
         {entitlement?.active ? ' Bạn đang là VIP: mở khóa chương được giảm 20%.' : ' VIP được giảm 20% giá mở khóa và tặng xu mỗi kỳ.'}
       </p>
       {user && (

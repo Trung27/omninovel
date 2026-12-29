@@ -9907,9 +9907,9 @@ export const AdminPage: FC<{
               <input class="input" name="vip_pool_share_percent" type="number" min="0" max="100" value={coinAdmin?.settings.vip_pool_share_percent ?? 50} />
             </div>
             <div>
-              <label class="muted" style="font-size:0.8rem;">Giá xu mặc định mỗi chương (5–10 xu)</label>
-              <input class="input" name="default_price_coins" type="number" min="5" max="10" step="1" value={coinAdmin?.settings.default_price_coins ?? 5} />
-              <div class="muted" style="font-size:0.8rem;margin-top:4px;">Tác giả tự chọn 5–10 xu/chương (500đ–1.000đ); VIP giảm 20% còn 4–8 xu.</div>
+              <label class="muted" style="font-size:0.8rem;">Giá xu mặc định mỗi chương (3–6 xu)</label>
+              <input class="input" name="default_price_coins" type="number" min="3" max="6" step="1" value={coinAdmin?.settings.default_price_coins ?? 3} />
+              <div class="muted" style="font-size:0.8rem;margin-top:4px;">Tác giả tự chọn 3–6 xu/chương (300đ–600đ); VIP giảm 20% làm tròn xuống còn 2–4 xu.</div>
             </div>
           </div>
           <div><button type="submit" class="btn btn-primary">💾 Lưu cấu hình xu</button></div>
@@ -9917,7 +9917,7 @@ export const AdminPage: FC<{
         <strong>Khóa xu theo truyện gốc độc quyền</strong>
         <p class="muted" style="line-height:1.7;">
           Chọn truyện, nhập chương bắt đầu khóa (0 = tắt khóa xu, các chương đầu để 0/miễn phí cho độc giả đọc thử)
-          và giá xu mỗi chương do tác giả tự chọn trong khoảng 5–10 xu (500đ–1.000đ, VIP giảm 20% còn 4–8 xu), mặc định 5 xu.
+          và giá xu mỗi chương do tác giả tự chọn trong khoảng 3–6 xu (300đ–600đ, VIP giảm 20% làm tròn xuống còn 2–4 xu), mặc định 3 xu.
         </p>
         {(coinAdmin?.exclusiveStories || []).length > 0 ? (
           <div style="display:grid;gap:10px;margin-bottom:20px;">
@@ -9933,8 +9933,8 @@ export const AdminPage: FC<{
                   <input class="input" name="lock_from_chapter" type="number" min="0" value={st.lock_from_chapter} style="width:120px;" />
                 </div>
                 <div>
-                  <label class="muted" style="font-size:0.8rem;">Giá xu/chương (5–10)</label>
-                  <input class="input" name="price_coins" type="number" min="5" max="10" step="1" value={st.price_coins} style="width:110px;" />
+                  <label class="muted" style="font-size:0.8rem;">Giá xu/chương (3–6)</label>
+                  <input class="input" name="price_coins" type="number" min="3" max="6" step="1" value={st.price_coins} style="width:110px;" />
                 </div>
                 <button type="submit" class="btn btn-sm btn-primary">Lưu khóa xu</button>
               </form>
