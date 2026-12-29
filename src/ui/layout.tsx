@@ -2357,6 +2357,56 @@ body.omni-scroll-locked {
   .featured-cover-box { width: 104px; height: 148px; }
   .auth-showcase { display: none; }
 }
+
+/* ===== iOS AUDIT FIXES: drawer / carousel / dropdown / hero ===== */
+@media (max-width: 820px) {
+  .mobile-drawer {
+    padding-left: max(14px, env(safe-area-inset-left, 14px));
+    padding-right: max(14px, env(safe-area-inset-right, 14px));
+    overflow-x: clip;
+  }
+  .mobile-drawer > div, .mobile-drawer form { min-width: 0; max-width: 100%; }
+  .mobile-drawer .theme-dock {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%; max-width: 100%; border-radius: 14px;
+  }
+  .mobile-drawer .theme-btn {
+    min-width: 0; padding: 6px 4px; font-size: 0.8rem;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .mobile-drawer .btn {
+    min-width: 0; max-width: 100%; white-space: normal; text-align: center;
+    padding-inline: 6px; font-size: 0.84rem; line-height: 1.25;
+  }
+  .featured-footer-bar { gap: 6px; }
+  .featured-footer-label { display: none; }
+  .carousel-controls { flex-shrink: 0; }
+  .carousel-dots { flex: 1 1 auto; min-width: 0; }
+  .carousel-dot { flex: 1 1 0; min-width: 0; width: auto; max-width: 28px; }
+  .carousel-dot.active { flex-grow: 1.8; width: auto; max-width: 40px; }
+  .featured-spotlight { align-items: flex-start; }
+  .featured-info { display: flex; flex-direction: column; align-items: flex-start; }
+  .featured-cat-pill { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .featured-title, .featured-author, .featured-rec {
+    display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .featured-title { -webkit-line-clamp: 3; }
+  .featured-author, .featured-rec { -webkit-line-clamp: 2; }
+  .featured-type-badge { max-width: calc(100% - 16px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .featured-cta { min-height: 44px; }
+  .hero-title { text-align: left; font-size: 1.45rem; }
+  .hero-brand-mark { width: 46px; height: 46px; }
+  .detail-cover-wrap { width: 132px !important; height: auto !important; aspect-ratio: 2 / 3; margin-inline: auto; }
+  .pill { display: inline-flex; align-items: center; min-height: 36px; }
+}
+@media (max-width: 932px) {
+  .genre-menu .dropdown-panel {
+    position: fixed; left: 12px; right: 12px;
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    width: auto; max-width: none;
+  }
+  .dropdown-panel { max-width: calc(100vw - 24px); }
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -2594,13 +2644,13 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
 
           <div id="mobile-drawer" class="mobile-drawer">
             <div style="display:grid;gap:8px;">
-              <div class="theme-dock" style="width:100%;justify-content:space-between;" role="group" aria-label="Chọn chủ đề giao diện">
+              <div class="theme-dock" role="group" aria-label="Chọn chủ đề giao diện">
                 <button type="button" class="theme-btn" data-set-theme="xianxia" onclick="switchOmniTheme('xianxia')">🏮 Tiên Hiệp</button>
                 <button type="button" class="theme-btn" data-set-theme="scifi" onclick="switchOmniTheme('scifi')">⚡ Khoa Huyễn</button>
                 <button type="button" class="theme-btn" data-set-theme="paper" onclick="switchOmniTheme('paper')">📜 Thư Hương</button>
                 <button type="button" class="theme-btn" data-set-theme="light" onclick="switchOmniTheme('light')">☀ Sáng</button>
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <div class="mobile-drawer-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
                 <a href="/" class="btn btn-sm">🏠 Trang Chủ</a>
                 <a href="/browse" class="btn btn-sm">📚 Kho Truyện</a>
                 <a href="/ranking" class="btn btn-sm">🏆 Bảng Xếp Hạng</a>
@@ -2621,7 +2671,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
               </div>
               {user ? (
                 <form action="/api/auth/logout" method="post" style="margin:0;" data-omni-logout="1">
-                  <button type="submit" class="btn btn-danger btn-sm" style="width:100%;">Đăng xuất ({user.display_name})</button>
+                  <button type="submit" class="btn btn-danger btn-sm" style="width:100%;white-space:normal;">Đăng xuất ({user.display_name})</button>
                 </form>
               ) : (
                 <a href="/auth" class="btn btn-primary btn-sm" style="width:100%;">Đăng nhập</a>

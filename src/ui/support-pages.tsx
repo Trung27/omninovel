@@ -268,10 +268,14 @@ export const HomeAdminAvatarChatWidget: FC<{
         }
         @media (max-width: 820px) {
           .admin-chat-dock {
-            right: 12px;
-            bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+            right: max(10px, env(safe-area-inset-right, 10px));
+            bottom: calc(80px + env(safe-area-inset-bottom, 0px));
           }
           .admin-avt-label-txt { display: none; }
+          /* Collapse to avatar-only pill so it stops covering content/nav. */
+          .admin-avt-bar { padding: 5px 8px; gap: 6px; }
+          .admin-avt-bar .admin-avt-trigger:last-child { display: none; }
+          .admin-chat-window { height: min(500px, calc(100dvh - 190px)); }
         }
       `}</style>
 

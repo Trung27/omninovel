@@ -51,3 +51,21 @@ test('overlay drawers lock background scroll the iOS way and theme-color follows
   assert.match(layout, /MutationObserver/);
   assert.match(layout, /themeColors = \{ xianxia: '#071014', scifi: '#050814', paper: '#f4ecdc', light: '#f3f6fb' \}/);
 });
+
+test('iOS audit: drawer grid, carousel footer and chat widget cannot overflow', () => {
+  // Drawer columns must shrink below min-content (SF font + emoji are wider).
+  assert.match(layout, /grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(layout, /\.mobile-drawer \.theme-dock \{[\s\S]{0,160}grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(layout, /\.mobile-drawer \.btn \{[\s\S]{0,160}white-space: normal/);
+  // Carousel: label hidden on mobile, dots shrink, arrows always visible.
+  assert.match(layout, /\.featured-footer-label \{ display: none; \}/);
+  assert.match(layout, /\.carousel-dot \{ flex: 1 1 0; min-width: 0;/);
+  assert.match(layout, /\.carousel-controls \{ flex-shrink: 0; \}/);
+  assert.match(read('src/ui/pages.tsx'), /class="featured-footer-label"/);
+  // Genre dropdown pinned inside viewport on touch widths.
+  assert.match(layout, /\.genre-menu \.dropdown-panel \{[\s\S]{0,160}position: fixed; left: 12px; right: 12px;/);
+  // Chat widget collapses to avatars above the bottom nav on mobile.
+  const support = read('src/ui/support-pages.tsx');
+  assert.match(support, /\.admin-avt-bar \.admin-avt-trigger:last-child \{ display: none; \}/);
+  assert.match(support, /bottom: calc\(80px \+ env\(safe-area-inset-bottom, 0px\)\)/);
+});

@@ -496,7 +496,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
           </div>
 
           <div class="featured-footer-bar">
-            <span style="font-size:0.76rem;font-weight:700;color:var(--accent);white-space:nowrap;">★ Đề cử</span>
+            <span class="featured-footer-label" style="font-size:0.76rem;font-weight:700;color:var(--accent);white-space:nowrap;">★ Đề cử</span>
             <div class="carousel-dots" id="featured-dots">
               {featured.slice(0, 10).map((_, i) => (
                 <button
@@ -2379,7 +2379,7 @@ export const StoryDetailPage: FC<{
     )}
     <section class="story-banner">
       <div style="display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start;">
-        <div class="story-cover-wrap" style="width:185px;height:265px;">
+        <div class="story-cover-wrap detail-cover-wrap" style="width:185px;height:265px;">
           {story.cover_url ? (
             <img {...coverImageAttrs(story.cover_url, true)!} alt={`Bìa truyện ${story.title}`} class="story-cover" />
           ) : (
