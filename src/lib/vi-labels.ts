@@ -227,8 +227,104 @@ export function formatAudienceBadgeVi(aud?: string | null): string {
 
 export function formatAudiencePillStyle(aud?: string | null): string {
   return aud === 'female'
-    ? 'border-color:rgba(244,114,182,0.45);color:#f472b6;background:rgba(244,114,182,0.1);'
-    : 'border-color:rgba(56,189,248,0.45);color:#38bdf8;background:rgba(56,189,248,0.1);';
+    ? 'border-color:rgba(244,114,182,0.45);color:var(--aud-female-fg,#f472b6);background:rgba(244,114,182,0.12);'
+    : 'border-color:rgba(56,189,248,0.45);color:var(--aud-male-fg,#38bdf8);background:rgba(56,189,248,0.12);';
+}
+
+export function formatBrowseSortVi(sort?: string | null): string {
+  switch (sort) {
+    case 'updated':
+      return 'Mới cập nhật';
+    case 'views':
+      return 'Lượt đọc';
+    case 'nominations':
+      return 'Đề cử';
+    case 'recommended':
+      return 'Đề xuất';
+    case 'kudos':
+      return 'Yêu thích';
+    case 'bookmarks':
+      return 'Đánh dấu';
+    case 'rating':
+      return 'Điểm đánh giá';
+    case 'chapters':
+      return 'Số chương';
+    case 'newest':
+      return 'Mới đăng';
+    default:
+      return sort || 'Mới cập nhật';
+  }
+}
+
+export function formatImportStatusVi(status?: string | null): string {
+  switch (status) {
+    case 'preview':
+      return 'Chờ duyệt nhập';
+    case 'committed':
+      return 'Đã nhập thành công';
+    case 'failed':
+      return 'Lỗi khi nhập';
+    case 'expired':
+      return 'Đã hết hạn';
+    case 'ready':
+      return 'Sẵn sàng nhập';
+    case 'duplicate':
+      return 'Trùng số chương';
+    case 'overwrite':
+      return 'Ghi đè chương cũ';
+    case 'short':
+      return 'Chương quá ngắn';
+    case 'empty':
+      return 'Trống nội dung';
+    case 'skipped':
+      return 'Bỏ qua';
+    default:
+      return status || 'Sẵn sàng';
+  }
+}
+
+export function formatFeedbackSeverityVi(severity?: string | null): string {
+  switch (severity) {
+    case 'critical':
+      return 'Khẩn cấp';
+    case 'high':
+      return 'Cao';
+    case 'normal':
+      return 'Bình thường';
+    case 'low':
+      return 'Thấp';
+    default:
+      return severity || 'Bình thường';
+  }
+}
+
+export function formatFeedbackErrorTypeVi(errType?: string | null): string {
+  switch (errType) {
+    case 'typo':
+      return 'Lỗi chính tả / xưng hô';
+    case 'missing_text':
+      return 'Thiếu đoạn / cụt chương';
+    case 'wrong_chapter':
+      return 'Sai thứ tự / nhầm chương';
+    case 'formatting':
+      return 'Lỗi trình bày / xuống dòng';
+    case 'untranslated':
+      return 'Sót chữ Hán / lỗi convert';
+    case 'bug_ui':
+      return 'Lỗi giao diện / hiển thị';
+    case 'bug_func':
+      return 'Lỗi chức năng / tài khoản';
+    case 'audio_tts':
+      return 'Lỗi nghe đọc TTS / âm thanh';
+    case 'suggestion':
+      return 'Góp ý cải tiến';
+    case 'copyright':
+      return 'Khiếu nại bản quyền';
+    case 'other':
+      return 'Khác';
+    default:
+      return errType || 'Khác';
+  }
 }
 
 export function formatStoryCreatorLineVi(story: {

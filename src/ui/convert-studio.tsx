@@ -237,7 +237,7 @@ export const ConvertStudioPage: FC<{
                 <div><label class="muted">Hẹn giờ xuất bản</label><VnDateTimeInput name="scheduled_publish_at" /></div>
               </div>
               <div class="grid grid-2" style="gap:10px;align-items:center;">
-                <input class="input" type="password" name="chapter_password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
+                <input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
                 <div style="display:flex;gap:12px;flex-wrap:wrap;">
                   <label class="muted" style="font-size:0.84rem;">
                     <input type="checkbox" name="is_vip" value="1" /> Chương thành viên

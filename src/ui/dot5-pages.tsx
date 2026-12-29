@@ -3,6 +3,7 @@ import type { FC } from 'hono/jsx';
 import type { SessionUser } from '../types';
 import type { UserSettings } from '../lib/dot5-service';
 import type { ImportReport } from '../lib/import-service';
+import { formatFeedbackErrorTypeVi, formatFeedbackSeverityVi, formatImportStatusVi } from '../lib/vi-labels';
 import { Layout } from './layout';
 
 function Notice({ message, error }: { message?: string; error?: string }) {
@@ -288,13 +289,23 @@ export const StoryRequestsPage: FC<{
       <div class="grid grid-2">
         {requests.map((request) => <RequestCard request={request} />)}
       </div>
-      {totalPages > 1 ? (
-        <nav style="display:flex;gap:8px;justify-content:center;margin-top:18px;">
-          {page > 1 ? <a class="btn" href={`/requests?page=${page - 1}`}>← Trước</a> : null}
-          <span class="pill">Trang {page}/{totalPages}</span>
-          {page < totalPages ? <a class="btn" href={`/requests?page=${page + 1}`}>Sau →</a> : null}
-        </nav>
-      ) : null}
+      {totalPages > 1 ? (() => {
+        const buildReqPageHref = (p: number) => {
+          const sp = new URLSearchParams();
+          if (filters.query) sp.set('q', filters.query);
+          if (filters.status) sp.set('status', filters.status);
+          if (filters.workType) sp.set('work_type', filters.workType);
+          sp.set('page', String(p));
+          return `/requests?${sp.toString()}`;
+        };
+        return (
+          <nav style="display:flex;gap:8px;justify-content:center;margin-top:18px;flex-wrap:wrap;">
+            {page > 1 ? <a class="btn" href={buildReqPageHref(page - 1)}>← Trước</a> : null}
+            <span class="pill">Trang {page}/{totalPages}</span>
+            {page < totalPages ? <a class="btn" href={buildReqPageHref(page + 1)}>Sau →</a> : null}
+          </nav>
+        );
+      })() : null}
     </section>
   </Layout>
 );
@@ -390,8 +401,8 @@ export const ImportPreviewPage: FC<{
       {report.glossaryReplacements ? <p class="muted">Từ điển thuật ngữ đã thay {report.glossaryReplacements} lượt.</p> : null}
       <form method="post" action={`/api/studio/import/${job.id}/commit`}>
         <input type="hidden" name="mapping_json" id="import-mapping-json" value="[]" />
-        <div style="overflow-x:auto;">
-          <table class="admin-table" style="width:100%;border-collapse:collapse;">
+        <div class="table-wrap">
+          <table class="table" style="width:100%;border-collapse:collapse;">
             <thead><tr><th>Chọn</th><th>Nguồn</th><th>Số chương</th><th>Tiêu đề</th><th>Từ</th><th>Trạng thái</th></tr></thead>
             <tbody>
               {report.rows.map((row) => (
@@ -401,7 +412,7 @@ export const ImportPreviewPage: FC<{
                   <td><input class="input import-number" type="number" min={1} value={row.chapterNumber || ''} style="width:90px;" /></td>
                   <td><input class="input import-title" value={row.title} style="min-width:220px;" /></td>
                   <td>{row.wordCount.toLocaleString()}</td>
-                  <td><strong>{row.status}</strong><br /><span class="muted">{row.message}</span></td>
+                  <td><strong>{formatImportStatusVi(row.status)}</strong><br /><span class="muted">{row.message}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -453,8 +464,8 @@ export const FeedbackTicketsPage: FC<{
           <article class="card">
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <span class="pill">{ticketStatusLabels[String(ticket.status)] || String(ticket.status)}</span>
-              <span class="pill">{String(ticket.error_type || ticket.category || 'Báo lỗi')}</span>
-              <span class="pill">{String(ticket.severity || 'normal')}</span>
+              <span class="pill">{ticket.error_type ? formatFeedbackErrorTypeVi(String(ticket.error_type)) : String(ticket.category || 'Báo lỗi')}</span>
+              <span class="pill">Mức độ: {formatFeedbackSeverityVi(String(ticket.severity || 'normal'))}</span>
             </div>
             <h3><a href={`/feedback/tickets/${ticket.id}`}>{String(ticket.story_title || ticket.category || 'Phiếu báo lỗi')}</a></h3>
             <p class="muted">
@@ -477,16 +488,17 @@ export const FeedbackTicketDetailPage: FC<{
   ticket: Record<string, unknown>;
   events: Array<Record<string, unknown>>;
   message?: string;
-}> = ({ user, unreadNotifications, ticket, events, message }) => (
+  error?: string;
+}> = ({ user, unreadNotifications, ticket, events, message, error }) => (
   <Layout title={`Phiếu ${ticket.id}`} user={user} activePath="/feedback" unreadNotifications={unreadNotifications}>
     <section style="max-width:880px;margin:24px auto;">
       <a href="/feedback/tickets">← Phiếu của tôi</a>
-      <Notice message={message} />
+      <Notice message={message} error={error} />
       <article class="card" style="margin-top:14px;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <span class="pill">{ticketStatusLabels[String(ticket.status)] || String(ticket.status)}</span>
-          <span class="pill">{String(ticket.error_type || ticket.category || '')}</span>
-          <span class="pill">Mức độ: {String(ticket.severity || 'normal')}</span>
+          <span class="pill">{ticket.error_type ? formatFeedbackErrorTypeVi(String(ticket.error_type)) : String(ticket.category || '')}</span>
+          <span class="pill">Mức độ: {formatFeedbackSeverityVi(String(ticket.severity || 'normal'))}</span>
           {Number(ticket.duplicate_count || 0) ? <span class="pill">+{Number(ticket.duplicate_count)} người cũng báo</span> : null}
         </div>
         <h1>{String(ticket.story_title || ticket.category || 'Phiếu báo lỗi')}</h1>

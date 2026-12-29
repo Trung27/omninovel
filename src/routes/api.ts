@@ -177,13 +177,24 @@ apiRoutes.get('/auth/google', (c) => {
   const redirectUri = `${resolveRequestOrigin(c)}/api/auth/google/callback`;
   // OAuth state (login-CSRF protection), bound to this browser via cookie.
   const state = crypto.randomUUID().replace(/-/g, '');
+  const isHttps = (c.env.APP_URL || '').startsWith('https://');
   setCookie(c, 'omninovel_oauth_state', state, {
     httpOnly: true,
     sameSite: 'Lax',
-    secure: (c.env.APP_URL || '').startsWith('https://'),
+    secure: isHttps,
     path: '/',
     maxAge: 600,
   });
+  const nextRaw = String(c.req.query('next') || '').trim();
+  if (nextRaw.startsWith('/') && !nextRaw.startsWith('//')) {
+    setCookie(c, 'omninovel_oauth_next', nextRaw, {
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure: isHttps,
+      path: '/',
+      maxAge: 600,
+    });
+  }
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
@@ -287,7 +298,12 @@ apiRoutes.get('/auth/google/callback', async (c) => {
       properties: { auth_method: 'google_oauth' },
     })
   );
-  return c.redirect(isAdminRole(user.role) ? '/admin' : '/');
+  const oauthNext = String(getCookie(c, 'omninovel_oauth_next') || '').trim();
+  if (oauthNext) {
+    setCookie(c, 'omninovel_oauth_next', '', { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 0 });
+  }
+  const safeOauthNext = oauthNext.startsWith('/') && !oauthNext.startsWith('//') ? oauthNext : '';
+  return c.redirect(safeOauthNext || (isAdminRole(user.role) ? '/admin' : '/'));
 });
 
 // --- AUTH: Local Dev Gmail Quick Sign-In (only when ALLOW_DEV_AUTH=true) ---
@@ -297,8 +313,14 @@ apiRoutes.post('/auth/dev-gmail', async (c) => {
   }
   const form = await c.req.parseBody();
   const email = normalizeEmail(String(form.email || ''));
+  const nextRaw = String(form.next || '').trim();
+  const safeNext = nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : '';
   if (!email.includes('@')) {
-    return c.redirect('/auth?error=' + encodeURIComponent('Vui lòng nhập địa chỉ Gmail hợp lệ.'));
+    return c.redirect(
+      '/auth?error=' +
+        encodeURIComponent('Vui lòng nhập địa chỉ Gmail hợp lệ.') +
+        (safeNext ? '&next=' + encodeURIComponent(safeNext) : '')
+    );
   }
   const user = await upsertGoogleUser(c.env, {
     email,
@@ -306,7 +328,7 @@ apiRoutes.post('/auth/dev-gmail', async (c) => {
   });
   await createSessionCookie(c, user);
   await ensureDailyLoginNominationTicket(c.env.DB, user.id, { bypassL1Cache: true }).catch(() => {});
-  return c.redirect(isAdminRole(user.role) ? '/admin' : '/studio');
+  return c.redirect(safeNext || (isAdminRole(user.role) ? '/admin' : '/studio'));
 });
 
 // --- AUTH: Email + Password Login / Register ---
@@ -330,15 +352,23 @@ apiRoutes.post('/auth/login', async (c) => {
   const password = String(form.password || '');
   const mode = String(form.mode || 'login');
   const displayName = String(form.display_name || '').trim();
+  const nextPath = String(form.next || '').trim();
+  const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '';
+  const authErrRedirect = (msg: string) => {
+    const qs = new URLSearchParams({ error: msg });
+    if (mode === 'register') qs.set('mode', 'register');
+    if (safeNext) qs.set('next', safeNext);
+    return c.redirect('/auth?' + qs.toString());
+  };
 
   if (!email.includes('@') || password.length < 6) {
-    return c.redirect('/auth?error=' + encodeURIComponent('Email không hợp lệ hoặc mật khẩu dưới 6 ký tự.'));
+    return authErrRedirect('Email không hợp lệ hoặc mật khẩu dưới 6 ký tự.');
   }
 
   if (mode === 'register') {
     const exists = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
     if (exists) {
-      return c.redirect('/auth?error=' + encodeURIComponent('Email này đã được đăng ký.'));
+      return authErrRedirect('Email này đã được đăng ký.');
     }
     const id = `usr-${crypto.randomUUID().slice(0, 12)}`;
     const baseUser = email.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 18) || 'user';
@@ -350,13 +380,12 @@ apiRoutes.post('/auth/login', async (c) => {
     const role: UserRole = 'author';
     if (displayName) {
       if (displayName.length < 2) {
-        return c.redirect('/auth?error=' + encodeURIComponent('Tên người đăng cần ít nhất 2 ký tự.'));
+        return authErrRedirect('Tên người đăng cần ít nhất 2 ký tự.');
       }
       const taken = await isCreatorNameTakenByOtherUser(c.env.DB, id, displayName);
       if (taken) {
-        return c.redirect(
-          '/auth?error=' +
-            encodeURIComponent(`Tên người đăng "${displayName}" đã được tài khoản khác sử dụng. Vui lòng chọn tên khác.`)
+        return authErrRedirect(
+          `Tên người đăng "${displayName}" đã được tài khoản khác sử dụng. Vui lòng chọn tên khác.`
         );
       }
     }
@@ -398,10 +427,7 @@ apiRoutes.post('/auth/login', async (c) => {
         properties: { auth_method: 'email_password' },
       })
     );
-    const nextPath = String(form.next || '');
-    return c.redirect(
-      nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : isAdminRole(role) ? '/admin' : '/'
-    );
+    return c.redirect(safeNext || (isAdminRole(role) ? '/admin' : '/'));
   }
 
   const row = await c.env.DB.prepare(
@@ -420,7 +446,7 @@ apiRoutes.post('/auth/login', async (c) => {
     }>();
 
   if (!row || row.is_banned || !(await verifyPassword(password, row.password_hash))) {
-    return c.redirect('/auth?error=' + encodeURIComponent('Sai email hoặc mật khẩu.'));
+    return authErrRedirect('Sai email hoặc mật khẩu.');
   }
 
   const loggedInUser = {
@@ -445,13 +471,11 @@ apiRoutes.post('/auth/login', async (c) => {
       properties: { auth_method: 'email_password' },
     })
   );
-  const nextPath = String(form.next || '');
-  return c.redirect(
-    nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : isAdminRole(row.role) ? '/admin' : '/'
-  );
+  return c.redirect(safeNext || (isAdminRole(row.role) ? '/admin' : '/'));
 });
 
 apiRoutes.post('/auth/logout', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   clearSessionCookie(c);
   const clerkCfg = await getClerkConfig(c.env).catch(() => null);
   if (clerkCfg?.isReady) {
@@ -464,10 +488,12 @@ apiRoutes.post('/auth/logout', async (c) => {
 apiRoutes.post('/auth/clerk/exchange', async (c) => {
   let token = '';
   let signUpId = '';
+  let nextRaw = '';
   try {
-    const body = (await c.req.json()) as { token?: string; signUpId?: string };
+    const body = (await c.req.json()) as { token?: string; signUpId?: string; next?: string };
     token = String(body.token || '').trim();
     signUpId = String(body.signUpId || '').trim();
+    nextRaw = String(body.next || '').trim();
   } catch {
     return c.json({ ok: false, error: 'Dữ liệu phiên Clerk không hợp lệ.' }, 400);
   }
@@ -497,9 +523,10 @@ apiRoutes.post('/auth/clerk/exchange', async (c) => {
         properties: { auth_method: 'clerk_oauth' },
       })
     );
+    const safeNext = nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : '';
     return c.json({
       ok: true,
-      redirectTo: isAdminRole(user.role) ? '/admin' : '/',
+      redirectTo: safeNext || (isAdminRole(user.role) ? '/admin' : '/'),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Xác thực Clerk thất bại.';
@@ -586,7 +613,7 @@ apiRoutes.post('/stories', async (c) => {
   const summary = String(body.summary || '').trim();
   const workType = normalizeWorkType(String(body.work_type || 'original'));
   if (!title) {
-    return c.redirect(getStudioHrefByWorkType(workType) + '?msg=' + encodeURIComponent('Vui lòng nhập tên truyện.'));
+    return c.redirect(getStudioHrefByWorkType(workType) + '?err=' + encodeURIComponent('Vui lòng nhập tên truyện.'));
   }
 
   let coverR2Key: string | null = null;
@@ -615,6 +642,12 @@ apiRoutes.post('/stories', async (c) => {
     }
   }
 
+  const isDraft =
+    body.is_draft === '1' ||
+    body.is_draft === 'on' ||
+    String(body.is_published ?? '1') === '0';
+  const shouldPublish = !isDraft && !String(body.scheduled_publish_at || '');
+
   const created = await createStory(c.env.DB, {
     authorId: user.id,
     pseudId: resolvedPseudId,
@@ -630,7 +663,7 @@ apiRoutes.post('/stories', async (c) => {
     coverR2Key,
     coverUrl,
     tagsRaw: String(body.tags || ''),
-    isPublished: String(body.is_published ?? '1') !== '0' && !String(body.scheduled_publish_at || ''),
+    isPublished: shouldPublish,
   });
   const categoryIds = Array.isArray(body.category_ids)
     ? body.category_ids.map(String)
@@ -643,7 +676,7 @@ apiRoutes.post('/stories', async (c) => {
     scheduledPublishAt: String(body.scheduled_publish_at || '') || null,
     coverCropJson: String(body.cover_crop_json || ''),
   });
-  if (!metadata.scheduled && String(body.is_published ?? '1') !== '0') {
+  if (!metadata.scheduled && shouldPublish) {
     await c.env.DB.prepare("UPDATE stories SET is_published = 1 WHERE id = ?").bind(created.id).run();
   }
 
@@ -658,11 +691,17 @@ apiRoutes.post('/stories', async (c) => {
       path: `/story/${created.slug}`,
       ip: c.req.header('cf-connecting-ip') || '',
       userAgent: c.req.header('user-agent') || '',
-      properties: { story_id: created.id, story_slug: created.slug, title, work_type: workType },
+      properties: { story_id: created.id, story_slug: created.slug, title, work_type: workType, is_draft: isDraft },
     })
   );
 
-  return c.redirect(metadata.scheduled ? `/studio/story/${created.id}?msg=${encodeURIComponent('Đã lưu truyện và hẹn giờ xuất bản.')}` : `/story/${created.slug}`);
+  if (metadata.scheduled) {
+    return c.redirect(`/studio/story/${created.id}?msg=${encodeURIComponent('Đã lưu truyện và hẹn giờ xuất bản.')}`);
+  }
+  if (isDraft) {
+    return c.redirect(`/studio/story/${created.id}?msg=${encodeURIComponent('Đã lưu bản nháp truyện (chưa công khai).')}`);
+  }
+  return c.redirect(`/story/${created.slug}`);
 });
 
 apiRoutes.post('/chapters', async (c) => {
@@ -844,6 +883,7 @@ apiRoutes.post('/stories/:id/update', async (c) => {
 });
 
 apiRoutes.post('/stories/:id/delete', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const storyId = c.req.param('id');
@@ -1186,7 +1226,7 @@ apiRoutes.get('/stories/:slug/toc', async (c) => {
     });
   }
 
-  const cache = (caches as unknown as { default?: Cache }).default;
+  const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
   const verKey = encodeURIComponent(`${story.chapter_count || 0}-${story.updated_at || ''}`);
   const baseCacheReq = new Request(
     `https://toc-cache.omninovel.internal/story/${story.id}/v/${verKey}/m/${canManage ? 1 : 0}`
@@ -2395,12 +2435,12 @@ apiRoutes.post('/admin/announcement', async (c) => {
 
   await invalidateOmniRedisCache(c.env);
   try {
-    const cache = (caches as unknown as { default?: Cache }).default;
+    const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
     if (cache) {
       const origin = new URL(c.req.url).origin;
       await Promise.all([
-        cache.delete(new Request(`${origin}/?__guest_edge_v5=0`, { method: 'GET' })),
-        cache.delete(new Request(`${origin}/?__guest_edge_v5=1`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v8=0`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v8=1`, { method: 'GET' })),
       ]);
     }
   } catch {}

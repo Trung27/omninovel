@@ -53,6 +53,7 @@ import { isAdminRole } from '../lib/auth';
 import {
   formatAudienceBadgeVi,
   formatAudiencePillStyle,
+  formatBrowseSortVi,
   formatCollectionTypeVi,
   formatLogSourceVi,
   formatLogStatusVi,
@@ -1185,6 +1186,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
     });
     track.addEventListener('touchstart', function() { pauseFlags.touch = true; refreshAuto(); }, { passive: true });
     track.addEventListener('touchend', function() { pauseFlags.touch = false; refreshAuto(); }, { passive: true });
+    track.addEventListener('touchcancel', function() { pauseFlags.touch = false; refreshAuto(); }, { passive: true });
     document.addEventListener('visibilitychange', refreshAuto);
   }
 
@@ -1309,11 +1311,18 @@ export const BrowsePage: FC<{
     minChapters?: number | null;
     maxChapters?: number | null;
     category?: string;
+    tag?: string;
     page?: number;
   }) => {
     const params = new URLSearchParams();
     if (filters.q) params.set('keyword', filters.q);
-    if (filters.tag) params.set('tag', filters.tag);
+    const nextTag =
+      patch.tag !== undefined
+        ? filters.tag === patch.tag
+          ? ''
+          : patch.tag
+        : filters.tag || '';
+    if (nextTag) params.set('tag', nextTag);
     if (filters.rating) params.set('rating', filters.rating);
     if (filters.sort && filters.sort !== 'updated') params.set('sort', filters.sort);
 
@@ -1428,7 +1437,7 @@ export const BrowsePage: FC<{
     });
   }
   if (filters.sort && filters.sort !== 'updated') {
-    activeFilterChips.push({ label: `Sắp xếp: ${filters.sort}`, href: buildBrowseHrefClear(['sort']) });
+    activeFilterChips.push({ label: `Sắp xếp: ${formatBrowseSortVi(filters.sort)}`, href: buildBrowseHrefClear(['sort']) });
   }
   const hasActiveBrowseFilters = activeFilterChips.length > 0;
 
@@ -1540,7 +1549,7 @@ export const BrowsePage: FC<{
           placeholder="Tìm thể loại…"
           aria-label="Tìm trong danh sách thể loại"
           style="margin-bottom:6px;height:38px;"
-          oninput="var q=this.value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();var sel=this.nextElementSibling;Array.prototype.forEach.call(sel.options,function(o){var t=(o.textContent||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();o.hidden=Boolean(q&&t.indexOf(q)===-1&&o.value);});"
+          oninput="var norm=function(x){return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();};var q=norm(this.value.trim());var sel=this.nextElementSibling;if(!sel)return;if(!sel._allCatOpts){sel._allCatOpts=Array.from(sel.options).map(function(o){return{v:o.value,t:o.textContent||'',f:norm(o.textContent||'')};});}var cur=sel.value;sel.innerHTML='';sel._allCatOpts.forEach(function(o){if(!q||!o.v||o.v===cur||o.f.indexOf(q)!==-1){var opt=document.createElement('option');opt.value=o.v;opt.textContent=o.t;if(o.v===cur)opt.selected=true;sel.appendChild(opt);}});"
         />
         <select name="category">
           <option value="">Tất cả danh mục</option>
@@ -1657,8 +1666,8 @@ export const BrowsePage: FC<{
           </a>
         )}
         {filters.tag && (
-          <a href="/browse" class="pill pill-genre" title="Bỏ lọc theo thẻ này">
-            🏷 Đang lọc thẻ: #{filters.tag} ×
+          <a href={buildBrowseHrefClear(['tag'])} class="pill pill-genre" title="Bỏ lọc theo thẻ này">
+            🏷 Đang lọc thẻ: #{tagName} ×
           </a>
         )}
       </div>
@@ -1687,7 +1696,7 @@ export const BrowsePage: FC<{
           <div id="browse-tags-list" style="display:flex;gap:7px;flex-wrap:wrap;">
             {tags.map((t) => (
               <a
-                href={`/browse?tag=${encodeURIComponent(t.slug)}`}
+                href={buildBrowseHref({ tag: t.slug, page: 1 })}
                 data-t={`${t.name.toLowerCase()} ${t.slug}`}
                 class={`pill ${filters.tag === t.slug ? 'pill-fandom' : `pill-${t.tag_type}`}`}
                 style={filters.tag === t.slug ? 'font-weight:700;box-shadow:0 0 0 1px var(--accent);' : ''}
@@ -3440,10 +3449,10 @@ export const StoryDetailPage: FC<{
                 </div>
               ))}
               {user && (
-                <form action={`/api/stories/${story.id}/comments`} method="post" style="display:flex;gap:6px;margin-top:8px;">
+                <form action={`/api/stories/${story.id}/comments`} method="post" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
                   <input type="hidden" name="parent_id" value={cmt.id} />
                   <input type="hidden" name="redirect_to" value={`/story/${story.slug}?tab=comments#story-comments`} />
-                  <input class="input" name="body" required placeholder="Trả lời bình luận này..." style="padding:6px 10px;" />
+                  <input class="input" name="body" required placeholder="Trả lời bình luận này..." style="padding:6px 10px;flex:1;min-width:160px;" />
                   <label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" value="1" /> Spoiler</label>
                   <button type="submit" class="btn btn-sm">Trả lời</button>
                 </form>
@@ -3821,6 +3830,8 @@ export const ReaderPage: FC<{
   nominationStatus?: UserNominationStatus | null;
   canManage?: boolean;
   r2CdnUrl?: string;
+  message?: string;
+  error?: string;
   serverProgress?: {
     last_chapter_number: number;
     scroll_percent: number;
@@ -3849,6 +3860,8 @@ export const ReaderPage: FC<{
   nominationStatus = null,
   canManage = false,
   r2CdnUrl = '',
+  message,
+  error,
   serverProgress = null,
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
@@ -3885,8 +3898,18 @@ export const ReaderPage: FC<{
       <div class="read-progress-label" id="read-progress-label">0%</div>
       <div class="reader-shell" id="reader-shell">
         <nav aria-label="Đường dẫn" class="muted" style="margin-bottom:8px;font-size:0.84rem;">
-          <a href="/">Trang chủ</a>{' / '}<a href={`/story/${story.slug}`}>{story.title}</a>{' / '}<span aria-current="page">Chương {chapter.chapter_number}</span>
+          <a href="/">Trang chủ</a>{' / '}<a href={`/story/${story.slug}`}>{story.title}</a>{' / '}<span id="reader-breadcrumb-ch" aria-current="page">Chương {chapter.chapter_number}</span>
         </nav>
+        {message && (
+          <div class="card" style="margin-bottom:12px;padding:10px 14px;border-color:var(--success);font-size:0.88rem;">
+            ✓ {message}
+          </div>
+        )}
+        {error && (
+          <div class="card" style="margin-bottom:12px;padding:10px 14px;border-color:var(--danger);color:var(--danger);font-size:0.88rem;">
+            ⚠ {error}
+          </div>
+        )}
         <div class="reader-top-actions" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <a href={`/story/${story.slug}`} class="muted">
             ← Quay lại {story.title}
@@ -4242,8 +4265,8 @@ export const ReaderPage: FC<{
           </div>
         </div>
         </div>
-        <audio id="bgm-audio" loop preload="none" style="display:none;"></audio>
-        <audio id="tts-audio" preload="auto" style="display:none;"></audio>
+        <audio id="bgm-audio" loop preload="none" crossorigin="anonymous" style="display:none;"></audio>
+        <audio id="tts-audio" preload="auto" crossorigin="anonymous" style="display:none;"></audio>
 
         <div
           id="tts-autoplay-prompt"
@@ -4462,7 +4485,7 @@ export const ReaderPage: FC<{
                   type="text"
                   maxlength={200}
                   placeholder="Lời nhắn cổ vũ (tùy chọn)..."
-                  style="width:210px;height:36px;"
+                  style="flex:1;min-width:160px;max-width:260px;height:36px;"
                 />
                 <button
                   type="button"
@@ -4491,8 +4514,8 @@ export const ReaderPage: FC<{
           <div class="section-head" style="margin-top:0;">
             <h2 id="reader-cmts-heading">Bình luận chương ({commentPage?.total ?? comments.length})</h2>
             <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <a class={`btn btn-sm ${commentPage?.sort !== 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=best#comments`}>Hay nhất</a>
-              <a class={`btn btn-sm ${commentPage?.sort === 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=newest#comments`}>Mới nhất</a>
+              <a id="reader-cmt-sort-best" class={`btn btn-sm ${commentPage?.sort !== 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=best#comments`}>Hay nhất</a>
+              <a id="reader-cmt-sort-newest" class={`btn btn-sm ${commentPage?.sort === 'newest' ? 'btn-primary' : ''}`} href={`/story/${story.slug}/chapter/${chapter.chapter_number}?comment_sort=newest#comments`}>Mới nhất</a>
               <span class="muted">Bấm 💬 cạnh đoạn để bình luận theo đoạn</span>
             </span>
           </div>
@@ -4547,12 +4570,12 @@ export const ReaderPage: FC<{
                   <form
                     action={`/api/stories/${story.id}/comments`}
                     method="post"
-                    style="display:flex;gap:6px;margin-top:8px;"
+                    style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;"
                   >
                     <input type="hidden" name="chapter_id" value={chapter.id} />
                     <input type="hidden" name="parent_id" value={cmt.id} />
                     <input type="hidden" name="redirect_to" value={`/story/${story.slug}/chapter/${chapter.chapter_number}#comments`} />
-                    <input class="input" name="body" required placeholder="Trả lời bình luận này..." style="padding:6px 10px;" />
+                    <input class="input" name="body" required placeholder="Trả lời bình luận này..." style="padding:6px 10px;flex:1;min-width:160px;" />
                     <label class="muted" style="font-size:.8rem;"><input type="checkbox" name="is_spoiler" value="1" /> Spoiler</label>
                     <button type="submit" class="btn btn-sm">Trả lời</button>
                   </form>
@@ -4688,26 +4711,28 @@ export const ReaderPage: FC<{
       <script
         dangerouslySetInnerHTML={{
           __html: `
-const STORY_ID = ${JSON.stringify(story.id)};
-let CHAPTER_ID = ${JSON.stringify(chapter.id)};
+const STORY_ID = ${JSON.stringify(story.id).replace(/</g, '\\u003c')};
+let CHAPTER_ID = ${JSON.stringify(chapter.id).replace(/</g, '\\u003c')};
 const TOTAL_CHAPTERS = ${Number(totalChapters) || 1};
-const R2_CDN_URL = ${JSON.stringify((r2CdnUrl || '').replace(/\/+$/, ''))};
-const STORY_VER = ${JSON.stringify(`${story.chapter_count || 0}-${(story.updated_at || '').replace(/[^0-9]/g, '')}`)};
+const R2_CDN_URL = ${JSON.stringify((r2CdnUrl || '').replace(/\/+$/, '')).replace(/</g, '\\u003c')};
+const STORY_VER = ${JSON.stringify(`${story.chapter_count || 0}-${(story.updated_at || '').replace(/[^0-9]/g, '')}`).replace(/</g, '\\u003c')};
 const IS_LOGGED_IN = ${user ? 'true' : 'false'};
-const SERVER_PROGRESS = ${JSON.stringify(serverProgress)};
+const VIEWER_USER_ID = ${JSON.stringify(user?.id || '').replace(/</g, '\\u003c')};
+const IS_ADMIN_READER = ${isAdmin ? 'true' : 'false'};
+const SERVER_PROGRESS = ${JSON.stringify(serverProgress).replace(/</g, '\\u003c')};
 const CAN_MANAGE = ${canManage ? 'true' : 'false'};
-const SERVER_TTS_PREFS = ${JSON.stringify(ttsPreferences)};
-const SERVER_LISTENING = ${JSON.stringify(serverProgress ? { chapterId: serverProgress.listening_chapter_id || null, chapterNumber: serverProgress.listening_chapter_number || null, paragraphIndex: serverProgress.listening_paragraph_index ?? null, paragraphId: serverProgress.listening_paragraph_id || null } : null)};
+const SERVER_TTS_PREFS = ${JSON.stringify(ttsPreferences).replace(/</g, '\\u003c')};
+const SERVER_LISTENING = ${JSON.stringify(serverProgress ? { chapterId: serverProgress.listening_chapter_id || null, chapterNumber: serverProgress.listening_chapter_number || null, paragraphIndex: serverProgress.listening_paragraph_index ?? null, paragraphId: serverProgress.listening_paragraph_id || null } : null).replace(/</g, '\\u003c')};
 const CHAPTER_META = ${JSON.stringify({
   storySlug: story.slug,
   storyTitle: story.title,
   chapterNumber: chapter.chapter_number,
   chapterTitle: chapter.title,
   wordCount: chapter.word_count,
-})};
-let VIEW_TOKEN = ${JSON.stringify(viewToken)};
-const VIEW_CFG = ${JSON.stringify(viewConfig)};
-let P_COUNTS = ${JSON.stringify(paragraphCounts)};
+}).replace(/</g, '\\u003c')};
+let VIEW_TOKEN = ${JSON.stringify(viewToken).replace(/</g, '\\u003c')};
+const VIEW_CFG = ${JSON.stringify(viewConfig).replace(/</g, '\\u003c')};
+let P_COUNTS = ${JSON.stringify(paragraphCounts).replace(/</g, '\\u003c')};
 let activePIndex = null;
 let activePId = null;
 let activePExcerpt = '';
@@ -4715,16 +4740,28 @@ let activePExcerpt = '';
 
 // iOS Safari ignores HTMLAudioElement.volume (hardware buttons only), so
 // route media elements through a WebAudio GainNode for real volume control.
+// Keep 100% TTS on the native <audio> pipeline on iOS until lowered below 99%
+// so lock-screen / background listening keeps playing without WebAudio suspension.
 let omniAudioCtx = null;
 const omniGainNodes = {};
+const omniIsIOSWebKit =
+  /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function omniEnsureAudioGraph(elId, vol) {
   try {
     const el = document.getElementById(elId);
     if (!el) return null;
+    const v = Math.max(0, Math.min(1, Number(vol)));
+    if (!omniGainNodes[elId]) {
+      if (!omniIsIOSWebKit) return null;
+      if (elId === 'tts-audio' && v >= 0.99) return null;
+    }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     if (!omniAudioCtx) omniAudioCtx = new AC();
-    if (omniAudioCtx.state === 'suspended') omniAudioCtx.resume();
+    if (omniAudioCtx.state === 'suspended' || omniAudioCtx.state === 'interrupted') {
+      omniAudioCtx.resume().catch(() => {});
+    }
     if (!omniGainNodes[elId]) {
       const src = omniAudioCtx.createMediaElementSource(el);
       const g = omniAudioCtx.createGain();
@@ -4732,7 +4769,6 @@ function omniEnsureAudioGraph(elId, vol) {
       g.connect(omniAudioCtx.destination);
       omniGainNodes[elId] = g;
     }
-    const v = Math.max(0, Math.min(1, Number(vol)));
     omniGainNodes[elId].gain.setTargetAtTime(v, omniAudioCtx.currentTime, 0.03);
     el.volume = 1;
     return omniGainNodes[elId];
@@ -4742,9 +4778,21 @@ function omniSetElementVolume(elId, vol) {
   const v = Math.max(0, Math.min(1, Number(vol)));
   const g = omniEnsureAudioGraph(elId, v);
   const el = document.getElementById(elId);
-  if (el && !g) el.volume = v;
+  if (el && !g) {
+    try { el.volume = v; } catch (e) {}
+  }
   return g;
 }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    if (omniAudioCtx && (omniAudioCtx.state === 'suspended' || omniAudioCtx.state === 'interrupted')) {
+      omniAudioCtx.resume().catch(() => {});
+    }
+    if (typeof bgmCtx !== 'undefined' && bgmCtx && bgmPlaying && (bgmCtx.state === 'suspended' || bgmCtx.state === 'interrupted')) {
+      bgmCtx.resume().catch(() => {});
+    }
+  }
+});
 window.__omniGainValue = function(id) { return omniGainNodes[id] ? omniGainNodes[id].gain.value : null; };
 window.__omniAudioState = function() { return omniAudioCtx ? omniAudioCtx.state : null; };
 
@@ -5085,7 +5133,7 @@ function flipReaderPage(delta) {
           if (nom.ticketsAwarded > 0) {
             const toast = document.createElement('div');
             toast.style.cssText =
-              'position:fixed;right:18px;bottom:78px;z-index:120;max-width:340px;padding:12px 15px;border-radius:12px;background:var(--surface-solid);border:1px solid var(--accent);box-shadow:0 10px 30px rgba(0,0,0,0.45);color:var(--text);font-size:0.86rem;line-height:1.45;';
+              'position:fixed;right:18px;bottom:calc(144px + env(safe-area-inset-bottom, 0px));z-index:120;max-width:min(340px, calc(100vw - 36px));padding:12px 15px;border-radius:12px;background:var(--surface-solid);border:1px solid var(--accent);box-shadow:0 10px 30px rgba(0,0,0,0.45);color:var(--text);font-size:0.86rem;line-height:1.45;';
             toast.innerHTML =
               '<strong style="color:var(--accent);display:block;margin-bottom:3px;">🎉 +' +
               nom.ticketsAwarded +
@@ -5474,14 +5522,19 @@ function updateReaderPrevNextDom(curNum) {
 function renderClientComment(c, isReply) {
   const spoiler = c.is_spoiler ? ' style="filter:blur(5px);cursor:pointer;" title="Bấm để hiện spoiler" onclick="this.style.filter=\\'none\\'"' : '';
   const likeCount = Number(c.likes_count || 0);
+  const canEditOwn = Boolean(VIEWER_USER_ID && c.user_id === VIEWER_USER_ID);
+  const canDeleteCmt = Boolean(canEditOwn || IS_ADMIN_READER || CAN_MANAGE);
+  const safeId = escapeHtmlClient(c.id);
   const actions = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">' +
-    '<button type="button" class="btn btn-sm" onclick="toggleOmniCommentLike(\\'' + c.id + '\\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
-    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportOmniComment(\\'' + c.id + '\\')">Báo cáo</button>' : '') +
+    '<button type="button" class="btn btn-sm" onclick="toggleOmniCommentLike(\\'' + safeId + '\\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
+    (canEditOwn ? '<button type="button" class="btn btn-sm" onclick="editOmniComment(\\'' + safeId + '\\', this)">Sửa</button>' : '') +
+    (canDeleteCmt ? '<button type="button" class="btn btn-sm" onclick="deleteOmniComment(\\'' + safeId + '\\', this)">Xóa</button>' : '') +
+    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportOmniComment(\\'' + safeId + '\\')">Báo cáo</button>' : '') +
     '</div>';
   return '<div class="comment-item' + (isReply ? ' comment-reply' : '') + '" style="margin-top:6px;"><div style="display:flex;justify-content:space-between;gap:8px;"><strong>' +
     escapeHtmlClient(c.author_name) + (c.is_private ? ' 🔒' : '') + (c.is_spoiler ? ' <span class="pill">Spoiler</span>' : '') +
     '</strong><span class="muted" style="font-size:.78rem;">' + escapeHtmlClient(c.created_at || '') + '</span></div>' +
-    '<p style="margin:4px 0 0;white-space:pre-line;"><span' + spoiler + '>' + escapeHtmlClient(c.body) + '</span></p>' + actions + '</div>';
+    '<p class="omni-cmt-body" style="margin:4px 0 0;white-space:pre-line;"><span' + spoiler + '>' + escapeHtmlClient(c.body) + '</span></p>' + actions + '</div>';
 }
 async function refreshParagraphCounts() {
   try {
@@ -5589,6 +5642,8 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   if (statsEl) {
     statsEl.textContent = 'Chương ' + chItem.n + ' / ' + TOTAL_CHAPTERS + ' · ' + chItem.words + ' từ · 👁 ' + (chItem.views || 0) + ' lượt đọc';
   }
+  const bcCh = document.getElementById('reader-breadcrumb-ch');
+  if (bcCh) bcCh.textContent = 'Chương ' + chItem.n;
   const titleEl = document.getElementById('reader-ch-title');
   if (titleEl) titleEl.textContent = chItem.title;
   const tocBadge = document.getElementById('rt-tab-toc-badge');
@@ -5608,6 +5663,12 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   if (repTop) repTop.setAttribute('href', reportHref);
   const repBot = document.getElementById('reader-bottom-report-ch-link');
   if (repBot) repBot.setAttribute('href', reportHref);
+  const pDrawerRep = document.getElementById('p-drawer-report');
+  if (pDrawerRep) pDrawerRep.setAttribute('href', reportHref);
+  const sortBest = document.getElementById('reader-cmt-sort-best');
+  if (sortBest) sortBest.setAttribute('href', targetHref + '?comment_sort=best#comments');
+  const sortNew = document.getElementById('reader-cmt-sort-newest');
+  if (sortNew) sortNew.setAttribute('href', targetHref + '?comment_sort=newest#comments');
 
   const noteTopWrap = document.getElementById('reader-note-top');
   const noteTopBody = document.getElementById('reader-note-top-body');
@@ -5984,11 +6045,13 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     const drawer = document.getElementById('reader-toc-drawer');
     if (drawer && drawer.classList.contains('open')) closeReaderTocDrawer();
+    const pDrawer = document.getElementById('p-drawer');
+    if (pDrawer && pDrawer.classList.contains('open')) closeParagraphDrawer();
   }
 });
 
 function escapeHtmlClient(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 async function submitParagraphComment(e) {
@@ -7165,6 +7228,8 @@ updateMediaSession();
   } catch (e) {}
 })();
 
+let ttsActiveUtterance = null;
+const ttsIsAndroid = /\bAndroid\b/i.test(navigator.userAgent || '');
 function speakWithSystemVoice(text, voice, rate, vol, runId) {
   if (!('speechSynthesis' in window)) {
     setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống. Hãy chọn giọng Việt trực tuyến.');
@@ -7173,17 +7238,20 @@ function speakWithSystemVoice(text, voice, rate, vol, runId) {
   }
   window.speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = 'vi-VN';
+  ttsActiveUtterance = utter;
+  utter.lang = (voice && voice.lang) || 'vi-VN';
   if (voice) utter.voice = voice;
   utter.rate = rate;
   utter.volume = vol;
   utter.pitch = getTtsPitch();
   utter.onend = () => {
+    if (ttsActiveUtterance === utter) ttsActiveUtterance = null;
     if (runId !== ttsRunId || ttsState !== 'playing') return;
     ttsIndex++;
     playTtsStep(runId);
   };
   utter.onerror = () => {
+    if (ttsActiveUtterance === utter) ttsActiveUtterance = null;
     if (runId !== ttsRunId || ttsState !== 'playing') return;
     ttsIndex++;
     playTtsStep(runId);
@@ -7202,7 +7270,13 @@ function toggleTTS() {
     if (mode === 'online-vi' && audio) {
       audio.pause();
     } else if ('speechSynthesis' in window) {
-      window.speechSynthesis.pause();
+      // Android Chrome freezes speechSynthesis after pause()/resume(); cancel cleanly and resume from current ttsIndex.
+      if (ttsIsAndroid) {
+        ttsActiveUtterance = null;
+        window.speechSynthesis.cancel();
+      } else {
+        window.speechSynthesis.pause();
+      }
     }
     updateTtsButtons();
     return;
@@ -7214,7 +7288,7 @@ function toggleTTS() {
       audio.playbackRate = getTtsRate();
       omniSetElementVolume('tts-audio', getTtsVol());
       audio.play().catch(() => playTtsStep(ttsRunId, false));
-    } else if ('speechSynthesis' in window && window.speechSynthesis.paused) {
+    } else if (!ttsIsAndroid && 'speechSynthesis' in window && window.speechSynthesis.paused) {
       window.speechSynthesis.resume();
     } else {
       playTtsStep(ttsRunId, false);
@@ -7278,9 +7352,9 @@ window.addEventListener('beforeunload', () => {
 // --- NATIVE HTML5 MP3 BACKGROUND MUSIC + BUILT-IN AMBIENT FALLBACK (NO YOUTUBE NEEDED) ---
 const BGM_TRACKS = {
   'dan-tranh': '/music/dan-tranh.mp3',
-  'piano': '/music/piano.mp3',
-  'mua-dem': '/music/mua-dem.mp3',
-  'tinh-lang': '/music/tinh-lang.mp3',
+  'piano': '',
+  'mua-dem': '',
+  'tinh-lang': '',
 };
 let bgmCtx = null;
 let bgmMaster = null;
@@ -7476,7 +7550,7 @@ function startSynthFallback(style) {
     delay.connect(wet);
     wet.connect(bgmCtx.destination);
   }
-  if (bgmCtx.state === 'suspended') bgmCtx.resume();
+  if (bgmCtx.state === 'suspended' || bgmCtx.state === 'interrupted') bgmCtx.resume().catch(() => {});
   updateBGMVolume();
 
   if (style === 'guzheng') {
@@ -7591,10 +7665,13 @@ export const AuthPage: FC<{
   googleEnabled: boolean;
   allowDevAuth: boolean;
   clerkConfig?: ResolvedClerkConfig;
+  initialMode?: 'login' | 'register';
   error?: string;
   message?: string;
   nextPath?: string;
-}> = ({ user, googleEnabled, allowDevAuth, clerkConfig, error, message, nextPath }) => {
+}> = ({ user, googleEnabled, allowDevAuth, clerkConfig, initialMode = 'login', error, message, nextPath }) => {
+  const isRegInitial = initialMode === 'register';
+  const googleAuthHref = nextPath ? `/api/auth/google?next=${encodeURIComponent(nextPath)}` : '/api/auth/google';
   const clerkActive = Boolean(clerkConfig?.isReady);
   const showLegacy = !clerkActive || Boolean(clerkConfig?.keepLegacyForm);
   const googleBtnInner = (
@@ -7732,12 +7809,10 @@ export const AuthPage: FC<{
 
           {clerkActive && clerkConfig && (
             <div id="auth-pane-clerk" class="clerk-host-wrap">
-              <link rel="preconnect" href={`https://${clerkConfig.frontendApi}`} crossorigin="" />
-
               <div class="oauth-stack" role="group" aria-label="Đăng nhập nhanh bằng mạng xã hội">
                 {googleEnabled ? (
                   <a
-                    href="/api/auth/google"
+                    href={googleAuthHref}
                     class="oauth-provider-btn"
                     style="text-decoration:none;"
                     onclick="if(window.omniShowGoogleLoading){window.omniShowGoogleLoading();}"
@@ -7769,10 +7844,11 @@ export const AuthPage: FC<{
                 dangerouslySetInnerHTML={{
                   __html: `
 (function initOmniClerkFastHeadless() {
-  var PK = ${JSON.stringify(clerkConfig.publishableKey)};
-  var FRONTEND_API = ${JSON.stringify(clerkConfig.frontendApi)};
+  var PK = ${JSON.stringify(clerkConfig.publishableKey).replace(/</g, '\\u003c')};
+  var FRONTEND_API = ${JSON.stringify(clerkConfig.frontendApi).replace(/</g, '\\u003c')};
   var GOOGLE_ENABLED = ${JSON.stringify(googleEnabled)};
-  var NATIVE_GOOGLE_URL = '/api/auth/google';
+  var NEXT_PATH = ${JSON.stringify(nextPath || '').replace(/</g, '\\u003c')};
+  var NATIVE_GOOGLE_URL = NEXT_PATH ? ('/api/auth/google?next=' + encodeURIComponent(NEXT_PATH)) : '/api/auth/google';
   var AUTH_BASE = window.location.origin + '/auth';
   var CB_URL = AUTH_BASE + '?clerk_sync=1';
   var SSO_CB_URL = AUTH_BASE + '?clerk_sso_cb=1';
@@ -7935,7 +8011,7 @@ export const AuthPage: FC<{
         var res = await fetch('/api/auth/clerk/exchange', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: token })
+          body: JSON.stringify({ token: token, next: NEXT_PATH })
         });
         var data = await res.json().catch(function() { return {}; });
         if (res.ok && data.ok) {
@@ -7977,7 +8053,7 @@ export const AuthPage: FC<{
         var res = await fetch('/api/auth/clerk/exchange', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ signUpId: su.id })
+          body: JSON.stringify({ signUpId: su.id, next: NEXT_PATH })
         });
         var data = await res.json().catch(function() { return {}; });
         if (res.ok && data.ok) {
@@ -8248,7 +8324,7 @@ export const AuthPage: FC<{
             <div id="auth-pane-native">
               {!clerkActive && googleEnabled && (
                 <div style="margin-bottom:16px;">
-                  <a href="/api/auth/google" class="btn btn-primary" style="width:100%;">
+                  <a href={googleAuthHref} class="btn btn-primary" style="width:100%;">
                     🌐 Tiếp tục nhanh bằng Google (Gmail)
                   </a>
                 </div>
@@ -8260,6 +8336,7 @@ export const AuthPage: FC<{
                   method="post"
                   style="padding:12px 14px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:16px;"
                 >
+                  {nextPath && <input type="hidden" name="next" value={nextPath} />}
                   <strong style="display:block;margin-bottom:6px;font-size:0.88rem;">⚡ Đăng nhập nhanh thử nghiệm</strong>
                   <div style="display:flex;gap:8px;">
                     <input
@@ -8281,7 +8358,7 @@ export const AuthPage: FC<{
                 <button
                   type="button"
                   id="native-tab-login"
-                  class="auth-subtab active"
+                  class={`auth-subtab ${isRegInitial ? '' : 'active'}`}
                   onclick="switchNativeAuthTab('login')"
                 >
                   Đăng nhập
@@ -8289,7 +8366,7 @@ export const AuthPage: FC<{
                 <button
                   type="button"
                   id="native-tab-register"
-                  class="auth-subtab"
+                  class={`auth-subtab ${isRegInitial ? 'active' : ''}`}
                   onclick="switchNativeAuthTab('register')"
                 >
                   Đăng ký tài khoản mới
@@ -8301,7 +8378,7 @@ export const AuthPage: FC<{
                 action="/api/auth/login"
                 method="post"
                 class="grid"
-                style="gap:14px;"
+                style={`gap:14px;${isRegInitial ? 'display:none;' : ''}`}
                 onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='⏳ Đang đăng nhập...';}"
               >
                 <input type="hidden" name="mode" value="login" />
@@ -8368,7 +8445,7 @@ export const AuthPage: FC<{
                 action="/api/auth/login"
                 method="post"
                 class="grid"
-                style="gap:14px;display:none;"
+                style={`gap:14px;${isRegInitial ? '' : 'display:none;'}`}
                 onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='⏳ Đang tạo tài khoản...';}"
               >
                 <input type="hidden" name="mode" value="register" />
@@ -8615,8 +8692,8 @@ export const StudioPage: FC<{
             <div>
               <label class="muted">Góc nhìn / Nhân vật chính</label>
               <select name="audience" id="studio-audience">
-                <option value="male">♂ Truyện Nam (Góc nhìn nam · Main nam)</option>
-                <option value="female">♀ Truyện Nữ (Góc nhìn nữ · Main nữ)</option>
+                <option value="male">♂ Truyện Nam (Main nam)</option>
+                <option value="female">♀ Truyện Nữ (Main nữ)</option>
               </select>
             </div>
             <div>
@@ -8731,7 +8808,7 @@ export const StudioPage: FC<{
               <div><label class="muted">Hẹn giờ xuất bản</label><VnDateTimeInput name="scheduled_publish_at" /></div>
             </div>
             <div class="grid grid-2" style="gap:10px;align-items:center;">
-              <input class="input" type="password" name="chapter_password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
+              <input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
               <div style="display:flex;gap:12px;flex-wrap:wrap;">
                 <label class="muted" style="font-size:0.86rem;">
                   <input type="checkbox" name="is_vip" value="1" /> Chương thành viên
@@ -9051,6 +9128,7 @@ export const AdminPage: FC<{
   trollBoxDoBound: boolean;
   operations?: AdminOperationsData;
   message?: string;
+  error?: string;
 }> = ({
   user,
   unreadNotifications = 0,
@@ -9088,6 +9166,7 @@ export const AdminPage: FC<{
   trollBoxDoBound,
   operations,
   message,
+  error,
 }) => {
   const openReportsCount = reports.filter((r) => r.status === 'open').length;
   const entriesByChallenge = new Map<string, ChallengeEntryRow[]>();
@@ -9119,6 +9198,11 @@ export const AdminPage: FC<{
     {message && (
       <div class="card" style="margin-bottom:12px;padding:10px 14px;border-color:var(--success);font-size:0.88rem;">
         ✓ {message}
+      </div>
+    )}
+    {error && (
+      <div class="card" style="margin-bottom:12px;padding:10px 14px;border-color:var(--danger);color:var(--danger);font-size:0.88rem;">
+        ⚠ {error}
       </div>
     )}
 
@@ -10520,7 +10604,8 @@ export const AdminPage: FC<{
                         action="/api/admin/r2/delete"
                         method="post"
                         style="margin:0;"
-                        onsubmit={`return confirm('Xác nhận xóa tệp R2: ${obj.key}?')`}
+                        data-r2-key={obj.key}
+                        onsubmit="return confirm('Xác nhận xóa tệp R2: ' + (this.getAttribute('data-r2-key') || '') + '?')"
                       >
                         <input type="hidden" name="key" value={obj.key} />
                         <button type="submit" class="btn btn-danger btn-sm" style="padding:3px 8px;min-height:26px;font-size:0.74rem;">
@@ -10536,90 +10621,6 @@ export const AdminPage: FC<{
         </details>
       )}
     </section>
-
-    <section class="card" id="collections-manage" style="margin-top:12px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
-        <div>
-          <h3 style="margin:0;font-size:1rem;">🗂 Quản Lý &amp; Ghim Bộ Sưu Tập Nổi Bật Trang Chủ ({allCollections.length})</h3>
-          <span class="muted" style="font-size:0.78rem;">
-            Các Bộ sưu tập được Admin ghim Nổi bật luôn hiển thị đầu tiên ngoài Trang chủ; các vị trí còn lại tự động lấy theo số lượt độc giả "Hợp gu" &amp; số truyện.
-          </span>
-        </div>
-        <a href="/collections" class="btn btn-sm">↗ Xem trang /collections</a>
-      </div>
-
-      {allCollections.length === 0 ? (
-        <p class="muted" style="margin:0;">Chưa có bộ sưu tập nào.</p>
-      ) : (
-        <div class="admin-scroll-table table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th>Bộ sưu tập</th>
-                <th>Người tạo</th>
-                <th>Nhãn "Gu"</th>
-                <th>Truyện</th>
-                <th>❤ Hợp gu</th>
-                <th>Trạng thái TC</th>
-                <th>Thao tác</th>
-              </tr>
-            </thead>
-            <tbody>
-              {allCollections.map((col) => (
-                <tr>
-                  <td>
-                    <a href={`/collections/${col.slug}`} style="font-weight:700;">{col.title}</a>
-                    {!col.is_public && <span class="pill pill-warning" style="margin-left:6px;">Riêng tư</span>}
-                  </td>
-                  <td>{col.owner_name}</td>
-                  <td>
-                    {(col.derived_tastes || []).length > 0 ? (
-                      <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                        {(col.derived_tastes || []).slice(0, 3).map((tg) => (
-                          <span class="pill pill-genre" style="font-size:0.69rem;padding:1px 6px;">#{tg}</span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span class="muted">—</span>
-                    )}
-                  </td>
-                  <td>{col.item_count || 0}</td>
-                  <td>❤ {col.likes_count || 0}</td>
-                  <td>
-                    {col.is_featured ? (
-                      <span class="pill pill-fandom">★ Đang ghim TC</span>
-                    ) : (
-                      <span class="muted">Tự động</span>
-                    )}
-                  </td>
-                  <td>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      {Boolean(col.is_public) && (
-                        <form action={`/api/admin/collections/${col.id}/toggle-featured`} method="post" style="margin:0;">
-                          <input type="hidden" name="redirect_to" value="/admin#collections-manage" />
-                          <button type="submit" class={`btn btn-sm ${col.is_featured ? '' : 'btn-primary'}`}>
-                            {col.is_featured ? '☆ Bỏ ghim' : '★ Ghim TC'}
-                          </button>
-                        </form>
-                      )}
-                      <form
-                        action={`/api/collections/${col.id}/delete`}
-                        method="post"
-                        style="margin:0;"
-                        onsubmit="return confirm('Xóa vĩnh viễn bộ sưu tập này?')"
-                      >
-                        <input type="hidden" name="redirect_to" value="/admin#collections-manage" />
-                        <button type="submit" class="btn btn-danger btn-sm">🗑</button>
-                      </form>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
     </div>
 
     <div class="admin-pane" id="admin-pane-content">
@@ -10632,7 +10633,7 @@ export const AdminPage: FC<{
           class="input"
           placeholder="🔍 Lọc nhanh tên truyện hoặc tác giả..."
           oninput="filterAdminStories()"
-          style="width:240px;"
+          style="width:min(240px, 100%);"
         />
       </div>
       <div class="table-wrap admin-scroll-table">
@@ -10997,7 +10998,7 @@ const ADMIN_HASH_MAP = {
   'view-system': 'overview',
   'challenges-manage': 'content',
   'collections-manage': 'content',
-  'moderation': 'operations',
+  'moderation': 'users',
   'moderation-queue': 'operations',
   'admin-data-table': 'operations',
   'd1-sharding': 'storage',
@@ -11233,7 +11234,7 @@ export const OfflineReaderPage: FC<{
         </div>
         </div>
 
-        <article class="card reader-paper">
+        <article class="card reader-paper" id="off-reader-paper" data-reader-bg="theme">
           <header style="margin-bottom:18px;border-bottom:1px solid var(--border);padding-bottom:12px;">
             <div class="muted" id="off-ch-meta"></div>
             <h1 id="off-ch-title" style="margin:6px 0 0;font-size:1.5rem;"></h1>
@@ -11246,7 +11247,7 @@ export const OfflineReaderPage: FC<{
         dangerouslySetInnerHTML={{
           __html: `
 const IS_ADMIN_OFF = ${isAdmin ? 'true' : 'false'};
-const DEFAULT_OFF_CFG = ${JSON.stringify(viewConfig)};
+const DEFAULT_OFF_CFG = ${JSON.stringify(viewConfig).replace(/</g, '\\u003c')};
 let offSortedChapters = [];
 let offCurrentIdx = -1;
 let offTimer = null;
@@ -11324,6 +11325,12 @@ window.stepOfflineFontSize = function(delta) {
     if (saved.lh && document.getElementById('off-r-lh')) {
       document.getElementById('off-r-lh').value = saved.lh;
     }
+    const paper = document.getElementById('off-reader-paper');
+    const shell = document.getElementById('offline-reader-box');
+    const content = document.getElementById('off-ch-content');
+    if (paper && saved.bg) paper.setAttribute('data-reader-bg', saved.bg);
+    if (shell && saved.width) shell.style.setProperty('--reader-width', saved.width + 'px');
+    if (content && saved.align) content.style.setProperty('--reader-align', saved.align);
     window.applyOfflineReaderPrefs();
     if (localStorage.getItem('omni_reader_tb_collapsed') === '1') {
       window.setOfflineToolbarCollapsed(true);

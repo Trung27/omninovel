@@ -513,7 +513,8 @@ export async function getRecommendations(
     }
     for (const row of hidden.results || []) hiddenIds.add(row.story_id);
   }
-  const seedList = [...seedIds].slice(0, 50);
+  // Cap to 40 IDs because seedList is bound twice (...seedList, ...seedList = max 80 SQL params <= D1's 100 limit).
+  const seedList = [...seedIds].slice(0, 40);
   const seedMeta = seedList.length
     ? await db.prepare(
         `SELECT s.id, s.title, s.category_id, s.author_id, s.original_author
@@ -552,14 +553,18 @@ export async function getRecommendations(
   ).bind(...binds).all<StoryRow>().catch(() => ({ results: [] }));
   const candidates = (candidatesRes.results || []).filter((s) => !hiddenIds.has(s.id) && !completedIds.has(s.id));
   const candidateIds = candidates.map((s) => s.id);
-  const candidateTags = candidateIds.length
-    ? await db.prepare(`SELECT story_id, tag_id FROM story_tags WHERE story_id IN (${candidateIds.map(() => '?').join(',')})`)
-        .bind(...candidateIds).all<{ story_id: string; tag_id: string }>().catch(() => ({ results: [] }))
-    : { results: [] };
   const tagsByStory = new Map<string, Set<string>>();
-  for (const row of candidateTags.results || []) {
-    if (!tagsByStory.has(row.story_id)) tagsByStory.set(row.story_id, new Set());
-    tagsByStory.get(row.story_id)!.add(row.tag_id);
+  for (let i = 0; i < candidateIds.length; i += 80) {
+    const chunk = candidateIds.slice(i, i + 80);
+    const chunkTags = await db
+      .prepare(`SELECT story_id, tag_id FROM story_tags WHERE story_id IN (${chunk.map(() => '?').join(',')})`)
+      .bind(...chunk)
+      .all<{ story_id: string; tag_id: string }>()
+      .catch(() => ({ results: [] as Array<{ story_id: string; tag_id: string }> }));
+    for (const row of chunkTags.results || []) {
+      if (!tagsByStory.has(row.story_id)) tagsByStory.set(row.story_id, new Set());
+      tagsByStory.get(row.story_id)!.add(row.tag_id);
+    }
   }
   const now = Date.now();
   const scored: RecommendationItem[] = candidates.map((story) => {

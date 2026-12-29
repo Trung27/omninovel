@@ -900,8 +900,9 @@ async function listSearchCandidates(
 }
 
 export async function resolveSearchStoryIds(db: D1Database, query: string): Promise<string[]> {
+  // Keep <= 80 IDs so D1's 100 bound-parameter limit per SQL query is never exceeded when combined with other filters.
   const candidates = await listSearchCandidates(db, query, { ageGateAccepted: true, limit: 1000 });
-  return candidates.slice(0, 500).map((row) => row.id);
+  return candidates.slice(0, 80).map((row) => row.id);
 }
 
 export async function searchStorySuggestions(

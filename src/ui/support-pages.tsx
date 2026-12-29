@@ -2,6 +2,7 @@
 import type { FC } from 'hono/jsx';
 import type { SessionUser, StoryRow } from '../types';
 import { isAdminRole } from '../lib/auth';
+import { formatFeedbackErrorTypeVi, formatFeedbackSeverityVi } from '../lib/vi-labels';
 import { Layout } from './layout';
 import type {
   AdminChatThreadSummary,
@@ -418,22 +419,22 @@ export const HomeAdminAvatarChatWidget: FC<{
 (function initOmniAdminChat(){
   var ADMINS = {
     trung: {
-      name: ${JSON.stringify(trung.name)},
-      role: ${JSON.stringify('🌐 ' + trung.roleTitle)},
+      name: ${JSON.stringify(trung.name).replace(/</g, '\\u003c')},
+      role: ${JSON.stringify('🌐 ' + trung.roleTitle).replace(/</g, '\\u003c')},
       feedbackHref: '/feedback?type=web',
       feedbackLabel: '🌐 Phiếu góp ý Web →',
       welcome: 'Xin chào! Mình là Hoàng Ngọc Trung (Admin trang web). Bạn gặp lỗi giao diện, tài khoản hay muốn góp ý tính năng mới cứ nhắn tại đây nhé!'
     },
     phuc: {
-      name: ${JSON.stringify(phuc.name)},
-      role: ${JSON.stringify('📖 ' + phuc.roleTitle)},
+      name: ${JSON.stringify(phuc.name).replace(/</g, '\\u003c')},
+      role: ${JSON.stringify('📖 ' + phuc.roleTitle).replace(/</g, '\\u003c')},
       feedbackHref: '/feedback?type=chapter',
       feedbackLabel: '📖 Báo lỗi Chương →',
       welcome: 'Xin chào! Mình là Phạm Anh Phúc (Admin nội dung chương). Bạn gặp chương lỗi chữ, thiếu đoạn hoặc nhầm chương hãy nhắn tên truyện + số chương tại đây nhé!'
     }
   };
   var IS_ADMIN_VIEWER = ${viewerIsAdmin ? 'true' : 'false'};
-  var curAdmin = ${JSON.stringify(defaultAdminKey)};
+  var curAdmin = ${JSON.stringify(defaultAdminKey).replace(/</g, '\\u003c')};
   var curThreadKey = '';
   var chatOpen = false;
   var pollTimer = null;
@@ -1015,8 +1016,8 @@ export const FeedbackTicketsTable: FC<{
                   <span class={`pill ${isOpen ? 'pill-warning' : 'pill-genre'}`}>
                     {t.status === 'in_progress' ? '🛠 Đang xử lý' : isOpen ? '⏳ Chờ xử lý' : t.status === 'resolved' ? '✓ Đã sửa' : 'Đã đóng'}
                   </span>
-                  {t.error_type && <span class="pill">{t.error_type}</span>}
-                  {t.severity && <span class="pill">Mức: {t.severity}</span>}
+                  {t.error_type && <span class="pill">{formatFeedbackErrorTypeVi(t.error_type)}</span>}
+                  {t.severity && <span class="pill">Mức: {formatFeedbackSeverityVi(t.severity)}</span>}
                   {Number(t.duplicate_count || 0) > 0 && <span class="pill pill-warning">+{t.duplicate_count} báo trùng</span>}
                   <span class="muted" style="font-size:0.77rem;">
                     Phụ trách: <strong>{t.assigned_admin_name}</strong>
@@ -1503,7 +1504,7 @@ export const HomeCommunityTrollBox: FC<{
   var latestSeq = ${Number(snapshot.latestSeq) || 0};
   var recommendWs = ${snapshot.recommendWs ? 'true' : 'false'};
   var CAN_MOD = ${canModerate ? 'true' : 'false'};
-  var CUR_UID = ${JSON.stringify(currentUserId)};
+  var CUR_UID = ${JSON.stringify(currentUserId).replace(/</g, '\\u003c')};
   var ws = null;
   var wsConnected = false;
   var wsPingTimer = null;

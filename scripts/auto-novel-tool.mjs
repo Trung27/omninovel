@@ -740,7 +740,7 @@ async function runImport() {
           for (const f of files) {
             execFileSync(
               'cmd.exe',
-              ['/c', 'wrangler.bat', 'd1', 'execute', 'omninovel-db', '--remote', `--file=.tmp-r2-metadata-sql\\${f}`],
+              ['/c', 'wrangler.bat', 'd1', 'execute', 'omninovel-db', '--remote', '--yes', `--file=.tmp-r2-metadata-sql\\${f}`],
               { cwd: OMNINOVEL_DIR, stdio: 'inherit' }
             );
           }

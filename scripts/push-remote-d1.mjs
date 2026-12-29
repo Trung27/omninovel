@@ -9,7 +9,7 @@ function execWrangler(dbName, relFile) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'cmd.exe',
-      ['/c', 'wrangler.bat', 'd1', 'execute', dbName, '--remote', `--file=${relFile}`],
+      ['/c', 'wrangler.bat', 'd1', 'execute', dbName, '--remote', '--yes', `--file=${relFile}`],
       { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] }
     );
     let stderr = '';

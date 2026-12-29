@@ -22,6 +22,7 @@ export const ChallengesPage: FC<{
   nominationStatus?: UserNominationStatus | null;
   userStories: StoryRow[];
   message?: string;
+  error?: string;
 }> = ({
   user,
   unreadNotifications,
@@ -31,6 +32,7 @@ export const ChallengesPage: FC<{
   nominationStatus = null,
   userStories,
   message,
+  error,
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
   const entriesByChallenge = new Map<string, ChallengeEntryRow[]>();
@@ -59,6 +61,17 @@ export const ChallengesPage: FC<{
         </div>
         <span class="pill pill-fandom">{challenges.length} thử thách</span>
       </div>
+
+      {message && (
+        <div class="card" style="margin-bottom:14px;border-color:var(--success);">
+          ✓ {message}
+        </div>
+      )}
+      {error && (
+        <div class="card" style="margin-bottom:14px;border-color:var(--danger);color:var(--danger);">
+          ⚠ {error}
+        </div>
+      )}
 
       <section
         class="card"
@@ -754,7 +767,7 @@ export const ContentGatePage: FC<{
             <p class="muted">
               Tác phẩm <strong>{story.title}</strong> được gắn nhãn <strong>{story.rating}</strong>. Bạn xác nhận đã đủ tuổi theo quy định để tiếp tục đọc?
             </p>
-            <form action="/api/age-gate/accept" method="post" style="display:flex;gap:10px;">
+            <form action="/api/age-gate/accept" method="post" style="display:flex;gap:10px;flex-wrap:wrap;">
               <input type="hidden" name="redirect_to" value={redirectTo} />
               <button type="submit" class="btn btn-primary">Tôi xác nhận đủ tuổi — Tiếp tục đọc</button>
               <a href={`/story/${story.slug}`} class="btn">Quay lại</a>
@@ -774,7 +787,7 @@ export const ContentGatePage: FC<{
             <form action={`/api/chapters/${chapterId}/unlock`} method="post" class="grid" style="gap:10px;">
               <input type="hidden" name="redirect_to" value={redirectTo} />
               <input class="input" type="password" name="password" required placeholder="Nhập mật khẩu chương..." />
-              <div style="display:flex;gap:10px;">
+              <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 <button type="submit" class="btn btn-primary">Mở khóa chương</button>
                 <a href={`/story/${story.slug}`} class="btn">Quay lại</a>
               </div>
@@ -789,7 +802,7 @@ export const ContentGatePage: FC<{
             <p class="muted">
               Chương này được tác giả đánh dấu dành riêng cho thành viên đã đăng nhập.
             </p>
-            <div style="display:flex;gap:10px;">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
               <a href="/auth" class="btn btn-primary">Đăng nhập ngay</a>
               <a href={`/story/${story.slug}`} class="btn">Quay lại</a>
             </div>

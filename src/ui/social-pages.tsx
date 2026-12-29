@@ -21,7 +21,8 @@ export const LibraryPage: FC<{
   collections: CollectionRow[];
   mutes: MuteRow[];
   message?: string;
-}> = ({ user, unreadNotifications, history, following, bookmarks, collections, mutes, message }) => (
+  error?: string;
+}> = ({ user, unreadNotifications, history, following, bookmarks, collections, mutes, message, error }) => (
   <Layout title="Tủ Sách Hợp Nhất" user={user} activePath="/library" unreadNotifications={unreadNotifications}>
     <div class="section-head">
       <h2>Tủ Sách Hợp Nhất (Lịch Sử Đọc · Theo Dõi · Đánh Dấu · Chặn/Ẩn)</h2>
@@ -33,6 +34,11 @@ export const LibraryPage: FC<{
         ✓ {message}
       </div>
     )}
+    {error && (
+      <div class="card" style="margin-bottom:16px;border-color:var(--danger);color:var(--danger);">
+        ⚠ {error}
+      </div>
+    )}
 
     <div class="grid grid-2">
       <section class="card">
@@ -42,8 +48,8 @@ export const LibraryPage: FC<{
         ) : (
           <div class="grid" style="gap:10px;">
             {history.map((h) => (
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px;border-radius:8px;background:var(--surface-2);">
-                <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px;border-radius:8px;background:var(--surface-2);">
+                <div style="min-width:0;flex:1;">
                   <a href={`/story/${h.slug}`} style="font-weight:700;">{h.title}</a>
                   <div class="muted" style="font-size:0.82rem;">
                     {formatStoryCreatorLineVi(h)} · Đã đọc đến Chương {h.last_chapter_number}
@@ -215,13 +221,13 @@ export const LibraryPage: FC<{
         <p class="muted" style="margin-top:0;font-size:0.84rem;">
           Ẩn thẻ, truyện hoặc tác giả khỏi trang chủ, kho truyện và bình luận.
         </p>
-        <form action="/api/mutes" method="post" style="display:flex;gap:8px;margin-bottom:12px;">
-          <select name="target_type" style="width:130px;">
+        <form action="/api/mutes" method="post" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <select name="target_type" style="width:140px;flex-shrink:0;">
             <option value="tag">Thẻ phân loại</option>
             <option value="story">Mã truyện</option>
             <option value="user">Mã tác giả</option>
           </select>
-          <input class="input" name="target_value" required placeholder="Nhập tên thẻ hoặc mã..." />
+          <input class="input" name="target_value" required placeholder="Nhập tên thẻ hoặc mã..." style="flex:1;min-width:160px;" />
           <button type="submit" class="btn btn-primary btn-sm">Ẩn</button>
         </form>
         {mutes.length === 0 ? (
@@ -263,6 +269,7 @@ export const CollectionsPage: FC<{
   sort?: 'featured' | 'likes' | 'items' | 'recent';
   taste?: string;
   message?: string;
+  error?: string;
 }> = ({
   user,
   unreadNotifications,
@@ -270,6 +277,7 @@ export const CollectionsPage: FC<{
   sort = 'featured',
   taste = '',
   message,
+  error,
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
   const buildColHref = (patch: { sort?: string; taste?: string }) => {
@@ -297,6 +305,11 @@ export const CollectionsPage: FC<{
     {message && (
       <div class="card" style="margin-bottom:16px;border-color:var(--success);">
         ✓ {message}
+      </div>
+    )}
+    {error && (
+      <div class="card" style="margin-bottom:16px;border-color:var(--danger);color:var(--danger);">
+        ⚠ {error}
       </div>
     )}
 
@@ -570,6 +583,7 @@ export const CollectionDetailPage: FC<{
   canManage?: boolean;
   availableStories?: { id: string; slug: string; title: string; author_name: string }[];
   message?: string;
+  error?: string;
 }> = ({
   user,
   unreadNotifications,
@@ -578,11 +592,17 @@ export const CollectionDetailPage: FC<{
   canManage = false,
   availableStories = [],
   message,
+  error,
 }) => (
   <Layout title={collection.title} user={user} activePath="/collections" unreadNotifications={unreadNotifications}>
     {message && (
       <div class="card" style="margin-top:18px;border-color:var(--success);">
         ✓ {message}
+      </div>
+    )}
+    {error && (
+      <div class="card" style="margin-top:18px;border-color:var(--danger);color:var(--danger);">
+        ⚠ {error}
       </div>
     )}
 
@@ -768,18 +788,26 @@ export const CollectionDetailPage: FC<{
         <script
           dangerouslySetInnerHTML={{
             __html: `
+function foldViText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\\u0300-\\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
 function filterCollectionStories(q) {
   var sel = document.getElementById('col-story-select');
   if (!sel) return;
   if (!window._allColStoryOpts) {
     window._allColStoryOpts = Array.from(sel.options).map(function(o) {
-      return { value: o.value, text: o.textContent || '' };
+      var text = o.textContent || '';
+      return { value: o.value, text: text, folded: foldViText(text) };
     });
   }
-  var kw = String(q || '').trim().toLowerCase();
+  var kw = foldViText(String(q || '').trim());
   var filtered = !kw
     ? window._allColStoryOpts
-    : window._allColStoryOpts.filter(function(o) { return o.text.toLowerCase().indexOf(kw) !== -1; });
+    : window._allColStoryOpts.filter(function(o) { return o.folded.indexOf(kw) !== -1; });
   sel.innerHTML = '';
   if (filtered.length === 0) {
     var emptyOpt = document.createElement('option');

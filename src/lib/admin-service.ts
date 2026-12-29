@@ -1,9 +1,16 @@
-import type { SessionUser, UserRole } from '../types';
+import type { ChapterRow, Env, SessionUser, UserRole } from '../types';
 import { normalizeSearchText, scoreSearchFields } from './search-text';
-import { recalculateStoryStats } from './novel-service';
+import { invalidateStoryEpubCache, recalculateStoryStats } from './novel-service';
 import { slugify } from './markdown';
 import { resolveFeedbackTicket } from './support-service';
 import { ensureDot5Schema } from './dot5-schema';
+import {
+  computePackIndex,
+  hydrateChapterContent,
+  pickBestWriteShard,
+  rebuildChapterPack,
+  writeChapterContentToShard,
+} from './shard-service';
 
 export type AdminActor = Pick<SessionUser, 'id' | 'email' | 'display_name' | 'role'>;
 
@@ -463,11 +470,138 @@ export async function listModerationQueue(db: D1Database, filters: ModerationFil
 export type ModerationAction =
   | 'approve' | 'restore' | 'hide' | 'soft_delete' | 'resolve' | 'dismiss' | 'reopen' | 'note';
 
+async function setChapterVisibilitySafely(
+  db: D1Database,
+  chapterId: string,
+  visible: boolean,
+  deleted: boolean,
+  affectedPacks?: Map<string, { storyId: string; packIndex: number }>,
+  env?: Env
+) {
+  const full = await db.prepare('SELECT * FROM chapters WHERE id = ?').bind(chapterId).first<ChapterRow & { moderation_status?: string }>();
+  if (!full) throw new Error('Không tìm thấy chương.');
+  const before = {
+    id: full.id,
+    story_id: full.story_id,
+    chapter_number: full.chapter_number,
+    title: full.title,
+    is_published: full.is_published,
+    moderation_status: full.moderation_status || 'visible',
+  };
+
+  let nextContentMd = full.content_md || '';
+  let nextContentShard = Number(full.content_shard || 0);
+  let nextPackShard = Number(full.pack_shard || 0);
+
+  // When hiding or soft-deleting a packed chapter, hydrate its text from the pack first
+  // so rebuilding the public pack removes it from public CDN without losing its text!
+  if (!visible && nextPackShard >= 1 && nextContentShard < 1 && !nextContentMd && env) {
+    const hydrated = await hydrateChapterContent(env, { ...full }).catch(() => full);
+    const preservedMd = hydrated?.content_md || '';
+    if (preservedMd) {
+      if (env.MEDIA_BUCKET) {
+        const writtenR2 = await writeChapterContentToShard(env, {
+          shardId: 0,
+          chapterId: full.id,
+          storyId: full.story_id,
+          contentMd: preservedMd,
+          isNew: true,
+        }).catch(() => ({ ok: false }));
+        if (!writtenR2.ok) {
+          nextContentMd = preservedMd;
+        }
+      } else {
+        const targetShard = await pickBestWriteShard(env).catch(() => 0);
+        if (targetShard >= 1) {
+          const written = await writeChapterContentToShard(env, {
+            shardId: targetShard,
+            chapterId: full.id,
+            storyId: full.story_id,
+            contentMd: preservedMd,
+            isNew: true,
+          }).catch(() => ({ ok: false }));
+          if (written.ok) {
+            nextContentShard = targetShard;
+            nextContentMd = '';
+          } else {
+            nextContentMd = preservedMd;
+          }
+        } else {
+          nextContentMd = preservedMd;
+        }
+      }
+      nextPackShard = 0;
+    }
+  } else if (!visible && (nextContentMd || nextContentShard >= 1)) {
+    nextPackShard = 0;
+  }
+
+  const nextModStatus = visible ? 'visible' : deleted ? 'deleted' : 'hidden';
+  const hasShardCols = 'pack_shard' in full && 'content_md' in full && 'content_shard' in full;
+  if (hasShardCols) {
+    await db
+      .prepare(
+        `UPDATE chapters
+         SET is_published = ?,
+             moderation_status = ?,
+             content_md = ?,
+             content_shard = ?,
+             pack_shard = ?,
+             deleted_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .bind(visible ? 1 : 0, nextModStatus, nextContentMd, nextContentShard, nextPackShard, deleted ? 1 : 0, chapterId)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE chapters
+         SET is_published = ?,
+             moderation_status = ?,
+             deleted_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      )
+      .bind(visible ? 1 : 0, nextModStatus, deleted ? 1 : 0, chapterId)
+      .run();
+  }
+
+  if (full.story_id) {
+    await recalculateStoryStats(db, full.story_id).catch(() => {});
+    if (affectedPacks && env) {
+      const packIndex = computePackIndex(Number(full.chapter_number || 1));
+      affectedPacks.set(`${full.story_id}:${packIndex}`, { storyId: full.story_id, packIndex });
+    }
+  }
+  return {
+    before,
+    after: { is_published: visible ? 1 : 0, moderation_status: nextModStatus },
+  };
+}
+
+async function flushAffectedChapterPacks(
+  env: Env | undefined,
+  affectedPacks: Map<string, { storyId: string; packIndex: number }>
+) {
+  if (!env || affectedPacks.size === 0) return;
+  const touchedStories = new Set<string>();
+  for (const { storyId, packIndex } of affectedPacks.values()) {
+    touchedStories.add(storyId);
+    await rebuildChapterPack(env, storyId, packIndex, { purgePlainAfterPack: true }).catch(() => {});
+  }
+  for (const storyId of touchedStories) {
+    await invalidateStoryEpubCache(env, storyId).catch(() => {});
+  }
+}
+
 async function setTargetVisibility(
   db: D1Database,
   targetType: string,
   targetId: string,
-  action: ModerationAction
+  action: ModerationAction,
+  affectedPacks?: Map<string, { storyId: string; packIndex: number }>,
+  env?: Env
 ): Promise<Record<string, unknown>> {
   const visible = action === 'approve' || action === 'restore';
   const deleted = action === 'soft_delete';
@@ -489,14 +623,7 @@ async function setTargetVisibility(
     return { before, after: { is_published: visible ? 1 : 0, moderation_status: visible ? 'visible' : deleted ? 'deleted' : 'hidden' } };
   }
   if (targetType === 'chapter') {
-    const before = await db.prepare('SELECT id, story_id, is_published, moderation_status FROM chapters WHERE id = ?').bind(targetId).first<any>();
-    if (!before) throw new Error('Không tìm thấy chương.');
-    await db.prepare(
-      `UPDATE chapters SET is_published = ?, moderation_status = ?,
-       deleted_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, updated_at = datetime('now') WHERE id = ?`
-    ).bind(visible ? 1 : 0, visible ? 'visible' : deleted ? 'deleted' : 'hidden', deleted ? 1 : 0, targetId).run();
-    if (before.story_id) await recalculateStoryStats(db, before.story_id).catch(() => {});
-    return { before, after: { is_published: visible ? 1 : 0, moderation_status: visible ? 'visible' : deleted ? 'deleted' : 'hidden' } };
+    return setChapterVisibilitySafely(db, targetId, visible, deleted, affectedPacks, env);
   }
   return { before: null, after: { skipped: 'target không hỗ trợ ẩn/hiện trực tiếp' } };
 }
@@ -504,10 +631,12 @@ async function setTargetVisibility(
 export async function performModerationActions(
   db: D1Database,
   actor: AdminActor,
-  input: { keys: string[]; action: ModerationAction; note?: string; reason?: string; requestId?: string }
+  input: { keys: string[]; action: ModerationAction; note?: string; reason?: string; requestId?: string },
+  env?: Env
 ) {
   const keys = parseIdList(input.keys, 100);
   const results: Array<{ key: string; ok: boolean; message: string }> = [];
+  const affectedPacks = new Map<string, { storyId: string; packIndex: number }>();
   for (const key of keys) {
     const [source, ...rest] = key.split(':');
     const id = rest.join(':');
@@ -526,7 +655,7 @@ export async function performModerationActions(
         if (!row) throw new Error('Không tìm thấy báo cáo.');
         before = { status: row.status, target_type: row.target_type, target_id: row.target_id };
         if (['hide', 'soft_delete', 'approve', 'restore'].includes(input.action)) {
-          after = await setTargetVisibility(db, row.target_type, row.target_id, input.action);
+          after = await setTargetVisibility(db, row.target_type, row.target_id, input.action, affectedPacks, env);
         }
         const nextStatus = input.action === 'reopen' ? 'open' : input.action === 'dismiss' ? 'dismissed' : 'resolved';
         await db.prepare(
@@ -539,8 +668,8 @@ export async function performModerationActions(
         if (!row) throw new Error('Không tìm thấy ticket.');
         before = { status: row.status, story_id: row.story_id, chapter_id: row.chapter_id };
         if (['hide', 'soft_delete', 'approve', 'restore'].includes(input.action)) {
-          if (row.chapter_id) after = await setTargetVisibility(db, 'chapter', row.chapter_id, input.action);
-          else if (row.story_id) after = await setTargetVisibility(db, 'story', row.story_id, input.action);
+          if (row.chapter_id) after = await setTargetVisibility(db, 'chapter', row.chapter_id, input.action, affectedPacks, env);
+          else if (row.story_id) after = await setTargetVisibility(db, 'story', row.story_id, input.action, affectedPacks, env);
         }
         const nextStatus = input.action === 'reopen' ? 'open' : input.action === 'dismiss' ? 'dismissed' : 'resolved';
         await resolveFeedbackTicket(db, {
@@ -555,9 +684,9 @@ export async function performModerationActions(
         if (['resolve', 'dismiss'].includes(input.action)) {
           after = { status: input.action === 'resolve' ? 'resolved' : 'dismissed', visibility_unchanged: true };
         } else if (input.action === 'reopen') {
-          after = await setTargetVisibility(db, source, id, 'hide');
+          after = await setTargetVisibility(db, source, id, 'hide', affectedPacks, env);
         } else {
-          after = await setTargetVisibility(db, source, id, input.action);
+          after = await setTargetVisibility(db, source, id, input.action, affectedPacks, env);
         }
         before = (after as any)?.before ?? null;
       } else {
@@ -577,6 +706,7 @@ export async function performModerationActions(
       results.push({ key, ok: false, message });
     }
   }
+  await flushAffectedChapterPacks(env, affectedPacks);
   return {
     results,
     success: results.filter((r) => r.ok).length,
@@ -793,10 +923,12 @@ export async function bulkAdminAction(
     reason?: string;
     requestId?: string;
     protectedEmails?: Set<string>;
-  }
+  },
+  env?: Env
 ) {
   const ids = parseIdList(input.ids, 100);
   const results: Array<{ id: string; ok: boolean; message: string }> = [];
+  const affectedPacks = new Map<string, { storyId: string; packIndex: number }>();
   for (const id of ids) {
     try {
       let before: unknown = null;
@@ -821,21 +953,17 @@ export async function bulkAdminAction(
         } else throw new Error('Hành động truyện không hỗ trợ.');
         after = await db.prepare('SELECT id, status, is_published, is_featured, moderation_status, chapter_count, word_count FROM stories WHERE id = ?').bind(id).first<any>();
       } else if (input.entity === 'chapters') {
-        const row = await db.prepare('SELECT id, story_id, chapter_number, title, is_published, moderation_status FROM chapters WHERE id = ?').bind(id).first<any>();
-        if (!row) throw new Error('Không tìm thấy chương.');
-        before = row;
-        const map: Record<string, [number, string]> = {
-          publish: [1, 'visible'], restore: [1, 'visible'], hide: [0, 'hidden'], delete_soft: [0, 'deleted'],
+        const map: Record<string, [boolean, boolean]> = {
+          publish: [true, false],
+          restore: [true, false],
+          hide: [false, false],
+          delete_soft: [false, true],
         };
         const next = map[input.action];
         if (!next) throw new Error('Hành động chương không hỗ trợ.');
-        await db.prepare(
-          `UPDATE chapters SET is_published = ?, moderation_status = ?,
-           deleted_at = CASE WHEN ? = 'deleted' THEN datetime('now') ELSE NULL END,
-           updated_at = datetime('now') WHERE id = ?`
-        ).bind(next[0], next[1], next[1], id).run();
-        await recalculateStoryStats(db, row.story_id).catch(() => {});
-        after = { ...row, is_published: next[0], moderation_status: next[1] };
+        const updated = await setChapterVisibilitySafely(db, id, next[0], next[1], affectedPacks, env);
+        before = updated.before;
+        after = { ...updated.before, ...updated.after };
       } else if (input.entity === 'users') {
         const row = await db.prepare('SELECT id, email, username, display_name, role, is_banned FROM users WHERE id = ?').bind(id).first<any>();
         if (!row) throw new Error('Không tìm thấy thành viên.');
@@ -914,6 +1042,7 @@ export async function bulkAdminAction(
       results.push({ id, ok: false, message });
     }
   }
+  await flushAffectedChapterPacks(env, affectedPacks);
   return { results, success: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length };
 }
 

@@ -255,7 +255,7 @@ app.use('*', async (c, next) => {
       !c.req.query('err') &&
       !c.req.query('gate_err')
     ) {
-      const cache = (caches as unknown as { default?: Cache }).default;
+      const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
@@ -1039,6 +1039,7 @@ app.get('/feedback/tickets/:id', async (c) => {
       ticket={result.ticket}
       events={result.events as any}
       message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });
@@ -1440,6 +1441,8 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       nominationStatus={nominationStatus}
       canManage={canManage}
       r2CdnUrl={getR2CdnBaseUrl(c.env)}
+      message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });
@@ -1462,6 +1465,7 @@ app.get('/library', async (c) => {
       collections={lib.collections}
       mutes={lib.mutes}
       message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });
@@ -1491,6 +1495,7 @@ app.get('/collections', async (c) => {
       sort={sort}
       taste={taste}
       message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });
@@ -1557,6 +1562,7 @@ app.get('/collections/:slug', async (c) => {
       canManage={canManage}
       availableStories={availRes.results || []}
       message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });
@@ -1647,6 +1653,7 @@ app.get('/challenges', async (c) => {
       nominationStatus={nominationStatus}
       userStories={userStoriesRes.results || []}
       message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });
@@ -1785,7 +1792,8 @@ const renderAuthHandler = async (c: any) => {
       googleEnabled={Boolean(c.env.GOOGLE_CLIENT_ID && c.env.GOOGLE_CLIENT_SECRET)}
       allowDevAuth={c.env.ALLOW_DEV_AUTH === 'true'}
       clerkConfig={clerkConfig}
-      error={c.req.query('error')}
+      initialMode={c.req.query('mode') === 'register' ? 'register' : 'login'}
+      error={c.req.query('error') || c.req.query('err')}
       message={c.req.query('msg')}
       nextPath={(() => {
         const next = c.req.query('next') || '';
@@ -1798,7 +1806,12 @@ app.get('/auth', renderAuthHandler);
 app.get('/auth/*', renderAuthHandler);
 // Habitual URLs people type/bookmark; the real auth page is /auth.
 app.get('/login', (c) => c.redirect('/auth' + (c.req.query('next') ? '?next=' + encodeURIComponent(c.req.query('next')!) : ''), 301));
-app.get('/register', (c) => c.redirect('/auth?mode=register', 301));
+app.get('/register', (c) =>
+  c.redirect(
+    '/auth?mode=register' + (c.req.query('next') ? '&next=' + encodeURIComponent(c.req.query('next')!) : ''),
+    301
+  )
+);
 
 app.get('/forgot-password', (c) => {
   const user = c.get('user');
@@ -2262,6 +2275,7 @@ app.get('/admin', async (c) => {
       trollBoxSettings={trollBoxSettings}
       trollBoxDoBound={Boolean(c.env.TROLL_BOX_DO)}
       message={c.req.query('msg')}
+      error={c.req.query('err') || c.req.query('error')}
     />
   );
 });

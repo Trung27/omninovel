@@ -15,6 +15,7 @@ import {
 } from '../lib/advanced-service';
 import { slugify } from '../lib/markdown';
 import {
+  deleteStoryAndAssets,
   getBoardRankedStories,
   getRankedStories,
   searchStorySuggestions,
@@ -582,6 +583,7 @@ phase3ApiRoutes.post('/admin/word-filters/remove', async (c) => {
 
 // --- ADMIN: NEWS CMS ---
 phase3ApiRoutes.post('/admin/news', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const form = await c.req.parseBody();
@@ -602,6 +604,7 @@ phase3ApiRoutes.post('/admin/news', async (c) => {
 
 // --- ADMIN: DELETE ANY STORY / REMOVE ANY COVER / TOGGLE FEATURED ---
 phase3ApiRoutes.post('/admin/stories/:id/remove-cover', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const id = c.req.param('id');
@@ -636,38 +639,25 @@ phase3ApiRoutes.post('/admin/stories/:id/remove-cover', async (c) => {
 });
 
 phase3ApiRoutes.post('/admin/stories/:id/delete', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const id = c.req.param('id');
 
-  const story = await c.env.DB.prepare('SELECT id, title, cover_r2_key, epub_r2_key FROM stories WHERE id = ? LIMIT 1')
-    .bind(id)
-    .first<{ id: string; title: string; cover_r2_key: string | null; epub_r2_key: string | null }>();
-  if (!story) return c.redirect('/admin?msg=' + encodeURIComponent('Không tìm thấy truyện.'));
+  const deleted = await deleteStoryAndAssets(c.env, id);
+  if (!deleted) return c.redirect('/admin?err=' + encodeURIComponent('Không tìm thấy truyện.'));
 
-  if (c.env.MEDIA_BUCKET) {
-    if (story.cover_r2_key) {
-      try { await c.env.MEDIA_BUCKET.delete(story.cover_r2_key); } catch {}
-    }
-    if (story.epub_r2_key) {
-      try { await c.env.MEDIA_BUCKET.delete(story.epub_r2_key); } catch {}
-    }
-  }
-
-  await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM stories_fts WHERE story_id = ?').bind(id),
-    c.env.DB.prepare('DELETE FROM stories WHERE id = ?').bind(id),
-  ]);
-  await writeAuditLog(c.env.DB, user.email, 'story_delete', id, story.title);
+  await writeAuditLog(c.env.DB, user.email, 'story_delete', id, deleted.title);
   await Promise.all([
     invalidateOmniRedisCache(c.env).catch(() => {}),
     deleteStoryFromPinecone(c.env, id).catch(() => {}),
   ]);
 
-  return c.redirect('/admin?msg=' + encodeURIComponent(`Đã xóa vĩnh viễn truyện "${story.title}".`));
+  return c.redirect('/admin?msg=' + encodeURIComponent(`Đã xóa vĩnh viễn truyện "${deleted.title}".`));
 });
 
 phase3ApiRoutes.post('/admin/stories/:id/toggle-featured', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const id = c.req.param('id');
@@ -687,6 +677,7 @@ phase3ApiRoutes.post('/admin/stories/:id/toggle-featured', async (c) => {
 
 // --- USER PROFILE UPDATE & PASSWORD ---
 phase3ApiRoutes.post('/profile', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
 
@@ -758,6 +749,7 @@ phase3ApiRoutes.post('/profile', async (c) => {
 });
 
 phase3ApiRoutes.post('/profile/password', async (c) => {
+  if (!isSameOriginRequest(c.req)) return c.text('Yêu cầu không cùng nguồn.', 403);
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const form = await c.req.parseBody();

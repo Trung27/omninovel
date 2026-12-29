@@ -128,7 +128,7 @@ adminApiRoutes.post('/admin/moderation/action', async (c) => {
   const result = await performModerationActions(c.env.DB, user, {
     keys, action, note: String(body.note || ''), reason: String(body.reason || ''),
     requestId: crypto.randomUUID(),
-  });
+  }, c.env);
   return respond(c, body, {
     ok: result.failed === 0, ...result,
     message: `Kiểm duyệt: ${result.success} thành công, ${result.failed} thất bại.`,
@@ -167,7 +167,7 @@ adminApiRoutes.post('/admin/bulk/:entity', async (c) => {
   const result = await bulkAdminAction(c.env.DB, user, {
     entity, ids, action, value: String(body.value || ''), reason: String(body.reason || ''),
     requestId: crypto.randomUUID(), protectedEmails: getEnvAdminEmails(c.env),
-  });
+  }, c.env);
   return respond(c, body, {
     ok: result.failed === 0, ...result,
     message: `Quản trị hàng loạt: ${result.success} thành công, ${result.failed} thất bại.`,
@@ -330,7 +330,7 @@ adminApiRoutes.post('/studio/chapters/bulk', async (c) => {
   const result = await bulkAdminAction(c.env.DB, user, {
     entity: 'chapters', ids: validIds, action, reason: String(body.reason || 'Studio bulk chapters'),
     requestId: crypto.randomUUID(),
-  });
+  }, c.env);
   return respond(c, body, {
     ok: result.failed === 0, ...result, skipped: ids.length - validIds.length,
     message: `Chương hàng loạt: ${result.success} thành công, ${result.failed} thất bại.`,

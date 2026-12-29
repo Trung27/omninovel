@@ -300,8 +300,8 @@ export const ManageStoryPage: FC<{
                 </label>
               )}
               <div class="grid grid-3" style="gap:8px;margin-top:10px;align-items:start;">
-                <div><div class="muted" style="font-size:.78rem;">Thẻ truyện 2:3</div><div style="aspect-ratio:2/3;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-card" src={story.cover_url} alt="Bìa thẻ truyện" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
-                <div><div class="muted" style="font-size:.78rem;">Chi tiết</div><div style="aspect-ratio:4/5;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-detail" src={story.cover_url} alt="Bìa chi tiết" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
+                <div><div class="muted" style="font-size:.78rem;">Thẻ truyện 2:3</div><div id="manage-cover-card-box" style="aspect-ratio:2/3;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="manage-cover-card" src={story.cover_url || ''} alt="Bìa thẻ truyện" style={`width:100%;height:100%;object-fit:cover;${story.cover_url ? '' : 'display:none;'}`} /></div></div>
+                <div><div class="muted" style="font-size:.78rem;">Chi tiết</div><div id="manage-cover-detail-box" style="aspect-ratio:4/5;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="manage-cover-detail" src={story.cover_url || ''} alt="Bìa chi tiết" style={`width:100%;height:100%;object-fit:cover;${story.cover_url ? '' : 'display:none;'}`} /></div></div>
                 <div class="card" style="padding:10px;"><strong>{story.title}</strong><p class="muted" style="font-size:.84rem;">{story.summary}</p></div>
               </div>
               <div class="grid grid-3" style="gap:8px;margin-top:8px;">
@@ -353,7 +353,7 @@ export const ManageStoryPage: FC<{
             <input class="input" name="author_note_top" placeholder="Lời tác giả đầu chương..." />
             <input class="input" name="author_note_bottom" placeholder="Lời tác giả cuối chương..." />
             <VnDateTimeInput name="scheduled_publish_at" ariaLabel="Hẹn giờ xuất bản" />
-            <input class="input" type="password" name="chapter_password" placeholder="Mật khẩu khóa chương (để trống nếu công khai)" />
+            <input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Mật khẩu khóa chương (để trống nếu công khai)" />
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="display:flex;gap:14px;flex-wrap:wrap;">
@@ -616,7 +616,7 @@ export const ManageStoryPage: FC<{
       <script
         dangerouslySetInnerHTML={{
           __html: `
-const STORY_ID_FOR_DUPLICATE = ${JSON.stringify(story.id)};
+const STORY_ID_FOR_DUPLICATE = ${JSON.stringify(story.id).replace(/</g, '\\u003c')};
 function updateManageNewChWords(txt) {
   var el = document.getElementById('manage-new-ch-words');
   if (!el) return;
@@ -663,9 +663,10 @@ function previewManageCover(input) {
       img = document.createElement('img');
       img.id = id;
       img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
-      const slot = document.querySelector(id === 'manage-cover-card' ? '.grid .card' : 'body');
+      const slot = document.getElementById(id + '-box');
       if (slot) slot.appendChild(img);
     }
+    img.style.display = 'block';
     img.src = url;
   });
   updateManageCoverCrop();
@@ -681,6 +682,21 @@ function updateManageCoverCrop() {
   const hidden = document.getElementById('manage-cover-crop');
   if (hidden) hidden.value = JSON.stringify({ x, y, zoom, ratio: '2:3' });
 }
+(function hydrateInitialManageCoverCrop() {
+  try {
+    const hidden = document.getElementById('manage-cover-crop');
+    if (!hidden || !hidden.value) return;
+    const parsed = JSON.parse(hidden.value);
+    if (!parsed || typeof parsed !== 'object') return;
+    const xEl = document.getElementById('manage-crop-x');
+    const yEl = document.getElementById('manage-crop-y');
+    const zEl = document.getElementById('manage-crop-zoom');
+    if (xEl && Number.isFinite(Number(parsed.x))) xEl.value = String(parsed.x);
+    if (yEl && Number.isFinite(Number(parsed.y))) yEl.value = String(parsed.y);
+    if (zEl && Number.isFinite(Number(parsed.zoom))) zEl.value = String(parsed.zoom);
+    updateManageCoverCrop();
+  } catch (e) {}
+})();
 `,
         }}
       />
@@ -895,6 +911,7 @@ export const EditChapterPage: FC<{
                 class="input"
                 type="password"
                 name="chapter_password"
+                autocomplete="new-password"
                 placeholder={
                   chapter.password_hash
                     ? 'Nhập mật khẩu mới nếu muốn đổi (để trống để giữ nguyên)...'
@@ -975,8 +992,8 @@ export const EditChapterPage: FC<{
       <script
         dangerouslySetInnerHTML={{
           __html: `
-const CHAPTER_ID_FOR_AUTOSAVE = ${JSON.stringify(chapter.id)};
-const STORY_ID_FOR_AUTOSAVE = ${JSON.stringify(story.id)};
+const CHAPTER_ID_FOR_AUTOSAVE = ${JSON.stringify(chapter.id).replace(/</g, '\\u003c')};
+const STORY_ID_FOR_AUTOSAVE = ${JSON.stringify(story.id).replace(/</g, '\\u003c')};
 const SERVER_AUTOSAVE_JSON = ${JSON.stringify(autosaveDraft).replace(/</g, '\\u003c')};
 function updateEditChWordMeter(txt) {
   var el = document.getElementById('edit-ch-word-meter');

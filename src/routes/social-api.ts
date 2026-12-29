@@ -603,12 +603,12 @@ socialApiRoutes.post('/admin/collections/:id/toggle-featured', async (c) => {
   );
   await invalidateOmniRedisCache(c.env).catch(() => {});
   try {
-    const cache = (caches as unknown as { default?: Cache }).default;
+    const cache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : undefined;
     if (cache) {
       const origin = new URL(c.req.url).origin;
       await Promise.all([
-        cache.delete(new Request(`${origin}/?__guest_edge_v5=0`, { method: 'GET' })),
-        cache.delete(new Request(`${origin}/?__guest_edge_v5=1`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v8=0`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v8=1`, { method: 'GET' })),
       ]);
     }
   } catch {}
