@@ -1,5 +1,12 @@
 import type { Env } from '../types';
 import { VIP_PLANS, type VipPlan } from './monetization-service';
+import {
+  creditCoins,
+  ensureCoinSchema,
+  recordVipPoolRevenue,
+  vipBonusCoins,
+  type CoinPackage,
+} from './coin-service';
 
 // ---------------------------------------------------------------------------
 // SePay automatic VIP activation (TPBank receiving account).
@@ -77,6 +84,9 @@ export interface VipOrderRow {
   created_at: string;
   expires_at: string;
   paid_at: string | null;
+  order_type?: string; // 'vip' | 'coin'
+  coin_package_id?: string | null;
+  coins_amount?: number;
 }
 
 export type SepayMatchOutcome =
@@ -178,6 +188,7 @@ export async function ensureSepaySchema(db: D1Database): Promise<void> {
     "INSERT OR IGNORE INTO sepay_settings (id, webhook_secret) VALUES (1, '')",
   ];
   for (const sql of statements) await db.prepare(sql).run().catch(() => undefined);
+  await ensureCoinSchema(db).catch(() => undefined);
   sepaySchemaReady = true;
 }
 
@@ -278,8 +289,8 @@ export async function createVipOrder(
     try {
       await db
         .prepare(
-          `INSERT INTO vip_orders (id, user_id, plan_id, amount_vnd, payment_code, status, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`
+          `INSERT INTO vip_orders (id, user_id, plan_id, amount_vnd, payment_code, status, created_at, expires_at, order_type)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, 'vip')`
         )
         .bind(order.id, order.user_id, order.plan_id, order.amount_vnd, order.payment_code, order.created_at, order.expires_at)
         .run();
@@ -289,6 +300,54 @@ export async function createVipOrder(
     }
   }
   throw new Error('Không tạo được mã đơn VIP, vui lòng thử lại.');
+}
+
+export async function createCoinOrder(
+  db: D1Database,
+  userId: string,
+  pkg: CoinPackage,
+  now = new Date()
+): Promise<VipOrderRow> {
+  await ensureSepaySchema(db);
+  const existing = await db
+    .prepare(
+      `SELECT * FROM vip_orders WHERE user_id = ? AND order_type = 'coin' AND coin_package_id = ?
+       AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC LIMIT 1`
+    )
+    .bind(userId, pkg.id, now.toISOString())
+    .first<VipOrderRow>()
+    .catch(() => null);
+  if (existing) return existing;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const order: VipOrderRow = {
+      id: `coin_${randomHex(10)}`,
+      user_id: userId,
+      plan_id: pkg.id,
+      amount_vnd: pkg.priceVnd,
+      payment_code: generatePaymentCode(),
+      status: 'pending',
+      created_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + VIP_ORDER_TTL_HOURS * 3600 * 1000).toISOString(),
+      paid_at: null,
+      order_type: 'coin',
+      coin_package_id: pkg.id,
+      coins_amount: pkg.coins + pkg.bonusCoins,
+    };
+    try {
+      await db
+        .prepare(
+          `INSERT INTO vip_orders (id, user_id, plan_id, amount_vnd, payment_code, status, created_at, expires_at, order_type, coin_package_id, coins_amount)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, 'coin', ?, ?)`
+        )
+        .bind(order.id, order.user_id, order.plan_id, order.amount_vnd, order.payment_code, order.created_at, order.expires_at, pkg.id, order.coins_amount)
+        .run();
+      return order;
+    } catch {
+      // payment_code collision — retry with a fresh code.
+    }
+  }
+  throw new Error('Không tạo được mã đơn nạp xu, vui lòng thử lại.');
 }
 
 export async function getVipOrderForUser(db: D1Database, orderId: string, userId: string): Promise<VipOrderRow | null> {
@@ -323,11 +382,42 @@ async function grantVip(db: D1Database, order: VipOrderRow, paidAt: Date): Promi
   return vipUntil;
 }
 
+/** Fulfil a paid order exactly once (refs make every side effect idempotent). */
+async function fulfilPaidOrder(
+  db: D1Database,
+  order: VipOrderRow,
+  paidAt: Date
+): Promise<{ vipUntil?: string; coinsCredited?: number }> {
+  if (order.order_type === 'coin') {
+    const coins = Number(order.coins_amount || 0);
+    await creditCoins(db, {
+      userId: order.user_id,
+      amount: coins,
+      reason: 'topup',
+      ref: `topup:${order.id}`,
+    });
+    return { coinsCredited: coins };
+  }
+  const vipUntil = await grantVip(db, order, paidAt);
+  const bonus = vipBonusCoins(order.plan_id);
+  if (bonus > 0) {
+    await creditCoins(db, {
+      userId: order.user_id,
+      amount: bonus,
+      reason: 'vip_bonus',
+      ref: `vip_bonus:${order.id}`,
+    });
+  }
+  await recordVipPoolRevenue(db, { orderId: order.id, amountVnd: order.amount_vnd });
+  return { vipUntil, coinsCredited: bonus };
+}
+
 export interface SepayProcessResult {
   status: 'matched' | 'unmatched' | 'duplicate';
   reason?: string;
   orderId?: string;
   vipUntil?: string;
+  coinsCredited?: number;
 }
 
 export async function processSepayWebhook(
@@ -401,12 +491,12 @@ export async function processSepayWebhook(
       .run();
     return { status: 'unmatched', reason: 'order_already_paid', orderId: matched.id };
   }
-  const vipUntil = await grantVip(db, matched, now);
+  const fulfilled = await fulfilPaidOrder(db, matched, now);
   await db
     .prepare("UPDATE sepay_transactions SET status = 'matched', reason = '', order_id = ? WHERE sepay_id = ?")
     .bind(matched.id, sepayId)
     .run();
-  return { status: 'matched', orderId: matched.id, vipUntil };
+  return { status: 'matched', orderId: matched.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
 }
 
 /** Admin fallback: attach an unmatched (correct-amount) transfer to an order. */
@@ -415,7 +505,7 @@ export async function manualActivateFromTransaction(
   sepayId: number,
   orderId: string,
   now = new Date()
-): Promise<{ ok: true; vipUntil: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; vipUntil?: string; coinsCredited?: number } | { ok: false; error: string }> {
   await ensureSepaySchema(db);
   const tx = await db
     .prepare('SELECT * FROM sepay_transactions WHERE sepay_id = ? LIMIT 1')
@@ -434,7 +524,7 @@ export async function manualActivateFromTransaction(
     .bind(orderId)
     .first<VipOrderRow>()
     .catch(() => null);
-  if (!order) return { ok: false, error: 'Không tìm thấy đơn VIP.' };
+  if (!order) return { ok: false, error: 'Không tìm thấy đơn.' };
   if (order.status === 'paid') return { ok: false, error: 'Đơn này đã thanh toán.' };
   if (Number(tx.amount_vnd) !== Number(order.amount_vnd)) {
     return { ok: false, error: 'Số tiền giao dịch không khớp giá gói của đơn.' };
@@ -449,12 +539,12 @@ export async function manualActivateFromTransaction(
   if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
     return { ok: false, error: 'Đơn vừa được xử lý bởi lượt khác.' };
   }
-  const vipUntil = await grantVip(db, order, now);
+  const fulfilled = await fulfilPaidOrder(db, order, now);
   await db
     .prepare("UPDATE sepay_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ? WHERE sepay_id = ?")
     .bind(order.id, sepayId)
     .run();
-  return { ok: true, vipUntil };
+  return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
 }
 
 export interface SepayAdminData {

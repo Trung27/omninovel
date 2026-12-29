@@ -165,7 +165,16 @@ import { syncStoryFts } from './lib/novel-service';
 import { getAdminDashboard, getAuthorAnalyticsPeriod, getChapterIntegrity, listAdminTable, listModerationQueue, listStudioStories, type AdminEntity } from './lib/admin-service';
 import { getVipPaymentConfig, listOriginalStories } from './lib/monetization-service';
 import { getSepayWebhookSecret, getVipEntitlement, listSepayAdminData } from './lib/sepay-service';
-import { ContactPage, CopyrightPage, OriginalStoriesPage, VipPage } from './ui/monetization-pages';
+import {
+  evaluateChapterAccess,
+  getCoinBalance,
+  getCoinSettings,
+  getStoryCoinConfig,
+  hasUnlockedChapter,
+  listCoinAdminData,
+  listCoinLedger,
+} from './lib/coin-service';
+import { CoinGatePage, CoinPage, ContactPage, CopyrightPage, OriginalStoriesPage, VipPage } from './ui/monetization-pages';
 
 export { TrollBoxRoom };
 
@@ -783,12 +792,27 @@ app.get('/truyen-goc', async (c) => {
 
 app.get('/vip', async (c) => {
   const user = c.get('user');
-  const [payment, unread, entitlement] = await Promise.all([
+  const [payment, unread, entitlement, coinBalance] = await Promise.all([
     getVipPaymentConfig(c.env),
     getUnreadNotificationCount(c.env.DB, user?.id),
     getVipEntitlement(c.env.DB, user?.id),
+    getCoinBalance(c.env.DB, user?.id),
   ]);
-  return c.html(<VipPage user={user} payment={payment} entitlement={entitlement} unreadNotifications={unread} />);
+  return c.html(<VipPage user={user} payment={payment} entitlement={entitlement} coinBalance={coinBalance} unreadNotifications={unread} />);
+});
+
+app.get('/xu', async (c) => {
+  const user = c.get('user');
+  const [payment, unread, entitlement, balance, ledger] = await Promise.all([
+    getVipPaymentConfig(c.env),
+    getUnreadNotificationCount(c.env.DB, user?.id),
+    getVipEntitlement(c.env.DB, user?.id),
+    getCoinBalance(c.env.DB, user?.id),
+    user ? listCoinLedger(c.env.DB, user.id, 30) : Promise.resolve([]),
+  ]);
+  return c.html(
+    <CoinPage user={user} payment={payment} balance={balance} ledger={ledger} entitlement={entitlement} unreadNotifications={unread} />
+  );
 });
 
 app.get('/ban-quyen', async (c) => {
@@ -1427,6 +1451,46 @@ app.get('/story/:slug/chapter/:num', async (c) => {
         error={c.req.query('gate_err')}
       />
     );
+  }
+
+  // Coin lock / VIP early-access gate (exclusive originals only). Runs
+  // before content hydration so locked text never reaches the page.
+  if (!isOwnerOrAdmin && story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && chapter.is_published) {
+    const [coinConfig, coinSettings, entitlement, unlocked, coinBalance, gateUnread] = await Promise.all([
+      getStoryCoinConfig(c.env.DB, story.id),
+      getCoinSettings(c.env.DB),
+      getVipEntitlement(c.env.DB, user?.id),
+      hasUnlockedChapter(c.env.DB, user?.id, chapter.id),
+      getCoinBalance(c.env.DB, user?.id),
+      getUnreadNotificationCount(c.env.DB, user?.id),
+    ]);
+    const access = evaluateChapterAccess({
+      story,
+      chapterNumber: chapter.chapter_number,
+      publishedAt: chapter.published_at,
+      config: coinConfig,
+      settings: coinSettings,
+      isVipActive: Boolean(entitlement?.active),
+      hasUnlocked: unlocked,
+      isOwnerOrAdmin,
+    });
+    if (!access.allowed) {
+      return c.html(
+        <CoinGatePage
+          user={user}
+          story={story}
+          chapter={chapter}
+          reason={access.reason === 'early_access' ? 'early_access' : 'coin_locked'}
+          priceCoins={access.priceCoins}
+          vipPriceCoins={access.vipPriceCoins}
+          balance={coinBalance}
+          isVipActive={Boolean(entitlement?.active)}
+          freeAt={access.freeAt}
+          unreadNotifications={gateUnread}
+        />,
+        402
+      );
+    }
   }
 
   // Do NOT increment views on SSR HTML render (prevents bots/crawlers & accidental bounces).
@@ -2199,7 +2263,7 @@ app.get('/admin', async (c) => {
     return c.redirect('/auth?error=' + encodeURIComponent('Bạn cần đăng nhập bằng tài khoản Gmail có quyền Quản trị viên.'));
   }
 
-  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, sepayAdmin, sepaySecret] =
+  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, sepayAdmin, sepaySecret, coinAdmin] =
     await Promise.all([
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>(),
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM stories').first<{ cnt: number }>(),
@@ -2264,6 +2328,7 @@ app.get('/admin', async (c) => {
       listSepayAdminData(c.env.DB),
       // Webhook secret is only ever rendered for the supreme admin.
       user.role === 'super_admin' ? getSepayWebhookSecret(c.env) : Promise.resolve(''),
+      listCoinAdminData(c.env.DB),
     ]);
 
   const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
@@ -2355,6 +2420,7 @@ app.get('/admin', async (c) => {
       sepayAdmin={sepayAdmin}
       sepaySecret={sepaySecret}
       sepaySecretFromEnv={Boolean(c.env.SEPAY_WEBHOOK_SECRET)}
+      coinAdmin={coinAdmin}
       message={c.req.query('msg')}
       error={c.req.query('err') || c.req.query('error')}
     />

@@ -27,8 +27,10 @@ import type { ResolvedClerkConfig } from '../lib/clerk-service';
 import type { AnalyticsLogRow, ResolvedPostHogConfig } from '../lib/posthog-service';
 import type { ResolvedUpstashConfig, UpstashLiveMetrics } from '../lib/upstash-service';
 import type { PineconeLiveStats, ResolvedPineconeConfig } from '../lib/pinecone-service';
+import { vipBadgeLabel } from '../lib/coin-service';
 import { isExclusiveOriginal, type VipPaymentConfig } from '../lib/monetization-service';
 import type { SepayAdminData } from '../lib/sepay-service';
+import type { CoinAdminData } from '../lib/coin-service';
 import type { ShardingOverview } from '../lib/shard-service';
 import type { R2BucketOverview } from '../lib/r2';
 import type { CommentPage, RecentCommentItem, ReviewEligibility } from '../lib/social-service';
@@ -3504,14 +3506,14 @@ export const StoryDetailPage: FC<{
           {topStoryComments.map((cmt) => (
             <div class="comment-item">
               <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <strong>{cmt.author_name} {cmt.is_private ? '🔒' : ''}</strong>
+                <strong>{cmt.author_name} {cmt.is_private ? '🔒' : ''} {vipBadgeLabel(cmt.author_vip_plan) ? <span class="pill" style="padding:1px 7px;font-size:0.68rem;background:linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc);color:#071014;font-weight:800;">{vipBadgeLabel(cmt.author_vip_plan)}</span> : null}</strong>
                 <span class="muted" style="font-size:0.78rem;">{cmt.created_at}</span>
               </div>
               <CommentBody comment={cmt} />
               <CommentActions comment={cmt} user={user} />
               {(storyCommentReplies.get(cmt.id) || []).map((rep) => (
                 <div class="comment-item comment-reply" style="margin-top:6px;">
-                  <strong>{rep.author_name}</strong>
+                  <strong>{rep.author_name} {vipBadgeLabel(rep.author_vip_plan) ? <span class="pill" style="padding:1px 7px;font-size:0.68rem;background:linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc);color:#071014;font-weight:800;">{vipBadgeLabel(rep.author_vip_plan)}</span> : null}</strong>
                   <CommentBody comment={rep} />
                   <CommentActions comment={rep} user={user} />
                 </div>
@@ -4646,7 +4648,7 @@ export const ReaderPage: FC<{
               <div class="comment-item">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
                   <strong>
-                    {cmt.author_name} {cmt.is_private ? '🔒' : ''}
+                    {cmt.author_name} {cmt.is_private ? '🔒' : ''} {vipBadgeLabel(cmt.author_vip_plan) ? <span class="pill" style="padding:1px 7px;font-size:0.68rem;background:linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc);color:#071014;font-weight:800;">{vipBadgeLabel(cmt.author_vip_plan)}</span> : null}
                   </strong>
                   <span class="muted" style="font-size:0.78rem;">{cmt.created_at}</span>
                 </div>
@@ -4654,7 +4656,7 @@ export const ReaderPage: FC<{
                 <CommentActions comment={cmt} user={user} />
                 {(repliesByParent.get(cmt.id) || []).map((rep) => (
                   <div class="comment-item comment-reply" style="margin-top:6px;">
-                    <strong>{rep.author_name}</strong>
+                    <strong>{rep.author_name} {vipBadgeLabel(rep.author_vip_plan) ? <span class="pill" style="padding:1px 7px;font-size:0.68rem;background:linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc);color:#071014;font-weight:800;">{vipBadgeLabel(rep.author_vip_plan)}</span> : null}</strong>
                     <CommentBody comment={rep} />
                     <CommentActions comment={rep} user={user} />
                   </div>
@@ -9223,6 +9225,7 @@ export const AdminPage: FC<{
   sepayAdmin?: SepayAdminData;
   sepaySecret?: string;
   sepaySecretFromEnv?: boolean;
+  coinAdmin?: CoinAdminData;
   operations?: AdminOperationsData;
   message?: string;
   error?: string;
@@ -9265,6 +9268,7 @@ export const AdminPage: FC<{
   sepayAdmin,
   sepaySecret,
   sepaySecretFromEnv,
+  coinAdmin,
   operations,
   message,
   error,
@@ -9866,6 +9870,101 @@ export const AdminPage: FC<{
             <p class="muted">Chưa nhận webhook SePay nào.</p>
           )}
         </div>
+      </div>
+    </details>
+
+    <details class="admin-acc" id="coin-vip">
+      <summary>
+        <span class="admin-acc-title">🪙 Xu Khóa Chương &amp; Doanh Thu Tác Giả</span>
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <span class="pill pill-genre">
+            Doanh thu mở khóa {(coinAdmin?.totals.coinRevenueVnd || 0).toLocaleString('vi-VN')}đ · chờ chia tác giả {(coinAdmin?.totals.authorPendingVnd || 0).toLocaleString('vi-VN')}đ
+          </span>
+          <span class="admin-acc-arrow">▾</span>
+        </span>
+      </summary>
+      <div class="admin-acc-body">
+        <p class="muted" style="line-height:1.7;margin-top:0;">
+          Xu (1 xu = 100đ) chỉ khóa chương của <strong>truyện sáng tác gốc độc quyền</strong>; hệ thống từ chối
+          khóa truyện dịch/convert. Chương gốc mới đăng: VIP đọc ngay, độc giả thường chờ 3 ngày hoặc mở bằng xu.
+          VIP giảm 20% giá mở khóa, tặng xu mỗi kỳ (50/100/250 theo gói). Doanh thu tác giả chỉ ghi sổ chờ
+          chi trả thủ công, không tự chuyển tiền.
+        </p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
+          <span class="pill">🪙 Xu đã phát hành: {(coinAdmin?.totals.coinsIssued || 0).toLocaleString('vi-VN')}</span>
+          <span class="pill">🔓 Lượt mở khóa: {(coinAdmin?.totals.unlockCount || 0).toLocaleString('vi-VN')}</span>
+          <span class="pill">👑 Quỹ VIP chờ phân bổ: {(coinAdmin?.totals.vipPoolVnd || 0).toLocaleString('vi-VN')}đ</span>
+        </div>
+        <form action="/api/admin/coin/settings" method="post" class="grid" style="gap:12px;margin-bottom:20px;">
+          <strong>Cấu hình chia doanh thu</strong>
+          <div class="grid grid-3" style="gap:10px;align-items:start;">
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Tác giả nhận từ mở khóa xu (%)</label>
+              <input class="input" name="author_share_percent" type="number" min="0" max="100" value={coinAdmin?.settings.author_share_percent ?? 60} />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Quỹ tác giả từ tiền VIP (%)</label>
+              <input class="input" name="vip_pool_share_percent" type="number" min="0" max="100" value={coinAdmin?.settings.vip_pool_share_percent ?? 50} />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Giá xu mặc định mỗi chương</label>
+              <input class="input" name="default_price_coins" type="number" min="1" max="1000" value={coinAdmin?.settings.default_price_coins ?? 5} />
+            </div>
+          </div>
+          <div><button type="submit" class="btn btn-primary">💾 Lưu cấu hình xu</button></div>
+        </form>
+        <strong>Khóa xu theo truyện gốc độc quyền</strong>
+        <p class="muted" style="line-height:1.7;">
+          Chọn truyện, nhập chương bắt đầu khóa (0 = tắt khóa xu, các chương đầu để 0/miễn phí cho độc giả đọc thử)
+          và giá xu mỗi chương (gợi ý 5–10 xu).
+        </p>
+        {(coinAdmin?.exclusiveStories || []).length > 0 ? (
+          <div style="display:grid;gap:10px;margin-bottom:20px;">
+            {(coinAdmin?.exclusiveStories || []).map((st) => (
+              <form action="/api/admin/stories/coin-config" method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;border:1px solid var(--border);border-radius:12px;padding:12px;">
+                <input type="hidden" name="story_id" value={st.id} />
+                <div style="flex:1;min-width:min(100%,240px);">
+                  <strong>{st.title}</strong>
+                  <div class="muted" style="font-size:0.85rem;">{st.author_name} · {st.chapter_count} chương · {st.lock_from_chapter > 0 ? `đang khóa từ chương ${st.lock_from_chapter}, ${st.price_coins} xu/chương` : 'chưa khóa xu'}</div>
+                </div>
+                <div>
+                  <label class="muted" style="font-size:0.8rem;">Khóa từ chương</label>
+                  <input class="input" name="lock_from_chapter" type="number" min="0" value={st.lock_from_chapter} style="width:120px;" />
+                </div>
+                <div>
+                  <label class="muted" style="font-size:0.8rem;">Giá xu/chương</label>
+                  <input class="input" name="price_coins" type="number" min="1" max="1000" value={st.price_coins} style="width:110px;" />
+                </div>
+                <button type="submit" class="btn btn-sm btn-primary">Lưu khóa xu</button>
+              </form>
+            ))}
+          </div>
+        ) : (
+          <p class="muted">Chưa có truyện gốc độc quyền nào.</p>
+        )}
+        <h4 style="margin:14px 0 8px;">Sổ doanh thu tác giả gần đây</h4>
+        {coinAdmin && coinAdmin.revenue.length > 0 ? (
+          <div style="overflow-x:auto;">
+            <table class="table" style="min-width:720px;">
+              <thead><tr><th>Nguồn</th><th>Truyện / Tác giả</th><th>Doanh thu gốc</th><th>Tỷ lệ</th><th>Phần tác giả</th><th>Trạng thái</th><th>Lúc</th></tr></thead>
+              <tbody>
+                {coinAdmin.revenue.map((r) => (
+                  <tr>
+                    <td>{r.source === 'vip_pool' ? '👑 Quỹ VIP' : '🪙 Mở khóa xu'}</td>
+                    <td>{String(r.story_title || '—')}{r.author_username ? ` · @${String(r.author_username)}` : ''}</td>
+                    <td>{Number(r.gross_vnd || 0).toLocaleString('vi-VN')}đ</td>
+                    <td>{String(r.share_percent)}%</td>
+                    <td>{Number(r.author_amount_vnd || 0).toLocaleString('vi-VN')}đ</td>
+                    <td>{r.status === 'pool' ? 'Chờ phân bổ' : r.status === 'paid' ? '✅ Đã chi' : '⏳ Chờ chi'}</td>
+                    <td>{String(r.created_at || '').slice(0, 16).replace('T', ' ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p class="muted">Chưa có doanh thu xu/VIP nào được ghi sổ.</p>
+        )}
       </div>
     </details>
     <details class="admin-acc" id="resend-email">

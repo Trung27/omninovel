@@ -121,7 +121,9 @@ const COMMENT_COLUMNS = `
   COALESCE(c.paragraph_excerpt, '') AS paragraph_excerpt, c.parent_id,
   c.user_id, u.display_name AS author_name, u.username AS author_username,
   u.role AS author_role, c.body, c.is_private, COALESCE(c.is_spoiler, 0) AS is_spoiler,
-  COALESCE(c.likes_count, 0) AS likes_count, c.edited_at, c.updated_at, c.created_at`;
+  COALESCE(c.likes_count, 0) AS likes_count, c.edited_at, c.updated_at, c.created_at,
+  (SELECT ve.plan_id FROM vip_entitlements ve
+    WHERE ve.user_id = c.user_id AND ve.vip_until > datetime('now') LIMIT 1) AS author_vip_plan`;
 
 function canSeeComment(row: CommentRow, opts: CommentListOptions): boolean {
   if (!row.is_private) return true;
@@ -133,6 +135,7 @@ export async function listCommentsPage(
   opts: CommentListOptions
 ): Promise<CommentPage> {
   await ensureDot5Schema(db);
+  await db.prepare(`CREATE TABLE IF NOT EXISTS vip_entitlements (user_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, vip_until TEXT NOT NULL, updated_at TEXT NOT NULL)`).run().catch(() => undefined);
   const sort = opts.sort === 'newest' || opts.sort === 'oldest' ? opts.sort : 'best';
   const page = Math.max(1, Math.floor(Number(opts.page) || 1));
   const pageSize = Math.max(1, Math.min(50, Math.floor(Number(opts.pageSize) || 20)));

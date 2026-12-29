@@ -1,0 +1,560 @@
+import type { StoryRow } from '../types';
+import { isExclusiveOriginal } from './monetization-service';
+
+// ---------------------------------------------------------------------------
+// Coin (xu) chapter locking + VIP perks.
+//
+// Rights-safe hard rule: coins can ONLY lock chapters of exclusive-original
+// stories (work_type='original' AND is_exclusive_original=1). Translated /
+// convert stories and non-house "original" imports can never be coin-locked;
+// setStoryCoinConfig refuses them server-side and the access decision treats
+// every non-exclusive story as free.
+//
+// Money model: 1 xu = 100 VND. Top-ups reuse the SePay order/webhook flow
+// (vip_orders.order_type='coin'). Every coin movement lands in coin_ledger
+// with a unique ref, so webhook retries / double clicks never double-credit
+// or double-charge. Author revenue is recorded in author_revenue_ledger
+// (pending/pool) — never auto-paid out.
+// ---------------------------------------------------------------------------
+
+export const COIN_VALUE_VND = 100;
+export const VIP_UNLOCK_DISCOUNT_PERCENT = 20;
+export const DEFAULT_CHAPTER_PRICE_COINS = 5;
+export const EARLY_ACCESS_DAYS = 3;
+
+export interface CoinPackage {
+  id: string;
+  priceVnd: number;
+  coins: number;
+  bonusCoins: number;
+  label: string;
+}
+
+export const COIN_PACKAGES: CoinPackage[] = [
+  { id: 'coin50', priceVnd: 50000, coins: 500, bonusCoins: 25, label: 'Gói 50.000đ' },
+  { id: 'coin100', priceVnd: 100000, coins: 1000, bonusCoins: 100, label: 'Gói 100.000đ' },
+  { id: 'coin200', priceVnd: 200000, coins: 2000, bonusCoins: 300, label: 'Gói 200.000đ' },
+];
+
+export function coinPackageById(id: string): CoinPackage | null {
+  return COIN_PACKAGES.find((p) => p.id === id) || null;
+}
+
+/** Monthly bonus coins granted on VIP activation/renewal, by plan. */
+export const VIP_BONUS_COINS: Record<string, number> = {
+  reader: 50,
+  supporter: 100,
+  patron: 250,
+};
+
+export function vipBonusCoins(planId: string): number {
+  return VIP_BONUS_COINS[planId] || 0;
+}
+
+/** VIP unlock price: 20% off, rounded up, at least 1 xu. */
+export function vipDiscountPrice(priceCoins: number): number {
+  return Math.max(1, Math.ceil(priceCoins * (100 - VIP_UNLOCK_DISCOUNT_PERCENT) / 100));
+}
+
+export function vipBadgeLabel(planId: string | null | undefined): string | null {
+  if (planId === 'patron') return '👑 Nhà Bảo Trợ';
+  if (planId === 'supporter') return '👑 Người Đồng Hành';
+  if (planId === 'reader') return '👑 VIP';
+  return null;
+}
+
+export interface StoryCoinConfig {
+  story_id: string;
+  lock_from_chapter: number;
+  price_coins: number;
+}
+
+export interface CoinSettings {
+  author_share_percent: number;
+  vip_pool_share_percent: number;
+  default_price_coins: number;
+  early_access_days: number;
+  early_access_from: string;
+}
+
+export type ChapterAccessReason = 'free' | 'unlocked' | 'vip_early' | 'coin_locked' | 'early_access';
+
+export interface ChapterAccess {
+  allowed: boolean;
+  reason: ChapterAccessReason;
+  priceCoins: number;
+  vipPriceCoins: number;
+  /** When early access ends (ISO), for the gate page copy. */
+  freeAt: string | null;
+}
+
+/**
+ * Pure access decision (unit-testable). A chapter needs payment only when
+ * BOTH the story is an exclusive original AND (author coin-locked it OR it is
+ * inside the VIP early-access window). Chapters published before the coin
+ * system existed (published_at <= earlyAccessFrom) are never early-locked.
+ */
+export function evaluateChapterAccess(input: {
+  story: Pick<StoryRow, 'work_type' | 'is_exclusive_original'>;
+  chapterNumber: number;
+  publishedAt: string | null | undefined;
+  config: StoryCoinConfig | null;
+  settings: Pick<CoinSettings, 'default_price_coins' | 'early_access_days' | 'early_access_from'>;
+  isVipActive: boolean;
+  hasUnlocked: boolean;
+  isOwnerOrAdmin: boolean;
+  now?: Date;
+}): ChapterAccess {
+  const now = input.now || new Date();
+  const priceCoins = Math.max(
+    1,
+    Math.round(input.config?.price_coins || input.settings.default_price_coins || DEFAULT_CHAPTER_PRICE_COINS)
+  );
+  const base: ChapterAccess = {
+    allowed: true,
+    reason: 'free',
+    priceCoins,
+    vipPriceCoins: vipDiscountPrice(priceCoins),
+    freeAt: null,
+  };
+  if (!isExclusiveOriginal(input.story)) return base;
+  if (input.isOwnerOrAdmin) return base;
+  if (input.hasUnlocked) return { ...base, reason: 'unlocked' };
+
+  const coinLocked = Boolean(
+    input.config && input.config.lock_from_chapter > 0 && input.chapterNumber >= input.config.lock_from_chapter
+  );
+
+  let early = false;
+  let freeAt: string | null = null;
+  const publishedMs = input.publishedAt ? Date.parse(String(input.publishedAt).replace(' ', 'T') + (String(input.publishedAt).includes('T') ? '' : 'Z')) : NaN;
+  const epochMs = Date.parse(String(input.settings.early_access_from || '').replace(' ', 'T') + (String(input.settings.early_access_from || '').includes('T') ? '' : 'Z'));
+  if (Number.isFinite(publishedMs) && Number.isFinite(epochMs) && publishedMs > epochMs) {
+    const freeMs = publishedMs + input.settings.early_access_days * 24 * 3600 * 1000;
+    if (now.getTime() < freeMs) {
+      early = true;
+      freeAt = new Date(freeMs).toISOString();
+    }
+  }
+
+  if (!coinLocked && !early) return base;
+  if (early && input.isVipActive) return { ...base, reason: 'vip_early', freeAt };
+  return {
+    allowed: false,
+    reason: coinLocked ? 'coin_locked' : 'early_access',
+    priceCoins,
+    vipPriceCoins: vipDiscountPrice(priceCoins),
+    freeAt,
+  };
+}
+
+// Boolean flag only — never cache a Promise at module scope.
+let coinSchemaReady = false;
+
+export async function ensureCoinSchema(db: D1Database): Promise<void> {
+  if (coinSchemaReady) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS coin_wallets (
+       user_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+       updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE TABLE IF NOT EXISTS coin_ledger (
+       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, delta INTEGER NOT NULL,
+       balance_after INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL,
+       ref TEXT NOT NULL UNIQUE, story_id TEXT, chapter_id TEXT,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    'CREATE INDEX IF NOT EXISTS idx_coin_ledger_user ON coin_ledger (user_id, created_at DESC)',
+    `CREATE TABLE IF NOT EXISTS chapter_unlocks (
+       user_id TEXT NOT NULL, chapter_id TEXT NOT NULL, story_id TEXT NOT NULL,
+       price_paid INTEGER NOT NULL DEFAULT 0,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       PRIMARY KEY (user_id, chapter_id))`,
+    `CREATE TABLE IF NOT EXISTS story_coin_config (
+       story_id TEXT PRIMARY KEY, lock_from_chapter INTEGER NOT NULL DEFAULT 0,
+       price_coins INTEGER NOT NULL DEFAULT 5, updated_by TEXT NOT NULL DEFAULT '',
+       updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE TABLE IF NOT EXISTS author_revenue_ledger (
+       id TEXT PRIMARY KEY, author_id TEXT, story_id TEXT, source TEXT NOT NULL,
+       gross_vnd INTEGER NOT NULL DEFAULT 0, share_percent INTEGER NOT NULL DEFAULT 60,
+       author_amount_vnd INTEGER NOT NULL DEFAULT 0, ref TEXT NOT NULL UNIQUE,
+       status TEXT NOT NULL DEFAULT 'pending',
+       created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE TABLE IF NOT EXISTS coin_settings (
+       id INTEGER PRIMARY KEY CHECK (id = 1),
+       author_share_percent INTEGER NOT NULL DEFAULT 60,
+       vip_pool_share_percent INTEGER NOT NULL DEFAULT 50,
+       default_price_coins INTEGER NOT NULL DEFAULT 5,
+       early_access_days INTEGER NOT NULL DEFAULT 3,
+       early_access_from TEXT NOT NULL DEFAULT (datetime('now')),
+       updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    "INSERT OR IGNORE INTO coin_settings (id, early_access_from) VALUES (1, datetime('now'))",
+  ];
+  for (const sql of statements) await db.prepare(sql).run().catch(() => undefined);
+  // vip_orders order-type columns (migration 0032); tolerate pre-migration DBs.
+  for (const col of [
+    "ALTER TABLE vip_orders ADD COLUMN order_type TEXT NOT NULL DEFAULT 'vip'",
+    'ALTER TABLE vip_orders ADD COLUMN coin_package_id TEXT',
+    'ALTER TABLE vip_orders ADD COLUMN coins_amount INTEGER NOT NULL DEFAULT 0',
+  ]) {
+    await db.prepare(col).run().catch(() => undefined);
+  }
+  coinSchemaReady = true;
+}
+
+function randomHex(bytes: number): string {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function getCoinSettings(db: D1Database): Promise<CoinSettings> {
+  await ensureCoinSchema(db);
+  const row = await db
+    .prepare('SELECT * FROM coin_settings WHERE id = 1')
+    .first<CoinSettings>()
+    .catch(() => null);
+  return (
+    row || {
+      author_share_percent: 60,
+      vip_pool_share_percent: 50,
+      default_price_coins: DEFAULT_CHAPTER_PRICE_COINS,
+      early_access_days: EARLY_ACCESS_DAYS,
+      early_access_from: new Date().toISOString(),
+    }
+  );
+}
+
+export async function updateCoinSettings(
+  db: D1Database,
+  input: { authorSharePercent: number; vipPoolSharePercent: number; defaultPriceCoins: number }
+): Promise<void> {
+  await ensureCoinSchema(db);
+  const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
+  await db
+    .prepare(
+      `UPDATE coin_settings SET author_share_percent = ?, vip_pool_share_percent = ?,
+         default_price_coins = ?, updated_at = datetime('now') WHERE id = 1`
+    )
+    .bind(clampPct(input.authorSharePercent), clampPct(input.vipPoolSharePercent), Math.max(1, Math.min(1000, Math.round(input.defaultPriceCoins || DEFAULT_CHAPTER_PRICE_COINS))))
+    .run();
+}
+
+export async function getCoinBalance(db: D1Database, userId: string | null | undefined): Promise<number> {
+  if (!userId) return 0;
+  await ensureCoinSchema(db);
+  const row = await db
+    .prepare('SELECT balance FROM coin_wallets WHERE user_id = ? LIMIT 1')
+    .bind(userId)
+    .first<{ balance: number }>()
+    .catch(() => null);
+  return Number(row?.balance || 0);
+}
+
+/**
+ * Credit coins idempotently: the ledger ref claims the movement, so calling
+ * twice with the same ref credits once. Returns true when newly credited.
+ */
+export async function creditCoins(
+  db: D1Database,
+  input: { userId: string; amount: number; reason: string; ref: string; storyId?: string | null; chapterId?: string | null }
+): Promise<boolean> {
+  const amount = Math.round(input.amount);
+  if (!input.userId || amount <= 0) return false;
+  await ensureCoinSchema(db);
+  const insert = await db
+    .prepare(
+      `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, reason, ref, story_id, chapter_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(`coin_${randomHex(10)}`, input.userId, amount, input.reason, input.ref, input.storyId || null, input.chapterId || null)
+    .run();
+  if (!insert.meta || Number(insert.meta.changes || 0) === 0) return false;
+  await db
+    .prepare(
+      `INSERT INTO coin_wallets (user_id, balance, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET balance = balance + excluded.balance, updated_at = datetime('now')`
+    )
+    .bind(input.userId, amount)
+    .run();
+  const balance = await getCoinBalance(db, input.userId);
+  await db.prepare('UPDATE coin_ledger SET balance_after = ? WHERE ref = ?').bind(balance, input.ref).run().catch(() => undefined);
+  return true;
+}
+
+export async function getStoryCoinConfig(db: D1Database, storyId: string): Promise<StoryCoinConfig | null> {
+  await ensureCoinSchema(db);
+  return db
+    .prepare('SELECT story_id, lock_from_chapter, price_coins FROM story_coin_config WHERE story_id = ? LIMIT 1')
+    .bind(storyId)
+    .first<StoryCoinConfig>()
+    .catch(() => null);
+}
+
+/**
+ * Enable/update coin locking for a story. Server-side rights gate: refuses
+ * every story that is not an exclusive original, no matter who asks.
+ */
+export async function setStoryCoinConfig(
+  db: D1Database,
+  input: { storyId: string; lockFromChapter: number; priceCoins: number; updatedBy: string }
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  await ensureCoinSchema(db);
+  const story = await db
+    .prepare('SELECT id, work_type, is_exclusive_original FROM stories WHERE id = ? LIMIT 1')
+    .bind(input.storyId)
+    .first<Pick<StoryRow, 'id' | 'work_type' | 'is_exclusive_original'>>()
+    .catch(() => null);
+  if (!story) return { ok: false, error: 'Không tìm thấy truyện.' };
+  if (!isExclusiveOriginal(story)) {
+    return {
+      ok: false,
+      error: 'Chỉ truyện sáng tác gốc độc quyền mới khóa chương bằng xu được. Truyện dịch/convert không thu phí.',
+    };
+  }
+  const lockFrom = Math.max(0, Math.round(Number(input.lockFromChapter) || 0));
+  const price = Math.max(1, Math.min(1000, Math.round(Number(input.priceCoins) || DEFAULT_CHAPTER_PRICE_COINS)));
+  await db
+    .prepare(
+      `INSERT INTO story_coin_config (story_id, lock_from_chapter, price_coins, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(story_id) DO UPDATE SET lock_from_chapter = excluded.lock_from_chapter,
+         price_coins = excluded.price_coins, updated_by = excluded.updated_by, updated_at = datetime('now')`
+    )
+    .bind(input.storyId, lockFrom, price, input.updatedBy)
+    .run();
+  return { ok: true };
+}
+
+export async function hasUnlockedChapter(db: D1Database, userId: string | null | undefined, chapterId: string): Promise<boolean> {
+  if (!userId) return false;
+  await ensureCoinSchema(db);
+  const row = await db
+    .prepare('SELECT 1 AS ok FROM chapter_unlocks WHERE user_id = ? AND chapter_id = ? LIMIT 1')
+    .bind(userId, chapterId)
+    .first<{ ok: number }>()
+    .catch(() => null);
+  return Boolean(row);
+}
+
+export type UnlockResult =
+  | { ok: true; alreadyUnlocked: boolean; pricePaid: number; balance: number }
+  | { ok: false; error: string; code: 'not_exclusive' | 'insufficient' | 'not_found' | 'free' };
+
+/**
+ * Unlock one chapter permanently. Atomic enough for D1: conditional wallet
+ * debit (balance >= price) claims the spend, unlock row + ledger + author
+ * revenue use unique refs; a lost race refunds via ledger.
+ */
+export async function unlockChapterWithCoins(
+  db: D1Database,
+  input: {
+    userId: string;
+    story: Pick<StoryRow, 'id' | 'work_type' | 'is_exclusive_original' | 'author_id'>;
+    chapterId: string;
+    chapterNumber: number;
+    publishedAt: string | null | undefined;
+    isVipActive: boolean;
+  }
+): Promise<UnlockResult> {
+  await ensureCoinSchema(db);
+  if (!isExclusiveOriginal(input.story)) {
+    return { ok: false, error: 'Truyện này không khóa chương bằng xu.', code: 'not_exclusive' };
+  }
+  if (await hasUnlockedChapter(db, input.userId, input.chapterId)) {
+    return { ok: true, alreadyUnlocked: true, pricePaid: 0, balance: await getCoinBalance(db, input.userId) };
+  }
+  const [config, settings] = await Promise.all([
+    getStoryCoinConfig(db, input.story.id),
+    getCoinSettings(db),
+  ]);
+  const access = evaluateChapterAccess({
+    story: input.story,
+    chapterNumber: input.chapterNumber,
+    publishedAt: input.publishedAt,
+    config,
+    settings,
+    isVipActive: input.isVipActive,
+    hasUnlocked: false,
+    isOwnerOrAdmin: false,
+  });
+  if (access.allowed) {
+    return { ok: false, error: 'Chương này đang đọc miễn phí, không cần mở khóa.', code: 'free' };
+  }
+  const price = input.isVipActive ? access.vipPriceCoins : access.priceCoins;
+
+  await db
+    .prepare("INSERT OR IGNORE INTO coin_wallets (user_id, balance) VALUES (?, 0)")
+    .bind(input.userId)
+    .run()
+    .catch(() => undefined);
+  const debit = await db
+    .prepare(
+      `UPDATE coin_wallets SET balance = balance - ?, updated_at = datetime('now')
+       WHERE user_id = ? AND balance >= ?`
+    )
+    .bind(price, input.userId, price)
+    .run();
+  if (!debit.meta || Number(debit.meta.changes || 0) === 0) {
+    return { ok: false, error: 'Số dư xu không đủ. Hãy nạp thêm xu để mở khóa chương.', code: 'insufficient' };
+  }
+
+  const unlockInsert = await db
+    .prepare(
+      `INSERT OR IGNORE INTO chapter_unlocks (user_id, chapter_id, story_id, price_paid)
+       VALUES (?, ?, ?, ?)`
+    )
+    .bind(input.userId, input.chapterId, input.story.id, price)
+    .run()
+    .catch(() => null);
+  if (!unlockInsert?.meta || Number(unlockInsert.meta.changes || 0) === 0) {
+    // Lost a race with a parallel unlock: refund the debit, keep one unlock.
+    await creditCoins(db, {
+      userId: input.userId,
+      amount: price,
+      reason: 'refund',
+      ref: `unlock_refund:${input.userId}:${input.chapterId}:${randomHex(4)}`,
+      storyId: input.story.id,
+      chapterId: input.chapterId,
+    });
+    return { ok: true, alreadyUnlocked: true, pricePaid: 0, balance: await getCoinBalance(db, input.userId) };
+  }
+
+  const balance = await getCoinBalance(db, input.userId);
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, balance_after, reason, ref, story_id, chapter_id)
+       VALUES (?, ?, ?, ?, 'unlock', ?, ?, ?)`
+    )
+    .bind(`coin_${randomHex(10)}`, input.userId, -price, balance, `unlock:${input.userId}:${input.chapterId}`, input.story.id, input.chapterId)
+    .run()
+    .catch(() => undefined);
+
+  // Author revenue share (recorded pending, paid out manually by admin).
+  const grossVnd = price * COIN_VALUE_VND;
+  const authorAmount = Math.floor(grossVnd * settings.author_share_percent / 100);
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO author_revenue_ledger
+         (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
+       VALUES (?, ?, ?, 'coin_unlock', ?, ?, ?, ?, 'pending')`
+    )
+    .bind(
+      `rev_${randomHex(10)}`,
+      input.story.author_id || null,
+      input.story.id,
+      grossVnd,
+      settings.author_share_percent,
+      authorAmount,
+      `coin_unlock:${input.userId}:${input.chapterId}`
+    )
+    .run()
+    .catch(() => undefined);
+
+  return { ok: true, alreadyUnlocked: false, pricePaid: price, balance };
+}
+
+/** Record the author-pool share of a VIP payment (allocated later by admin). */
+export async function recordVipPoolRevenue(
+  db: D1Database,
+  input: { orderId: string; amountVnd: number }
+): Promise<void> {
+  await ensureCoinSchema(db);
+  const settings = await getCoinSettings(db);
+  const poolAmount = Math.floor(input.amountVnd * settings.vip_pool_share_percent / 100);
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO author_revenue_ledger
+         (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
+       VALUES (?, NULL, NULL, 'vip_pool', ?, ?, ?, ?, 'pool')`
+    )
+    .bind(`rev_${randomHex(10)}`, input.amountVnd, settings.vip_pool_share_percent, poolAmount, `vip_pool:${input.orderId}`)
+    .run()
+    .catch(() => undefined);
+}
+
+export interface CoinLedgerRow {
+  id: string;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  ref: string;
+  story_id: string | null;
+  chapter_id: string | null;
+  created_at: string;
+}
+
+export async function listCoinLedger(db: D1Database, userId: string, limit = 30): Promise<CoinLedgerRow[]> {
+  await ensureCoinSchema(db);
+  const res = await db
+    .prepare('SELECT * FROM coin_ledger WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?')
+    .bind(userId, Math.max(1, Math.min(100, limit)))
+    .all<CoinLedgerRow>()
+    .catch(() => ({ results: [] as CoinLedgerRow[] }));
+  return res.results || [];
+}
+
+export interface CoinAdminData {
+  settings: CoinSettings;
+  exclusiveStories: Array<{
+    id: string; slug: string; title: string; author_name: string; chapter_count: number;
+    lock_from_chapter: number; price_coins: number;
+  }>;
+  revenue: Array<Record<string, unknown>>;
+  totals: { coinRevenueVnd: number; authorPendingVnd: number; vipPoolVnd: number; unlockCount: number; coinsIssued: number };
+}
+
+export async function listCoinAdminData(db: D1Database): Promise<CoinAdminData> {
+  await ensureCoinSchema(db);
+  const [settings, stories, revenue, totals] = await Promise.all([
+    getCoinSettings(db),
+    db
+      .prepare(
+        `SELECT s.id, s.slug, s.title, COALESCE(s.author_name, '') AS author_name, s.chapter_count,
+                COALESCE(cfg.lock_from_chapter, 0) AS lock_from_chapter,
+                COALESCE(cfg.price_coins, 5) AS price_coins
+         FROM stories s LEFT JOIN story_coin_config cfg ON cfg.story_id = s.id
+         WHERE s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1
+         ORDER BY s.updated_at DESC LIMIT 50`
+      )
+      .all<CoinAdminData['exclusiveStories'][number]>()
+      .catch(() => ({ results: [] })),
+    db
+      .prepare(
+        `SELECT r.*, s.title AS story_title, u.username AS author_username
+         FROM author_revenue_ledger r
+         LEFT JOIN stories s ON s.id = r.story_id
+         LEFT JOIN users u ON u.id = r.author_id
+         ORDER BY r.created_at DESC LIMIT 30`
+      )
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] })),
+    db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN source = 'coin_unlock' THEN gross_vnd ELSE 0 END), 0) AS coin_revenue,
+           COALESCE(SUM(CASE WHEN status = 'pending' THEN author_amount_vnd ELSE 0 END), 0) AS author_pending,
+           COALESCE(SUM(CASE WHEN source = 'vip_pool' THEN author_amount_vnd ELSE 0 END), 0) AS vip_pool
+         FROM author_revenue_ledger`
+      )
+      .first<{ coin_revenue: number; author_pending: number; vip_pool: number }>()
+      .catch(() => null),
+  ]);
+  const [unlockRow, issuedRow] = await Promise.all([
+    db.prepare('SELECT COUNT(*) AS cnt FROM chapter_unlocks').first<{ cnt: number }>().catch(() => null),
+    db
+      .prepare("SELECT COALESCE(SUM(delta), 0) AS total FROM coin_ledger WHERE delta > 0")
+      .first<{ total: number }>()
+      .catch(() => null),
+  ]);
+  return {
+    settings,
+    exclusiveStories: stories.results || [],
+    revenue: revenue.results || [],
+    totals: {
+      coinRevenueVnd: Number(totals?.coin_revenue || 0),
+      authorPendingVnd: Number(totals?.author_pending || 0),
+      vipPoolVnd: Number(totals?.vip_pool || 0),
+      unlockCount: Number(unlockRow?.cnt || 0),
+      coinsIssued: Number(issuedRow?.total || 0),
+    },
+  };
+}

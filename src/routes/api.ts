@@ -38,6 +38,7 @@ import { setChapterPassword, writeAuditLog } from '../lib/advanced-service';
 import { getVipPaymentConfig, setStoryExclusiveOriginal, updateVipSettings } from '../lib/monetization-service';
 import {
   buildOrderQrUrl,
+  createCoinOrder,
   createVipOrder,
   getSepayWebhookSecret,
   getVipEntitlement,
@@ -48,6 +49,18 @@ import {
   rotateSepayWebhookSecret,
   verifySepaySignature,
 } from '../lib/sepay-service';
+import {
+  coinPackageById,
+  evaluateChapterAccess,
+  getCoinBalance,
+  getCoinSettings,
+  getStoryCoinConfig,
+  hasUnlockedChapter,
+  listCoinLedger,
+  setStoryCoinConfig,
+  unlockChapterWithCoins,
+  updateCoinSettings,
+} from '../lib/coin-service';
 import {
   buildOmniEmailHtml,
   createAndSendPasswordResetEmail,
@@ -1350,11 +1363,54 @@ apiRoutes.get('/stories/:storyId/chapter-pack/:packIndex', async (c) => {
     return c.json({ error: 'Chỉ số gói chương không hợp lệ.' }, 400);
   }
 
-  const story = await c.env.DB.prepare('SELECT id, is_published, rating FROM stories WHERE id = ? LIMIT 1')
+  const story = await c.env.DB.prepare(
+    'SELECT id, author_id, is_published, rating, work_type, is_exclusive_original FROM stories WHERE id = ? LIMIT 1'
+  )
     .bind(storyId)
-    .first<{ id: string; is_published: number; rating: string }>();
+    .first<{ id: string; author_id: string; is_published: number; rating: string; work_type: string; is_exclusive_original: number }>();
   if (!story || !story.is_published) {
     return c.json({ error: 'Không tìm thấy tác phẩm.' }, 404);
+  }
+  // Coin-lock / VIP early-access chapters of exclusive originals must never
+  // leak through the public 10-chapter pack: owners/admins only for packs
+  // that contain a locked or still-early chapter.
+  if (story.work_type === 'original' && Number(story.is_exclusive_original) === 1) {
+    const packUser = c.get('user');
+    const isOwnerOrAdmin = Boolean(packUser && (packUser.id === story.author_id || isAdminRole(packUser.role)));
+    if (!isOwnerOrAdmin) {
+      const { startChapter: packStart, endChapter: packEnd } = computePackRange(packIndex);
+      const [cfg, coinSettings] = await Promise.all([
+        getStoryCoinConfig(c.env.DB, story.id),
+        getCoinSettings(c.env.DB),
+      ]);
+      const coinLockedInPack = Boolean(cfg && cfg.lock_from_chapter > 0 && cfg.lock_from_chapter <= packEnd);
+      let earlyInPack = false;
+      if (!coinLockedInPack) {
+        const recent = await c.env.DB.prepare(
+          `SELECT chapter_number, published_at FROM chapters
+           WHERE story_id = ? AND is_published = 1 AND chapter_number BETWEEN ? AND ?`
+        )
+          .bind(story.id, packStart, packEnd)
+          .all<{ chapter_number: number; published_at: string }>()
+          .catch(() => ({ results: [] as Array<{ chapter_number: number; published_at: string }> }));
+        earlyInPack = (recent.results || []).some(
+          (ch) =>
+            !evaluateChapterAccess({
+              story: story as never,
+              chapterNumber: ch.chapter_number,
+              publishedAt: ch.published_at,
+              config: cfg,
+              settings: coinSettings,
+              isVipActive: false,
+              hasUnlocked: false,
+              isOwnerOrAdmin: false,
+            }).allowed
+        );
+      }
+      if (coinLockedInPack || earlyInPack) {
+        return c.json({ error: 'Gói chương chứa chương khóa xu/đọc sớm VIP, hãy đọc trực tiếp trên trang chương.' }, 403);
+      }
+    }
   }
   if (
     (story.rating === 'E' || story.rating === 'M') &&
@@ -2184,6 +2240,136 @@ apiRoutes.get('/vip/orders/:id', async (c) => {
   });
 });
 
+
+// --- COIN (XU) TOP-UP + CHAPTER UNLOCK (exclusive originals only) ---
+apiRoutes.post('/coin/orders', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập trước khi nạp xu.' }, 401);
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+  const pkg = coinPackageById(String((body as Record<string, unknown>).package || ''));
+  if (!pkg) return c.json({ error: 'Gói nạp xu không hợp lệ.' }, 400);
+  const payment = await getVipPaymentConfig(c.env);
+  const bankKey = payment.bankName.replace(/[\s_-]/g, '').toLowerCase();
+  if (!payment.configured || !payment.hasBank || !(bankKey.includes('tpbank') || bankKey.includes('tienphong'))) {
+    return c.json({ error: 'Nạp xu tự động qua TPBank chưa sẵn sàng, vui lòng liên hệ admin.' }, 400);
+  }
+  const order = await createCoinOrder(c.env.DB, user.id, pkg);
+  return c.json({
+    order: {
+      id: order.id,
+      packageId: pkg.id,
+      amountVnd: order.amount_vnd,
+      coins: pkg.coins,
+      bonusCoins: pkg.bonusCoins,
+      totalCoins: pkg.coins + pkg.bonusCoins,
+      paymentCode: order.payment_code,
+      status: order.status,
+      expiresAt: order.expires_at,
+      qrUrl: buildOrderQrUrl(payment.bankAccount, order.amount_vnd, order.payment_code),
+      bankName: payment.bankName,
+      bankAccount: payment.bankAccount,
+      bankHolder: payment.bankHolder,
+    },
+  });
+});
+
+apiRoutes.get('/coin/orders/:id', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập.' }, 401);
+  const order = await getVipOrderForUser(c.env.DB, c.req.param('id'), user.id);
+  if (!order || order.order_type !== 'coin') return c.json({ error: 'Không tìm thấy đơn nạp xu.' }, 404);
+  return c.json({
+    order: { id: order.id, amountVnd: order.amount_vnd, coinsAmount: order.coins_amount, paymentCode: order.payment_code, status: order.status, expiresAt: order.expires_at, paidAt: order.paid_at },
+    balance: await getCoinBalance(c.env.DB, user.id),
+  });
+});
+
+apiRoutes.get('/coin/balance', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập.' }, 401);
+  const [balance, ledger, entitlement] = await Promise.all([
+    getCoinBalance(c.env.DB, user.id),
+    listCoinLedger(c.env.DB, user.id, 30),
+    getVipEntitlement(c.env.DB, user.id),
+  ]);
+  return c.json({ balance, ledger, entitlement });
+});
+
+apiRoutes.post('/chapters/:chapterId/unlock-coin', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập để mở khóa chương.' }, 401);
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const row = await c.env.DB.prepare(
+    `SELECT s.id AS story_id, s.slug, s.author_id, s.work_type, s.is_exclusive_original,
+            ch.id AS chapter_id, ch.chapter_number, ch.is_published, ch.published_at
+     FROM chapters ch JOIN stories s ON s.id = ch.story_id
+     WHERE ch.id = ? LIMIT 1`
+  )
+    .bind(c.req.param('chapterId'))
+    .first<Record<string, unknown>>()
+    .catch(() => null);
+  if (!row || !row.is_published) return c.json({ error: 'Không tìm thấy chương.' }, 404);
+  const entitlement = await getVipEntitlement(c.env.DB, user.id);
+  const res = await unlockChapterWithCoins(c.env.DB, {
+    userId: user.id,
+    story: {
+      id: String(row.story_id),
+      work_type: String(row.work_type || ''),
+      is_exclusive_original: Number(row.is_exclusive_original || 0),
+      author_id: String(row.author_id || ''),
+    } as never,
+    chapterId: String(row.chapter_id),
+    chapterNumber: Number(row.chapter_number),
+    publishedAt: String(row.published_at || ''),
+    isVipActive: Boolean(entitlement?.active),
+  });
+  if (!res.ok) return c.json({ error: res.error, code: res.code }, res.code === 'insufficient' ? 402 : 400);
+  return c.json({
+    ok: true,
+    alreadyUnlocked: res.alreadyUnlocked,
+    pricePaid: res.pricePaid,
+    balance: res.balance,
+    redirectTo: `/story/${row.slug}/chapter/${row.chapter_number}`,
+  });
+});
+
+// Author/admin: set coin-lock config. Server refuses non-exclusive stories.
+apiRoutes.post('/admin/stories/coin-config', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập.' }, 401);
+  const form = await c.req.parseBody();
+  const storyId = String(form.story_id || '').trim();
+  if (!storyId) return c.redirect('/admin?err=' + encodeURIComponent('Hãy chọn một truyện gốc độc quyền.') + '#coin-vip');
+  const canManage = isAdminRole(user.role) || (await canEditStory(c.env.DB, storyId, user.id, false));
+  if (!canManage) return c.json({ error: 'Không có quyền quản lý truyện này.' }, 403);
+  const res = await setStoryCoinConfig(c.env.DB, {
+    storyId,
+    lockFromChapter: Number(form.lock_from_chapter || 0),
+    priceCoins: Number(form.price_coins || 5),
+    updatedBy: user.email,
+  });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#coin-vip');
+  await writeAuditLog(
+    c.env.DB, user.email, 'story_coin_config', storyId,
+    `Khóa xu từ chương ${Number(form.lock_from_chapter || 0)}, giá ${Number(form.price_coins || 5)} xu/chương`
+  );
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình khóa xu cho truyện.') + '#coin-vip');
+});
+
+apiRoutes.post('/admin/coin/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const form = await c.req.parseBody();
+  await updateCoinSettings(c.env.DB, {
+    authorSharePercent: Number(form.author_share_percent || 60),
+    vipPoolSharePercent: Number(form.vip_pool_share_percent || 50),
+    defaultPriceCoins: Number(form.default_price_coins || 5),
+  });
+  await writeAuditLog(c.env.DB, user.email, 'coin_settings_update', 'coin_settings', 'Cập nhật tỷ lệ chia doanh thu tác giả / giá xu mặc định');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình xu & chia doanh thu tác giả.') + '#coin-vip');
+});
+
 // SePay webhook: HMAC-SHA256 over "{timestamp}.{rawBody}". Always answer
 // {"success":true} once authenticated (even for unmatched transfers, which
 // are logged for admin reconciliation) so SePay does not retry forever.
@@ -2225,9 +2411,9 @@ apiRoutes.post('/admin/sepay/manual-activate', async (c) => {
     user.email,
     'sepay_manual_activate',
     orderId,
-    `Kích hoạt VIP thủ công từ giao dịch SePay #${sepayId}, hạn VIP tới ${res.vipUntil}`
+    `Kích hoạt thủ công từ giao dịch SePay #${sepayId}${res.vipUntil ? `, hạn VIP tới ${res.vipUntil}` : `, cộng ${res.coinsCredited || 0} xu`}`
   );
-  return c.redirect('/admin?msg=' + encodeURIComponent('Đã kích hoạt VIP từ giao dịch SePay chưa khớp.') + '#vip-payment');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã kích hoạt đơn từ giao dịch SePay chưa khớp.') + '#vip-payment');
 });
 
 apiRoutes.post('/admin/sepay/rotate-secret', async (c) => {
@@ -2915,10 +3101,15 @@ apiRoutes.post('/admin/trollbox/clear', async (c) => {
 
 // --- VIETNAMESE TTS AUDIO PROXY (GUARANTEED VIETNAMESE VOICE ON ALL BROWSERS) ---
 apiRoutes.get('/tts', async (c) => {
+  // TTS priority for VIP: the proxy has no queue, so priority = a much
+  // higher rate-limit budget keyed by user instead of shared IP.
+  const ttsUser = c.get('user');
+  const ttsEntitlement = ttsUser ? await getVipEntitlement(c.env.DB, ttsUser.id).catch(() => null) : null;
+  const isVip = Boolean(ttsEntitlement?.active);
   const rl = await checkUpstashRateLimit(c.env, {
-    scope: 'tts_proxy',
-    actor: c.req.header('cf-connecting-ip') || 'anon',
-    limit: 240,
+    scope: isVip ? 'tts_proxy_vip' : 'tts_proxy',
+    actor: isVip && ttsUser ? `u:${ttsUser.id}` : c.req.header('cf-connecting-ip') || 'anon',
+    limit: isVip ? 1200 : 240,
     windowSeconds: 600,
   });
   if (!rl.allowed) return c.json({ error: 'Bạn nghe đọc quá nhanh, vui lòng đợi ít phút.' }, 429);

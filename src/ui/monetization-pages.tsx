@@ -99,14 +99,15 @@ export const VipPage: FC<{
   user: SessionUser | null;
   payment: VipPaymentConfig;
   entitlement?: VipEntitlement | null;
+  coinBalance?: number;
   unreadNotifications?: number;
-}> = ({ user, payment, entitlement = null, unreadNotifications = 0 }) => (
+}> = ({ user, payment, entitlement = null, coinBalance = 0, unreadNotifications = 0 }) => (
   <Layout
     title="VIP & Ủng Hộ Truyện Gốc"
     user={user}
     activePath="/vip"
     unreadNotifications={unreadNotifications}
-    description="Gói VIP Thế Giới Mới từ 29.000đ/tháng: đọc sớm truyện gốc độc quyền, huy hiệu VIP, TTS ưu tiên. Không thu phí truyện dịch."
+    description="Gói VIP Thế Giới Mới từ 29.000đ/tháng: đọc sớm chương gốc mới 3 ngày, giảm 20% mở khóa xu, tặng xu mỗi kỳ, huy hiệu VIP, TTS ưu tiên. Không thu phí truyện dịch."
     canonicalUrl="https://thegioimoiomninovel.id.vn/vip"
   >
     <section style={heroStyle}>
@@ -116,14 +117,21 @@ export const VipPage: FC<{
       <h1 style="margin:12px 0 8px;font-size:clamp(1.5rem,4vw,2.2rem);">Đồng hành cùng Thế Giới Mới</h1>
       <p class="muted" style="max-width:700px;margin:0 auto;line-height:1.7;">
         Gói VIP chỉ gắn với <strong style="color:var(--accent);">truyện sáng tác gốc và độc quyền</strong> của
-        Thế Giới Mới: đọc sớm chương mới, huy hiệu, nghe TTS ưu tiên. Tiền ủng hộ giúp trả công tác giả
-        gốc và duy trì máy chủ, đội ngũ vận hành.
+        Thế Giới Mới: <strong>đọc sớm chương mới ngay khi đăng</strong> (độc giả thường chờ 3 ngày),
+        <strong> giảm 20% giá mở khóa xu</strong>, tặng xu mỗi kỳ, huy hiệu VIP, nghe TTS ưu tiên.
+        Một phần tiền VIP vào quỹ chia cho tác giả gốc.
       </p>
       <p style="max-width:700px;margin:10px auto 0;line-height:1.7;font-weight:700;">
         Thế Giới Mới không thu phí đọc truyện dịch/convert. Kho truyện dịch vẫn đọc miễn phí như hiện nay.
       </p>
     </section>
 
+    {user && (
+      <p style="text-align:center;margin:0 0 16px;">
+        Số dư xu của bạn: <strong style="color:var(--accent);">🪙 {coinBalance.toLocaleString('vi-VN')} xu</strong>
+        {' · '}<a href="/xu">Nạp xu / xem lịch sử xu</a>
+      </p>
+    )}
     {entitlement?.active && (
       <section class="card" style="margin-bottom:18px;padding:18px 22px;text-align:center;line-height:1.7;border-color:var(--accent);">
         <strong style="font-size:1.05rem;">👑 Bạn đang là VIP — gói {VIP_PLANS.find((p) => p.id === entitlement.planId)?.name || entitlement.planId}</strong>
@@ -449,3 +457,271 @@ export const ContactPage: FC<{ user: SessionUser | null; unreadNotifications?: n
     </div>
   </Layout>
 );
+
+// ---------------------------------------------------------------------------
+// Coin (xu) top-up page + locked-chapter gate. Coins only ever lock
+// exclusive-original chapters; 1 xu = 100đ, top-up via SePay auto-credit.
+// ---------------------------------------------------------------------------
+import { COIN_PACKAGES, type CoinLedgerRow } from '../lib/coin-service';
+import type { ChapterRow } from '../types';
+
+const LEDGER_LABELS: Record<string, string> = {
+  topup: 'Nạp xu',
+  topup_bonus: 'Xu thưởng nạp',
+  vip_bonus: 'Xu thưởng VIP',
+  unlock: 'Mở khóa chương',
+  refund: 'Hoàn xu',
+  admin_adjust: 'Điều chỉnh',
+};
+
+export const CoinPage: FC<{
+  user: SessionUser | null;
+  payment: VipPaymentConfig;
+  balance: number;
+  ledger: CoinLedgerRow[];
+  entitlement?: VipEntitlement | null;
+  unreadNotifications?: number;
+}> = ({ user, payment, balance, ledger, entitlement = null, unreadNotifications = 0 }) => (
+  <Layout
+    title="Nạp Xu — Mở Khóa Chương Truyện Gốc"
+    user={user}
+    activePath="/xu"
+    unreadNotifications={unreadNotifications}
+    description="Nạp xu Thế Giới Mới (1 xu = 100đ) để mở khóa chương truyện sáng tác gốc độc quyền. VIP giảm 20% giá mở khóa."
+    canonicalUrl="https://thegioimoiomninovel.id.vn/xu"
+  >
+    <section style={heroStyle}>
+      <div style={`display:inline-block;padding:4px 14px;border-radius:999px;font-weight:800;font-size:0.8rem;color:#071014;background:${BRAND_GRADIENT};`}>
+        🪙 XU · MỞ KHÓA CHƯƠNG GỐC
+      </div>
+      <h1 style="margin:12px 0 8px;font-size:clamp(1.5rem,4vw,2.2rem);">Nạp Xu Thế Giới Mới</h1>
+      <p class="muted" style="max-width:700px;margin:0 auto;line-height:1.7;">
+        <strong style="color:var(--accent);">1 xu = 100đ.</strong> Xu dùng để mở khóa chương của
+        truyện sáng tác gốc độc quyền — mở chương nào đọc vĩnh viễn chương đó, và một phần doanh thu
+        được chia cho tác giả. Truyện dịch/convert vẫn đọc miễn phí, không khóa xu.
+        {entitlement?.active ? ' Bạn đang là VIP: mở khóa chương được giảm 20%.' : ' VIP được giảm 20% giá mở khóa và tặng xu mỗi kỳ.'}
+      </p>
+      {user && (
+        <p style="margin:14px auto 0;font-size:1.1rem;">
+          Số dư của bạn: <strong style="color:var(--accent);">🪙 {balance.toLocaleString('vi-VN')} xu</strong>
+        </p>
+      )}
+    </section>
+
+    <div class="grid grid-3" style="align-items:stretch;">
+      {COIN_PACKAGES.map((pkg) => (
+        <article class="card" style="display:flex;flex-direction:column;gap:10px;padding:22px;text-align:center;">
+          <h2 style="margin:0;font-size:1.15rem;">{pkg.label}</h2>
+          <div>
+            <span style="font-size:1.7rem;font-weight:800;color:var(--accent);">🪙 {(pkg.coins + pkg.bonusCoins).toLocaleString('vi-VN')} xu</span>
+          </div>
+          <p class="muted" style="margin:0;line-height:1.65;">
+            {pkg.coins.toLocaleString('vi-VN')} xu + thưởng {pkg.bonusCoins.toLocaleString('vi-VN')} xu
+          </p>
+          {payment.configured && payment.hasBank ? (
+            user ? (
+              <button type="button" class="btn btn-primary" data-coin-package={pkg.id} style="text-align:center;cursor:pointer;">
+                ⚡ Nạp {formatVnd(pkg.priceVnd)} — cộng xu tự động
+              </button>
+            ) : (
+              <a href="/auth?next=/xu" class="btn btn-primary" style="text-align:center;">Đăng nhập để nạp xu</a>
+            )
+          ) : (
+            <span class="btn" style="text-align:center;opacity:0.75;" aria-disabled="true">Sắp mở nạp xu</span>
+          )}
+        </article>
+      ))}
+    </div>
+
+    <section class="card" id="coin-order-panel" style="display:none;margin-top:20px;padding:20px;text-align:center;border-color:var(--accent);">
+      <h3 style="margin-top:0;">⚡ Đơn nạp xu của bạn</h3>
+      <img id="coin-order-qr" alt="Mã QR nạp xu" width="260" height="260" style="width:min(260px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;" />
+      <p style="margin:12px 0 4px;">Số tiền: <strong id="coin-order-amount"></strong>
+        <button type="button" class="btn btn-sm" data-copy-target="coin-order-amount-raw" style="margin-left:8px;cursor:pointer;">Sao chép số tiền</button>
+        <span id="coin-order-amount-raw" style="display:none;"></span>
+      </p>
+      <p style="margin:4px 0;">Nội dung chuyển khoản (bắt buộc giữ nguyên): <strong id="coin-order-code" style="font-size:1.1rem;color:var(--accent);"></strong>
+        <button type="button" class="btn btn-sm" data-copy-target="coin-order-code" style="margin-left:8px;cursor:pointer;">Sao chép nội dung</button>
+      </p>
+      <p class="muted" id="coin-order-meta" style="margin:4px 0;font-size:0.9rem;"></p>
+      <p id="coin-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ chuyển khoản… xu sẽ tự cộng khi tiền vào, kể cả ban đêm.</p>
+    </section>
+
+    {user && ledger.length > 0 && (
+      <section class="card" style="margin-top:20px;padding:22px;">
+        <h2 style="margin-top:0;">Lịch sử xu</h2>
+        <div style="display:grid;gap:8px;">
+          {ledger.map((row) => (
+            <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:8px;">
+              <span>{LEDGER_LABELS[row.reason] || row.reason} <span class="muted" style="font-size:0.85rem;">· {formatDateVi(row.created_at)}</span></span>
+              <strong style={`color:${row.delta >= 0 ? 'var(--accent)' : 'inherit'};`}>
+                {row.delta >= 0 ? '+' : ''}{row.delta.toLocaleString('vi-VN')} xu
+                <span class="muted" style="font-weight:400;font-size:0.85rem;"> · dư {row.balance_after.toLocaleString('vi-VN')}</span>
+              </strong>
+            </div>
+          ))}
+        </div>
+      </section>
+    )}
+
+    <p class="muted" style="margin-top:16px;line-height:1.7;">
+      Xu không quy đổi ngược thành tiền mặt và không chuyển nhượng giữa tài khoản. Chương đã mở khóa
+      đọc vĩnh viễn kể cả khi hết VIP. Xem thêm <a href="/vip">quyền lợi VIP</a> và <a href="/terms">điều khoản</a>.
+    </p>
+
+    <script
+      dangerouslySetInnerHTML={{
+        __html: `
+(function(){
+  var panel=document.getElementById('coin-order-panel');
+  if(!panel) return;
+  var timer=null;
+  function fmt(n){return Number(n).toLocaleString('vi-VN')+'đ';}
+  function poll(id){
+    if(timer) clearInterval(timer);
+    var tries=0;
+    timer=setInterval(function(){
+      tries++; if(tries>180){clearInterval(timer);return;}
+      fetch('/api/coin/orders/'+encodeURIComponent(id),{credentials:'same-origin'})
+        .then(function(r){return r.json();})
+        .then(function(d){
+          if(!d.order) return;
+          var st=document.getElementById('coin-order-status');
+          if(d.order.status==='paid'){
+            clearInterval(timer);
+            st.innerHTML='🎉 Nạp xu thành công! Số dư hiện tại: <strong>'+Number(d.balance||0).toLocaleString('vi-VN')+' xu</strong>. <a href="/truyen-goc">Đọc truyện gốc ngay</a>';
+          }else if(d.order.status==='expired'){
+            clearInterval(timer);
+            st.textContent='⌛ Đơn đã hết hạn. Hãy tạo đơn mới bằng nút nạp ở gói bạn chọn.';
+          }
+        }).catch(function(){});
+    },4000);
+  }
+  document.querySelectorAll('[data-coin-package]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      btn.disabled=true; var old=btn.textContent; btn.textContent='Đang tạo đơn…';
+      fetch('/api/coin/orders',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:btn.getAttribute('data-coin-package')})})
+        .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
+        .then(function(res){
+          btn.disabled=false; btn.textContent=old;
+          if(!res.ok||!res.d.order){alert((res.d&&res.d.error)||'Không tạo được đơn, vui lòng thử lại.');return;}
+          var o=res.d.order;
+          panel.style.display='block';
+          document.getElementById('coin-order-qr').src=o.qrUrl;
+          document.getElementById('coin-order-amount').textContent=fmt(o.amountVnd);
+          document.getElementById('coin-order-amount-raw').textContent=String(o.amountVnd);
+          document.getElementById('coin-order-code').textContent=o.paymentCode;
+          document.getElementById('coin-order-meta').textContent=o.bankName+' · '+o.bankAccount+' · '+o.bankHolder+' · Nhận '+Number(o.totalCoins).toLocaleString('vi-VN')+' xu · Đơn hết hạn '+new Date(o.expiresAt).toLocaleString('vi-VN');
+          panel.scrollIntoView({behavior:'smooth',block:'center'});
+          poll(o.id);
+        }).catch(function(){btn.disabled=false;btn.textContent=old;alert('Lỗi mạng, vui lòng thử lại.');});
+    });
+  });
+  document.querySelectorAll('[data-copy-target]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      var el=document.getElementById(btn.getAttribute('data-copy-target'));
+      if(el&&navigator.clipboard) navigator.clipboard.writeText(el.textContent.trim());
+      var old=btn.textContent; btn.textContent='Đã sao chép ✓';
+      setTimeout(function(){btn.textContent=old;},1500);
+    });
+  });
+})();
+`,
+      }}
+    />
+  </Layout>
+);
+
+export const CoinGatePage: FC<{
+  user: SessionUser | null;
+  story: StoryRow;
+  chapter: ChapterRow;
+  reason: 'coin_locked' | 'early_access';
+  priceCoins: number;
+  vipPriceCoins: number;
+  balance: number;
+  isVipActive: boolean;
+  freeAt: string | null;
+  unreadNotifications?: number;
+}> = ({ user, story, chapter, reason, priceCoins, vipPriceCoins, balance, isVipActive, freeAt, unreadNotifications = 0 }) => {
+  const payPrice = isVipActive ? vipPriceCoins : priceCoins;
+  const enough = balance >= payPrice;
+  return (
+    <Layout
+      title={`${story.title} — Chương ${chapter.chapter_number}`}
+      user={user}
+      unreadNotifications={unreadNotifications}
+      noIndex
+    >
+      <section class="card" style="max-width:640px;margin:32px auto;padding:28px 24px;text-align:center;line-height:1.75;">
+        <div style="font-size:2.2rem;">🪙</div>
+        <h1 style="margin:8px 0;font-size:1.35rem;">
+          {reason === 'early_access' ? 'Chương đọc sớm dành cho VIP' : 'Chương khóa xu'}
+        </h1>
+        <p class="muted" style="margin:0 auto;max-width:520px;">
+          <strong>{story.title}</strong> · Chương {chapter.chapter_number}: {chapter.title}
+        </p>
+        <p style="max-width:540px;margin:14px auto 0;">
+          {reason === 'early_access' ? (
+            <>
+              Đây là chương gốc mới đăng. <strong>VIP đọc ngay</strong>, độc giả thường chờ tới{' '}
+              <strong>{freeAt ? formatDateVi(freeAt) : 'sau 3 ngày'}</strong> sẽ đọc miễn phí —
+              hoặc mở khóa ngay bằng xu, đọc vĩnh viễn.
+            </>
+          ) : (
+            <>Tác giả khóa chương này bằng xu để có thu nhập từ tác phẩm gốc. Mở khóa một lần, đọc vĩnh viễn chương này.</>
+          )}
+        </p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:18px 0 6px;">
+          <span class="pill" style="padding:8px 14px;font-size:0.95rem;">
+            Giá mở khóa: <strong>{priceCoins.toLocaleString('vi-VN')} xu</strong>
+            {isVipActive ? <> · VIP giảm 20% còn <strong style="color:var(--accent);">{vipPriceCoins.toLocaleString('vi-VN')} xu</strong></> : <> · VIP chỉ {vipPriceCoins.toLocaleString('vi-VN')} xu</>}
+          </span>
+          {user && (
+            <span class="pill" style="padding:8px 14px;font-size:0.95rem;">Số dư: <strong>🪙 {balance.toLocaleString('vi-VN')} xu</strong></span>
+          )}
+        </div>
+        {!user ? (
+          <p style="margin-top:16px;">
+            <a href={`/auth?next=${encodeURIComponent(`/story/${story.slug}/chapter/${chapter.chapter_number}`)}`} class="btn btn-primary">Đăng nhập để mở khóa</a>
+          </p>
+        ) : enough ? (
+          <p style="margin-top:16px;">
+            <button type="button" class="btn btn-primary" id="coin-unlock-btn" data-chapter-id={chapter.id} style="cursor:pointer;">
+              🪙 Mở khóa chương này — {payPrice.toLocaleString('vi-VN')} xu
+            </button>
+          </p>
+        ) : (
+          <p style="margin-top:16px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <a href="/xu" class="btn btn-primary">Nạp xu để mở khóa</a>
+            {!isVipActive && <a href="/vip" class="btn">👑 Đăng ký VIP đọc sớm + giảm 20%</a>}
+          </p>
+        )}
+        <p class="muted" style="font-size:0.9rem;margin-top:14px;">
+          <a href={`/story/${story.slug}`}>← Quay lại trang truyện</a>
+        </p>
+      </section>
+      <script
+        dangerouslySetInnerHTML={{
+          __html: `
+(function(){
+  var btn=document.getElementById('coin-unlock-btn');
+  if(!btn) return;
+  btn.addEventListener('click',function(){
+    btn.disabled=true; var old=btn.textContent; btn.textContent='Đang mở khóa…';
+    fetch('/api/chapters/'+encodeURIComponent(btn.getAttribute('data-chapter-id'))+'/unlock-coin',{method:'POST',credentials:'same-origin'})
+      .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
+      .then(function(res){
+        if(res.ok&&res.d.redirectTo){window.location.href=res.d.redirectTo;return;}
+        btn.disabled=false; btn.textContent=old;
+        alert((res.d&&res.d.error)||'Không mở khóa được, vui lòng thử lại.');
+        if(res.d&&res.d.code==='insufficient') window.location.href='/xu';
+      }).catch(function(){btn.disabled=false;btn.textContent=old;alert('Lỗi mạng, vui lòng thử lại.');});
+  });
+})();
+`,
+        }}
+      />
+    </Layout>
+  );
+};

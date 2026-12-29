@@ -32,9 +32,11 @@ export const VIP_PLANS: VipPlan[] = [
     priceVnd: 29000,
     tagline: 'Đọc sớm truyện gốc, ủng hộ tác giả nhà.',
     perks: [
-      'Đọc sớm chương mới của truyện gốc độc quyền',
+      'Đọc sớm chương gốc mới ngay khi đăng (độc giả thường chờ 3 ngày)',
+      'Giảm 20% giá mở khóa chương bằng xu',
+      'Tặng 50 xu mỗi kỳ VIP',
       'Huy hiệu VIP cạnh tên trong bình luận',
-      'Nghe TTS truyện gốc với hàng đợi ưu tiên',
+      'Nghe TTS ưu tiên, hạn mức cao hơn',
     ],
   },
   {
@@ -45,7 +47,7 @@ export const VIP_PLANS: VipPlan[] = [
     highlighted: true,
     perks: [
       'Mọi quyền lợi của Độc Giả VIP',
-      'Đọc sớm dài hơn và trọn bộ truyện gốc khi hoàn thành',
+      'Tặng 100 xu mỗi kỳ VIP',
       'Huy hiệu Người Đồng Hành nổi bật hơn',
       'Ưu tiên đề xuất truyện gốc mới trong Phòng Sáng Tác',
     ],
@@ -57,6 +59,7 @@ export const VIP_PLANS: VipPlan[] = [
     tagline: 'Bảo trợ trực tiếp cho truyện gốc và đội ngũ vận hành.',
     perks: [
       'Mọi quyền lợi của Người Đồng Hành',
+      'Tặng 250 xu mỗi kỳ VIP',
       'Tên trong bảng tri ân Nhà Bảo Trợ của truyện gốc',
       'Huy hiệu Nhà Bảo Trợ cao nhất',
       'Mời tham gia vòng đọc thử chương gốc trước khi đăng',

@@ -187,6 +187,7 @@ export interface CommentRow {
   edited_at?: string | null;
   updated_at?: string | null;
   author_username?: string;
+  author_vip_plan?: string | null;
   reply_count?: number;
   created_at: string;
 }
