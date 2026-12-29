@@ -705,7 +705,7 @@ export async function createFeedbackTicket(
       <div style="padding:14px;border-radius:10px;background:#f8fafc;border:1px solid #cbd5e1;margin-bottom:14px;">
         <div><strong>Phân loại:</strong> ${escapeHtmlSimple(category)}</div>
         ${storyOnlyTitle ? `<div><strong>Tác phẩm:</strong> ${escapeHtmlSimple(storyOnlyTitle)}</div>` : ''}
-        ${chCtx ? `<div><strong>Chương:</strong> Chương ${chCtx.chapterNumber}: ${escapeHtmlSimple(chCtx.chapterTitle)}</div>` : ''}
+        ${chCtx ? `<div><strong>Chương:</strong> Chương ${chCtx.chapterNumber}${chCtx.chapterTitle ? `: ${escapeHtmlSimple(chCtx.chapterTitle)}` : ''}</div>` : ''}
         ${chCtx?.chapterId ? `<div><strong>Mã chương:</strong> <code>${escapeHtmlSimple(chCtx.chapterId)}</code></div>` : ''}
         ${pageUrl ? `<div><strong>Trang:</strong> ${escapeHtmlSimple(pageUrl)}</div>` : ''}
         <div><strong>Loại lỗi:</strong> ${escapeHtmlSimple(errorType)} · <strong>Mức độ:</strong> ${escapeHtmlSimple(severity)}</div>

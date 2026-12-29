@@ -541,7 +541,7 @@ export async function sendNewChapterFollowerEmailsIfEnabled(
   const appUrl = (env.APP_URL || 'https://thegioimoiomninovel.id.vn').replace(/\/$/, '');
   const appName = env.APP_NAME || 'Thế Giới Mới';
   const chapterUrl = `${appUrl}/story/${info.storySlug}/chapter/${info.chapterNumber}`;
-  const subject = `[Chương mới] ${info.storyTitle} — Chương ${info.chapterNumber}: ${info.chapterTitle}`;
+  const subject = `[Chương mới] ${info.storyTitle} — Chương ${info.chapterNumber}${info.chapterTitle ? `: ${info.chapterTitle}` : ''}`;
 
   // Use Resend Batch API (up to 100 individualized emails in 1 HTTP call, so recipients never see each other's emails)
   const batchPayload = list.map((f) => {
@@ -557,7 +557,7 @@ export async function sendNewChapterFollowerEmailsIfEnabled(
           <p>Xin chào <strong>${escapeHtml(f.display_name)}</strong>,</p>
           <p>Bộ truyện bạn đang theo dõi vừa cập nhật chương mới:</p>
           <p style="padding:12px 14px;border-left:3px solid #e5b869;background:#0b181d;border-radius:0 8px 8px 0;">
-            <strong>Chương ${info.chapterNumber}: ${escapeHtml(info.chapterTitle)}</strong>
+            <strong>Chương ${info.chapterNumber}${info.chapterTitle ? `: ${escapeHtml(info.chapterTitle)}` : ''}</strong>
           </p>
         `,
         ctaLabel: '📖 Đọc chương mới ngay',

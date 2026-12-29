@@ -207,7 +207,7 @@ export async function notifyStoryFollowers(
         `ntf-${crypto.randomUUID().slice(0, 12)}`,
         f.user_id,
         `Chương mới: ${storyTitle}`,
-        `Chương ${chapterNumber}: ${chapterTitle}`,
+        chapterTitle ? `Chương ${chapterNumber}: ${chapterTitle}` : `Chương ${chapterNumber}`,
         `/story/${storySlug}/chapter/${chapterNumber}`,
         storyId,
         groupKey
@@ -332,12 +332,86 @@ export async function createStory(
   return { id, slug };
 }
 
+/**
+ * Strip the redundant "Chương <số>" prefix from a chapter title. The TOC,
+ * reader, EPUB and SEO layers already render "Chương {số}" themselves, so a
+ * stored title like "Chương 1: Biến dị" would show the number twice.
+ * Only a prefix at the very start is removed ("Hồi ức chương ba" and surnames
+ * like "Chương Doãn" stay intact); a title that is only the prefix becomes
+ * empty. Volume heads are kept: "Quyển 7 - Chương 18: X" -> "Quyển 7 - X".
+ */
 export function stripChapterTitlePrefix(rawTitle: string): string {
-  const orig = String(rawTitle || '').trim();
-  const cleaned = orig
-    .replace(/^(?:quy[eể]n\s*\d+\s*[-–—:,.\s]+)?(?:ch[uư][oơ]ng|ch\.?|c\.?)\s*\d+\s*[:\-–—.,]*\s*/i, '')
-    .trim();
-  return cleaned || orig;
+  const NUM = String.raw`\d+(?:[.,]\d+)?(?:\s*[-+]\s*\d+(?:[.,]\d+)?)?[a-zA-Z]?`;
+  const CH = String.raw`(?:chương|chuong|chapter)`;
+  const VIET = String.raw`(?:thứ\s+)?(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|nhất|nhì|tư|lẻ|linh)(?:\s+(?:một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười|mươi|trăm|nghìn|ngàn|nhất|nhì|tư|lẻ|linh|mốt|lăm))*`;
+  const rest = (s: string) => s.replace(/^[\s\u200b\ufeff:：\-–—.,]+/, '').trim();
+  let t = String(rawTitle || '').replace(/[\u200b\ufeff]/g, '').trim();
+  for (let i = 0; i < 6; i++) {
+    const orig = t;
+    // Composite volume head: "Quyển 7 - Chương 18: X", "QUYỂN 1: NAME -- Chương 1: X"
+    let m = t.match(
+      new RegExp(
+        `^((?:quyển|quyen|tập|tap|thiên|thien|volume)\\b.+?)\\s*(?:--\\s*|[-–—]\\s+|\\s+)${CH}\\s+${NUM}(?:\\s*[:：\\-–—.,]\\s*|\\s+|$)(.*)$`,
+        'is'
+      )
+    );
+    if (m) {
+      const head = m[1].replace(/[\s\-–—]+$/, '').trim();
+      const tail = stripChapterTitlePrefix(m[2]);
+      t = tail ? `${head} - ${tail}` : head;
+      if (t !== orig) continue;
+    }
+    // Leading junk: "229. Chương 229: X", ". Chương 857: X", "1004 Chương: X"
+    m = t.match(new RegExp(`^(?:\\d+\\s*[.)]\\s*|[.x]\\s+|\\d+\\s+)(?=${CH}\\b)`, 'i'));
+    if (m) {
+      t = t.slice(m[0].length).trim();
+      continue;
+    }
+    // Special labels keep the label, drop only the word Chương
+    m = t.match(
+      new RegExp(
+        `^${CH}\\s+(thông báo|thong bao|bonus|cảm nghĩ|cam nghi|giải thích|giai thich|phiên ngoại[^:：]*|phien ngoai[^:：]*)\\s*[:：]\\s*(.*)$`,
+        'is'
+      )
+    );
+    if (m) {
+      const label = m[1].trim();
+      const tail = rest(m[2]);
+      t = tail ? `${label}: ${tail}` : label;
+      continue;
+    }
+    // Main prefix, incl. "Chương Đoạn N", "Chương CHƯƠNG N", "Chương: N"
+    m = t.match(
+      new RegExp(
+        `^[\\[(]?\\s*${CH}(?:\\s+(?:đoạn|doan))?(?:\\s+${CH})?(?:\\s+nội dung chính của\\s+${CH})?\\s*[:：]?\\s*(?:thứ\\s+)?${NUM}\\s*[\\])]?(?:\\s*[:：\\-–—.,]\\s*|\\s+|$)(.*)$`,
+        'is'
+      )
+    );
+    if (m) {
+      t = rest(m[1]);
+      continue;
+    }
+    // Bare label: "Chương: X" (no number)
+    m = t.match(new RegExp(`^${CH}\\s*[:：]\\s*(.*)$`, 'is'));
+    if (m) {
+      t = rest(m[1]);
+      continue;
+    }
+    // Roman / Vietnamese word numbers, separator required
+    m = t.match(new RegExp(`^${CH}\\s+(?:${VIET}|[ivxlcdm]+)\\s*[:：\\-–—.]\\s*(.*)$`, 'is'));
+    if (m) {
+      t = rest(m[1]);
+      continue;
+    }
+    // Nested C-number prefix: "C813: X"
+    m = t.match(new RegExp(`^(?:ch|c)\\.?\\s*${NUM}\\s*[:：\\-–—.]\\s*(.*)$`, 'is'));
+    if (m) {
+      t = rest(m[1]);
+      continue;
+    }
+    if (t === orig) break;
+  }
+  return t.trim();
 }
 
 export async function publishChapter(
@@ -433,7 +507,7 @@ export async function publishChapter(
 
   await recalculateStoryStats(db, input.storyId);
   if (publishedFlag === 1) {
-    await notifyStoryFollowers(db, story.id, story.slug, story.title, chapterNumber, input.title.trim());
+    await notifyStoryFollowers(db, story.id, story.slug, story.title, chapterNumber, cleanTitle);
   }
   return { id, chapterNumber, storySlug: story.slug };
 }
@@ -1559,7 +1633,6 @@ export async function updateChapterDetails(
   if (!existing) throw new Error('Không tìm thấy chương cần chỉnh sửa.');
 
   const cleanTitle = stripChapterTitlePrefix(input.title);
-  if (!cleanTitle) throw new Error('Tiêu đề chương không được để trống.');
 
   const nextNum = Math.max(1, Math.round(Number(input.chapterNumber) || existing.chapter_number));
   if (nextNum !== existing.chapter_number) {

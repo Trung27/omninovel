@@ -3227,7 +3227,7 @@ export const StoryDetailPage: FC<{
                     <a
                       href={`/story/${story.slug}/chapter/${ch.chapter_number}`}
                       class="toc-link"
-                      title={`Chương ${ch.chapter_number}: ${ch.title} (${ch.word_count} từ · ${ch.views} lượt đọc)`}
+                      title={`${ch.title ? `Chương ${ch.chapter_number}: ${ch.title}` : `Chương ${ch.chapter_number}`} (${ch.word_count} từ · ${ch.views} lượt đọc)`}
                     >
                       {isRead && <span class="toc-read-mark">✓</span>}
                       <span class="toc-ch-num">C.{ch.chapter_number}</span>
@@ -3969,7 +3969,7 @@ export const ReaderPage: FC<{
   }
   return (
     <Layout
-      title={`${chapter.title} — ${story.title}`}
+      title={`${chapter.title || `Chương ${chapter.chapter_number}`} — ${story.title}`}
       user={user}
       unreadNotifications={unreadNotifications}
       description={story.seo_description || story.summary}
@@ -4394,7 +4394,7 @@ export const ReaderPage: FC<{
                 )}
               </div>
             </div>
-            <h1 id="reader-ch-title" style="margin:6px 0 0;font-size:1.55rem;">{chapter.title}</h1>
+            <h1 id="reader-ch-title" style="margin:6px 0 0;font-size:1.55rem;">{chapter.title || `Chương ${chapter.chapter_number}`}</h1>
             <div id="reader-top-nav" class="reader-top-nav">
               <span id="reader-top-prev-slot">
                 {prevNum ? (
@@ -8876,8 +8876,8 @@ export const StudioPage: FC<{
               </select>
             </div>
             <div>
-              <label class="muted">Tiêu đề chương *</label>
-              <input class="input" name="title" required placeholder="VD: Khởi đầu hành trình mới" />
+              <label class="muted">Tiêu đề chương</label>
+              <input class="input" name="title" placeholder="VD: Khởi đầu hành trình mới (không cần ghi Chương …)" />
             </div>
             <div>
               <label class="muted">Nội dung chương *</label>
@@ -10988,7 +10988,7 @@ export const AdminPage: FC<{
                     <div class="grid grid-3" style="gap:8px;align-items:start;">
                       <div>
                         <label class="muted" style="font-size:0.75rem;">Tên thử thách *</label>
-                        <input class="input" name="title" required value={ch.title} />
+                        <input class="input" name="title" value={ch.title} placeholder="Không cần ghi Chương …" />
                       </div>
                       <div>
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:5px;">
@@ -11560,7 +11560,7 @@ function refreshOfflineUI() {
     } else {
       qContainer.innerHTML = queue.map((item) => {
         const ch = map[item.chapterId];
-        const title = ch ? ('Chương ' + ch.chapterNumber + ': ' + ch.title) : item.chapterId;
+        const title = ch ? ('Chương ' + ch.chapterNumber + (ch.title ? ': ' + ch.title : '')) : item.chapterId;
         return '<div style="padding:10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
           '<div><strong>' + escOff(title) + '</strong><div class="muted" style="font-size:0.78rem;">Đọc ' + item.dwellSeconds + 's · Cuộn ' + item.scrollPercent + '%</div></div>' +
           '<span class="pill pill-fandom">Chờ cộng +1</span>' +
@@ -11582,7 +11582,7 @@ function refreshOfflineUI() {
     return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);">' +
       '<div style="min-width:0;flex:1;">' +
         '<div class="muted" style="font-size:0.75rem;">' + escOff(ch.storyTitle) + ' · ' + (ch.wordCount || 0) + ' từ</div>' +
-        '<strong>Chương ' + ch.chapterNumber + ': ' + escOff(ch.title) + '</strong>' +
+        '<strong>Chương ' + ch.chapterNumber + (ch.title ? ': ' + escOff(ch.title) : '') + '</strong>' +
       '</div>' +
       badge +
       '<button type="button" class="btn btn-primary btn-sm" onclick="openOfflineChapter(' + idx + ')">Đọc</button>' +
@@ -11648,7 +11648,7 @@ window.openOfflineChapter = function(idx) {
   offCurrentIdx = idx;
   const ch = offSortedChapters[idx];
   document.getElementById('off-ch-meta').textContent = ch.storyTitle + ' · Chương ' + ch.chapterNumber + ' · ' + (ch.wordCount || 0) + ' từ';
-  document.getElementById('off-ch-title').textContent = ch.title;
+  document.getElementById('off-ch-title').textContent = ch.title || ('Chương ' + ch.chapterNumber);
   document.getElementById('off-ch-content').innerHTML = ch.html || '<p class="muted">Không có nội dung.</p>';
   document.getElementById('offline-reader-box').style.display = 'block';
   document.getElementById('off-prev-btn').disabled = idx <= 0;

@@ -492,7 +492,7 @@ export const ManageStoryPage: FC<{
                       <a
                         href={`/studio/chapter/${ch.id}`}
                         class="mgr-ch-title"
-                        title={`Chương ${ch.chapter_number}: ${ch.title}`}
+                        title={ch.title ? `Chương ${ch.chapter_number}: ${ch.title}` : `Chương ${ch.chapter_number}`}
                       >
                         {ch.title}
                       </a>

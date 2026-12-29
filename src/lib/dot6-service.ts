@@ -148,7 +148,7 @@ export function chapterJsonLd(
     '@context': 'https://schema.org',
     '@type': 'Chapter',
     '@id': `${url}#chapter`,
-    name: `Chương ${chapter.chapter_number}: ${chapter.title}`,
+    name: chapter.title ? `Chương ${chapter.chapter_number}: ${chapter.title}` : `Chương ${chapter.chapter_number}`,
     url,
     position: chapter.chapter_number,
     inLanguage: story.language || 'vi',

@@ -107,7 +107,7 @@ export function buildStandaloneHtmlExport(story: StoryRow, chapters: ChapterRow[
     .map(
       (ch) => `
       <section class="chapter" id="ch-${ch.chapter_number}">
-        <h2>Chương ${ch.chapter_number}: ${escapeHtml(ch.title)}</h2>
+        <h2>Chương ${ch.chapter_number}${ch.title ? `: ${escapeHtml(ch.title)}` : ''}</h2>
         ${renderChapterMarkdown(ch.content_md)}
       </section>`
     )
@@ -225,15 +225,15 @@ export function buildEpub3Binary(story: StoryRow, chapters: ChapterRow[], option
     const itemId = `ch${ch.chapter_number}`;
     manifestItems.push(`<item id="${itemId}" href="${fileName}" media-type="application/xhtml+xml"/>`);
     spineItems.push(`<itemref idref="${itemId}"/>`);
-    navLinks.push(`<li><a href="${fileName}">Chương ${ch.chapter_number}: ${escapeHtml(ch.title)}</a></li>`);
-    ncxPoints.push(`<navPoint id="nav-${ch.chapter_number}" playOrder="${ncxPoints.length + 1}"><navLabel><text>Chương ${ch.chapter_number}: ${escapeHtml(ch.title)}</text></navLabel><content src="${fileName}"/></navPoint>`);
+    navLinks.push(`<li><a href="${fileName}">Chương ${ch.chapter_number}${ch.title ? `: ${escapeHtml(ch.title)}` : ''}</a></li>`);
+    ncxPoints.push(`<navPoint id="nav-${ch.chapter_number}" playOrder="${ncxPoints.length + 1}"><navLabel><text>Chương ${ch.chapter_number}${ch.title ? `: ${escapeHtml(ch.title)}` : ''}</text></navLabel><content src="${fileName}"/></navPoint>`);
 
     const xhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="${escapeHtml(story.language || 'vi')}">
-<head><title>${escapeHtml(ch.title)}</title></head>
+<head><title>${escapeHtml(ch.title || `Chương ${ch.chapter_number}`)}</title></head>
 <body>
-  <h1>Chương ${ch.chapter_number}: ${escapeHtml(ch.title)}</h1>
+  <h1>Chương ${ch.chapter_number}${ch.title ? `: ${escapeHtml(ch.title)}` : ''}</h1>
   ${renderChapterMarkdown(ch.content_md)}
 </body>
 </html>`;

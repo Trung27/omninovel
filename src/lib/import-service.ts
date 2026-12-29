@@ -314,14 +314,14 @@ function parseChapterHeading(line: string): { number: number | null; title: stri
   if (chapter) {
     return {
       number: Number(chapter[2]),
-      title: stripChapterTitlePrefix(chapter[3] || `Chương ${chapter[2]}`),
+      title: stripChapterTitlePrefix(chapter[3] || ''),
     };
   }
   const simple = headingText.match(/^(?:chương|chuong|chapter|ch\.?|c\.?)\s*(\d+)\s*[:\-–—.,]*\s*(.*)$/i);
   if (simple && (markdown || trimmed.length <= 180)) {
     return {
       number: Number(simple[1]),
-      title: stripChapterTitlePrefix(simple[2] || `Chương ${simple[1]}`),
+      title: stripChapterTitlePrefix(simple[2] || ''),
     };
   }
   if (markdown) return { number: null, title: stripChapterTitlePrefix(headingText) };
@@ -354,14 +354,12 @@ export function splitTextIntoChapters(
   if (useful.length === 1 && !useful[0].title && useful[0].number === null) {
     const fileTitle = sourceName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
     const numberMatch = fileTitle.match(/(?:chương|chuong|chapter|ch|c)?\s*(\d{1,5})\b/i);
-    useful[0].title = stripChapterTitlePrefix(fileTitle) || 'Chương mới';
+    useful[0].title = stripChapterTitlePrefix(fileTitle);
     useful[0].number = numberMatch ? Number(numberMatch[1]) : null;
   }
   return useful.map((section, offset) => {
     const contentMd = section.lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-    const title =
-      stripChapterTitlePrefix(section.title) ||
-      (section.number ? `Chương ${section.number}` : `Chương ${startIndex + offset + 1}`);
+    const title = stripChapterTitlePrefix(section.title);
     return {
       index: startIndex + offset,
       sourceName,
@@ -838,7 +836,7 @@ export async function commitImportJob(
       }
       seenNumbers.add(chapterNumber);
       seenHashes.add(chapter.hash);
-      const title = stripChapterTitlePrefix(chapter.title) || `Chương ${chapterNumber}`;
+      const title = stripChapterTitlePrefix(chapter.title);
       if (existing && options.duplicateStrategy === 'replace') {
         const hydrated = await hydrateChapterContent(env, existing).catch(() => null);
         replacedSnapshots.push({ ...existing, content_md: hydrated?.content_md || existing.content_md || '' });

@@ -386,7 +386,7 @@ async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem
     items.push({
       key: `chapter:${ch.id}`, source: 'chapter', id: ch.id, type: 'chapter',
       status: ch.moderation_status === 'deleted' ? 'deleted' : ch.is_published ? ch.moderation_status : 'pending',
-      priority: 20, title: `Chương ${ch.chapter_number}: ${ch.title}`, body: 'Chương nháp/đang ẩn chờ kiểm tra.',
+      priority: 20, title: ch.title ? `Chương ${ch.chapter_number}: ${ch.title}` : `Chương ${ch.chapter_number}`, body: 'Chương nháp/đang ẩn chờ kiểm tra.',
       reporter_id: ch.author_id, reporter_name: ch.reporter_name,
       story_id: ch.story_id, story_slug: ch.story_slug, story_title: ch.story_title,
       chapter_id: ch.id, chapter_number: ch.chapter_number, chapter_title: ch.title,

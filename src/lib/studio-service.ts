@@ -332,7 +332,8 @@ export async function createSplitChapterDraft(
     .bind(chapter.story_id)
     .first<{ max_num: number }>();
   const chapterNumber = (max?.max_num || 0) + 1;
-  const title = `${chapter.title} (phần tách)`;
+  const splitBase = stripChapterTitlePrefix(chapter.title || '');
+  const title = splitBase ? `${splitBase} (phần tách)` : 'Phần tách';
   const id = `chp-${crypto.randomUUID().slice(0, 10)}`;
   await env.DB
     .prepare(
@@ -386,7 +387,7 @@ export async function createMergedChapterDraft(
   const parts: string[] = [];
   for (const chapter of chapters) {
     const hydrated = await hydrateChapterContent(env, chapter);
-    parts.push(`## Chương ${chapter.chapter_number}: ${chapter.title}\n\n${hydrated?.content_md || ''}`.trim());
+    parts.push(`## Chương ${chapter.chapter_number}${chapter.title ? `: ${chapter.title}` : ''}\n\n${hydrated?.content_md || ''}`.trim());
   }
   const content = parts.join('\n\n---\n\n');
   const max = await env.DB
