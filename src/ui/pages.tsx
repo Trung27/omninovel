@@ -3086,7 +3086,7 @@ export const StoryDetailPage: FC<{
               </a>
             )}
             {chapters.length > 12 && (
-              <button type="button" id="toc-expand-btn" class="btn btn-sm" onclick="toggleOmniTocExpand()" style="padding:4px 9px;min-height:32px;font-size:0.78rem;">
+              <button type="button" id="toc-expand-btn" class="btn btn-sm" onclick="toggleOmniTocExpand()" aria-expanded="false" aria-controls="toc-scroll-box" style="padding:4px 9px;min-height:32px;font-size:0.78rem;">
                 ▾ Mở rộng
               </button>
             )}
@@ -3168,7 +3168,9 @@ export const StoryDetailPage: FC<{
             )
           )}
 
-          <div id="toc-scroll-box" class={`toc-scroll-box ${chapters.length <= 12 || tocTotalPages > 1 ? 'expanded' : ''}`}>
+          {/* Mục lục mặc định thu gọn trong ô cuộn kể cả truyện dài nhiều
+              trang; chỉ truyện ≤12 chương mới hiện hết và không có nút. */}
+          <div id="toc-scroll-box" class={`toc-scroll-box ${chapters.length <= 12 ? 'expanded' : ''}`}>
             <div id="toc-grid" class="toc-grid">
               {chapters.map((ch, idx) => {
                 const isRead = readChapterIds.has(ch.id);
@@ -3497,6 +3499,22 @@ export const StoryDetailPage: FC<{
     <script
       dangerouslySetInnerHTML={{
         __html: `
+// Mục lục mặc định thu gọn: khi deep-link ?focus=<chương> hoặc có chương
+// đang đọc, cuộn riêng ô mục lục tới chương đó thay vì mở rộng hết trang.
+function scrollOmniTocBoxToFocus() {
+  var box = document.getElementById('toc-scroll-box');
+  if (!box || box.classList.contains('expanded') || !box.clientHeight) return;
+  var focus = 0;
+  try { focus = Number(new URLSearchParams(window.location.search).get('focus')) || 0; } catch (e) {}
+  var row = focus
+    ? box.querySelector('.toc-row[data-num="' + focus + '"]')
+    : box.querySelector('.toc-row.is-current');
+  if (!row) return;
+  if (focus) row.classList.add('is-current');
+  var boxRect = box.getBoundingClientRect();
+  var rowRect = row.getBoundingClientRect();
+  box.scrollTop += (rowRect.top - boxRect.top) - (box.clientHeight - rowRect.height) / 2;
+}
 window.switchStoryTab = function(event, key) {
   if (event) event.preventDefault();
   var tabs = document.querySelectorAll('[data-story-tab]');
@@ -3509,6 +3527,10 @@ window.switchStoryTab = function(event, key) {
   panels.forEach(function(panel) {
     panel.hidden = panel.getAttribute('data-tab-panel') !== key;
   });
+  if (key === 'toc') {
+    if (window.requestAnimationFrame) window.requestAnimationFrame(scrollOmniTocBoxToFocus);
+    else scrollOmniTocBoxToFocus();
+  }
   try {
     var url = new URL(window.location.href);
     url.searchParams.set('tab', key);
@@ -3552,6 +3574,7 @@ window.jumpToStoryChapter = function(event, slug) {
     });
   });
 })();
+scrollOmniTocBoxToFocus();
 
 async function toggleAction(url, btnId, label) {
   const res = await fetch(url, { method: 'POST' });
@@ -3763,7 +3786,11 @@ window.toggleOmniTocExpand = function() {
   var btn = document.getElementById('toc-expand-btn');
   if (!box) return;
   var exp = box.classList.toggle('expanded');
-  if (btn) btn.textContent = exp ? '▴ Thu gọn' : '▾ Mở rộng';
+  if (btn) {
+    btn.textContent = exp ? '▴ Thu gọn' : '▾ Mở rộng';
+    btn.setAttribute('aria-expanded', exp ? 'true' : 'false');
+  }
+  if (!exp) scrollOmniTocBoxToFocus();
 };
 
 window.toggleOmniTocManage = function() {
