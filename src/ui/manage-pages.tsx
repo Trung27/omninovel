@@ -7,6 +7,7 @@ import { isAdminRole } from '../lib/auth';
 import { getStudioHrefByWorkType, getStudioLabelByWorkType } from '../lib/vi-labels';
 import { Layout } from './layout';
 import { CategoryChips } from './category-chips';
+import { VnDateTimeInput } from './datetime-vn';
 
 function buildWindowedPages(currentPage: number, totalPages: number): (number | 'ellipsis')[] {
   if (totalPages <= 9) {
@@ -153,7 +154,7 @@ export const ManageStoryPage: FC<{
               >
                 <option value="original" selected={!story.work_type || story.work_type === 'original'}>✍ Truyện Sáng Tác</option>
                 <option value="translated" selected={story.work_type === 'translated'}>📖 Truyện Dịch</option>
-                <option value="convert" selected={story.work_type === 'convert'}>🔄 Truyện Convert</option>
+                <option value="convert" selected={story.work_type === 'convert'}>🔄 Truyện Chuyển Ngữ</option>
               </select>
             </div>
             <div>
@@ -255,9 +256,9 @@ export const ManageStoryPage: FC<{
           </div>
           <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
             <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} value={story.main_characters || ''} /></div>
-            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" value={(story.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} /><div class="muted field-note">Lịch tương lai sẽ giữ truyện ở trạng thái nháp đến hạn.</div></div>
-            <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} value={story.seo_title || ''} /></div>
-            <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320}>{story.seo_description || ''}</textarea></div>
+            <div><label class="muted">Lịch đăng truyện</label><VnDateTimeInput name="scheduled_publish_at" value={story.scheduled_publish_at} /><div class="muted field-note">Lịch tương lai sẽ giữ truyện ở trạng thái nháp đến hạn.</div></div>
+            <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} value={story.seo_title || ''} /></div>
+            <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320}>{story.seo_description || ''}</textarea></div>
           </div>
           <div>
             <label class="muted">Tóm tắt / Giới thiệu nội dung *</label>
@@ -299,14 +300,14 @@ export const ManageStoryPage: FC<{
                 </label>
               )}
               <div class="grid grid-3" style="gap:8px;margin-top:10px;align-items:start;">
-                <div><div class="muted" style="font-size:.78rem;">Card 2:3</div><div style="aspect-ratio:2/3;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-card" src={story.cover_url} alt="Bìa card" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
+                <div><div class="muted" style="font-size:.78rem;">Thẻ truyện 2:3</div><div style="aspect-ratio:2/3;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-card" src={story.cover_url} alt="Bìa thẻ truyện" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
                 <div><div class="muted" style="font-size:.78rem;">Chi tiết</div><div style="aspect-ratio:4/5;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;">{story.cover_url && <img id="manage-cover-detail" src={story.cover_url} alt="Bìa chi tiết" style="width:100%;height:100%;object-fit:cover;" />}</div></div>
                 <div class="card" style="padding:10px;"><strong>{story.title}</strong><p class="muted" style="font-size:.84rem;">{story.summary}</p></div>
               </div>
               <div class="grid grid-3" style="gap:8px;margin-top:8px;">
-                <label class="muted" style="font-size:.8rem;">Crop X <input id="manage-crop-x" type="range" min="0" max="100" value="50" oninput="updateManageCoverCrop()" /></label>
-                <label class="muted" style="font-size:.8rem;">Crop Y <input id="manage-crop-y" type="range" min="0" max="100" value="50" oninput="updateManageCoverCrop()" /></label>
-                <label class="muted" style="font-size:.8rem;">Zoom <input id="manage-crop-zoom" type="range" min="1" max="2" step="0.05" value="1" oninput="updateManageCoverCrop()" /></label>
+                <label class="muted" style="font-size:.8rem;">Cắt ngang <input id="manage-crop-x" type="range" min="0" max="100" value="50" oninput="updateManageCoverCrop()" /></label>
+                <label class="muted" style="font-size:.8rem;">Cắt dọc <input id="manage-crop-y" type="range" min="0" max="100" value="50" oninput="updateManageCoverCrop()" /></label>
+                <label class="muted" style="font-size:.8rem;">Phóng to <input id="manage-crop-zoom" type="range" min="1" max="2" step="0.05" value="1" oninput="updateManageCoverCrop()" /></label>
               </div>
               <div class="muted" style="font-size:.76rem;">Crop lưu metadata/CSS, chưa tạo biến thể ảnh server.</div>
             </div>
@@ -351,7 +352,7 @@ export const ManageStoryPage: FC<{
           <div class="grid grid-3" style="gap:10px;align-items:center;">
             <input class="input" name="author_note_top" placeholder="Lời tác giả đầu chương..." />
             <input class="input" name="author_note_bottom" placeholder="Lời tác giả cuối chương..." />
-            <input class="input" type="datetime-local" name="scheduled_publish_at" aria-label="Hẹn giờ xuất bản" />
+            <VnDateTimeInput name="scheduled_publish_at" ariaLabel="Hẹn giờ xuất bản" />
             <input class="input" type="password" name="chapter_password" placeholder="Mật khẩu khóa chương (để trống nếu công khai)" />
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
@@ -444,7 +445,7 @@ export const ManageStoryPage: FC<{
                 ? 'Truyện lưu chương trên R2, chưa có metadata để kiểm tra từng chương.'
                 : `${chapterIntegrity.metadataRows}/${chapterIntegrity.storedChapterCount} chương metadata · thiếu ${chapterIntegrity.missingCount} · trùng ${chapterIntegrity.duplicates.length} số · lệch tiêu đề ${chapterIntegrity.titleMismatches.length} · nháp/ẩn/xóa mềm ${chapterIntegrity.unpublished.length}`}
             </span>{' '}
-            <a href={`/api/studio/chapters/integrity?story_id=${story.id}`} target="_blank" rel="noreferrer">Xem JSON</a>{' · '}
+            <a href={`/api/studio/chapters/integrity?story_id=${story.id}`} target="_blank" rel="noreferrer">Xem dữ liệu kiểm tra</a>{' · '}
             <a href={`/api/studio/chapters/integrity?story_id=${story.id}&format=csv`}>Xuất lỗi CSV</a>
             {!chapterIntegrity.r2Only && chapterIntegrity.missingRanges.length > 0 && (
               <div class="muted" style="font-size:0.82rem;margin-top:5px;">
@@ -462,7 +463,7 @@ export const ManageStoryPage: FC<{
             <option value="delete_soft">Xóa mềm đã chọn</option>
             <option value="restore">Khôi phục + công khai</option>
           </select>
-          <input class="input" name="reason" placeholder="Lý do audit..." style="flex:1;min-width:150px;" />
+          <input class="input" name="reason" placeholder="Lý do thao tác..." style="flex:1;min-width:150px;" />
           <label class="muted" style="display:inline-flex;gap:5px;align-items:center;font-size:0.82rem;">
             <input type="checkbox" name="confirm" value="1" /> Xác nhận
           </label>
@@ -859,7 +860,7 @@ export const EditChapterPage: FC<{
           <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
             <div>
               <label class="muted">Hẹn giờ xuất bản</label>
-              <input class="input" type="datetime-local" name="scheduled_publish_at" value={(chapter.scheduled_publish_at || '').replace(' ', 'T').slice(0, 16)} />
+              <VnDateTimeInput name="scheduled_publish_at" value={chapter.scheduled_publish_at} />
               <div class="muted field-note">Lịch tương lai giữ chương ở bản nháp đến hạn.</div>
             </div>
             <div>

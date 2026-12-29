@@ -268,7 +268,7 @@ export const StoryRequestsPage: FC<{
               <label>Tác giả gốc<input class="input" name="original_author" /></label>
               <label>Loại
                 <select class="input" name="work_type">
-                  <option value="convert">Convert</option>
+                  <option value="convert">Chuyển ngữ</option>
                   <option value="translated">Dịch</option>
                   <option value="original">Sáng tác</option>
                 </select>

@@ -70,6 +70,7 @@ import {
 } from '../lib/vi-labels';
 import { BrandMark, Layout } from './layout';
 import { CategoryChips } from './category-chips';
+import { VnDateTimeInput } from './datetime-vn';
 import { AdminOperationsPanel, type AdminOperationsData } from './admin-pages';
 import { maskEmail } from '../lib/admin-service';
 import { renderChapterMarkdown } from '../lib/markdown';
@@ -1494,7 +1495,7 @@ export const BrowsePage: FC<{
         href={buildBrowseHref({ workType: 'convert' })}
         class={`btn btn-sm ${filters.workType === 'convert' ? 'btn-primary' : ''}`}
       >
-        🔄 Truyện Convert
+        🔄 Truyện Chuyển Ngữ
       </a>
       <span style="width:1px;height:20px;background:var(--border-strong);margin:0 2px;" aria-hidden="true" />
       <a
@@ -1587,7 +1588,7 @@ export const BrowsePage: FC<{
           <option value="all" selected={!filters.workType || filters.workType === 'all'}>Tất cả (Sáng tác + Dịch + Convert)</option>
           <option value="original" selected={filters.workType === 'original'}>✍ Truyện Sáng tác</option>
           <option value="translated" selected={filters.workType === 'translated'}>📖 Truyện Dịch</option>
-          <option value="convert" selected={filters.workType === 'convert'}>🔄 Truyện Convert</option>
+          <option value="convert" selected={filters.workType === 'convert'}>🔄 Truyện Chuyển Ngữ</option>
         </select>
       </div>
       <div>
@@ -8539,9 +8540,9 @@ export const StudioPage: FC<{
           </div>
           <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
             <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} placeholder="Tên nhân vật chính, phân cách bằng dấu phẩy" /></div>
-            <div><label class="muted">Lịch đăng truyện</label><input class="input" type="datetime-local" name="scheduled_publish_at" /><div class="muted field-note">Để trống để đăng ngay hoặc lưu nháp bên dưới.</div></div>
-            <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} placeholder="Tiêu đề tìm kiếm (tùy chọn)" /></div>
-            <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} placeholder="Mô tả tìm kiếm (tùy chọn)" /></div>
+            <div><label class="muted">Lịch đăng truyện</label><VnDateTimeInput name="scheduled_publish_at" /><div class="muted field-note">Để trống để đăng ngay hoặc lưu nháp bên dưới.</div></div>
+            <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} placeholder="Tiêu đề tìm kiếm (tùy chọn)" /></div>
+            <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320} placeholder="Mô tả tìm kiếm (tùy chọn)" /></div>
           </div>
           <div>
             <label class="muted">Thẻ phân loại (phân cách bằng dấu phẩy)</label>
@@ -8556,14 +8557,14 @@ export const StudioPage: FC<{
             <input class="input" id="studio-cover-file" type="file" name="cover" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onchange="previewStudioCover(this)" />
             <input type="hidden" id="studio-cover-crop" name="cover_crop_json" value="" />
             <div class="grid grid-3" style="gap:10px;margin-top:10px;align-items:start;">
-              <div><div class="muted" style="font-size:.78rem;">Card 2:3</div><div style="aspect-ratio:2/3;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="studio-cover-card" alt="Xem trước bìa card" style="width:100%;height:100%;object-fit:cover;object-position:center;display:none;" /></div></div>
+              <div><div class="muted" style="font-size:.78rem;">Thẻ truyện 2:3</div><div style="aspect-ratio:2/3;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="studio-cover-card" alt="Xem trước bìa thẻ truyện" style="width:100%;height:100%;object-fit:cover;object-position:center;display:none;" /></div></div>
               <div><div class="muted" style="font-size:.78rem;">Chi tiết</div><div style="aspect-ratio:4/5;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;overflow:hidden;"><img id="studio-cover-detail" alt="Xem trước bìa chi tiết" style="width:100%;height:100%;object-fit:cover;object-position:center;display:none;" /></div></div>
-              <div class="card" style="padding:10px;"><strong id="studio-preview-title">Tên truyện</strong><p id="studio-preview-summary" class="muted" style="font-size:.84rem;">Tóm tắt sẽ hiện tại đây.</p><span class="pill">Xem trước card/chi tiết</span></div>
+              <div class="card" style="padding:10px;"><strong id="studio-preview-title">Tên truyện</strong><p id="studio-preview-summary" class="muted" style="font-size:.84rem;">Tóm tắt sẽ hiện tại đây.</p><span class="pill">Xem trước thẻ/chi tiết</span></div>
             </div>
             <div class="grid grid-3" style="gap:8px;margin-top:8px;">
-              <label class="muted" style="font-size:.8rem;">Crop X <input id="cover-crop-x" type="range" min="0" max="100" value="50" oninput="updateCoverCrop()" /></label>
-              <label class="muted" style="font-size:.8rem;">Crop Y <input id="cover-crop-y" type="range" min="0" max="100" value="50" oninput="updateCoverCrop()" /></label>
-              <label class="muted" style="font-size:.8rem;">Zoom <input id="cover-crop-zoom" type="range" min="1" max="2" step="0.05" value="1" oninput="updateCoverCrop()" /></label>
+              <label class="muted" style="font-size:.8rem;">Cắt ngang <input id="cover-crop-x" type="range" min="0" max="100" value="50" oninput="updateCoverCrop()" /></label>
+              <label class="muted" style="font-size:.8rem;">Cắt dọc <input id="cover-crop-y" type="range" min="0" max="100" value="50" oninput="updateCoverCrop()" /></label>
+              <label class="muted" style="font-size:.8rem;">Phóng to <input id="cover-crop-zoom" type="range" min="1" max="2" step="0.05" value="1" oninput="updateCoverCrop()" /></label>
             </div>
             <div class="muted" style="font-size:.76rem;">Crop được lưu dạng metadata và áp dụng bằng CSS object-position; chưa tạo biến thể ảnh phía server.</div>
           </div>
@@ -8610,7 +8611,7 @@ export const StudioPage: FC<{
             <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
               <div><label class="muted">Lời tác giả đầu chương</label><input class="input" name="author_note_top" placeholder="Ghi chú gửi độc giả..." /></div>
               <div><label class="muted">Lời tác giả cuối chương</label><input class="input" name="author_note_bottom" placeholder="Lời nhắn cuối chương..." /></div>
-              <div><label class="muted">Hẹn giờ xuất bản</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
+              <div><label class="muted">Hẹn giờ xuất bản</label><VnDateTimeInput name="scheduled_publish_at" /></div>
             </div>
             <div class="grid grid-2" style="gap:10px;align-items:center;">
               <input class="input" type="password" name="chapter_password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />

@@ -105,7 +105,7 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
           ))}
           <input class="input" type="date" name="from" value={dashboard.range.from} aria-label="Từ ngày" />
           <input class="input" type="date" name="to" value={dashboard.range.to} aria-label="Đến ngày" />
-          <button class="btn btn-primary btn-sm" type="submit">Xem dashboard</button>
+          <button class="btn btn-primary btn-sm" type="submit">Xem bảng điều khiển</button>
         </form>
         <div class="admin-kpi-grid">
           {dashboard.metrics.map((m: any) => (
@@ -125,7 +125,7 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
             <strong>Hàng đợi chờ xử lý</strong>
             <div class="muted" style="font-size:0.84rem;line-height:1.7;">
               Báo cáo mở: {dashboard.queue.open_reports || 0}<br />
-              Ticket mở: {dashboard.queue.open_feedback || 0}<br />
+              Phiếu hỗ trợ mở: {dashboard.queue.open_feedback || 0}<br />
               Bình luận chờ duyệt: {dashboard.queue.pending_comments || 0}<br />
               Truyện/chương nháp: {dashboard.queue.draft_stories || 0}/{dashboard.queue.draft_chapters || 0}
             </div>
@@ -204,7 +204,7 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
               <option value="note">Chỉ thêm ghi chú nội bộ</option>
             </select>
             <input class="input" name="note" placeholder="Ghi chú/phản hồi..." style="flex:1;min-width:180px;" />
-            <input class="input" name="reason" placeholder="Lý do audit..." style="flex:1;min-width:160px;" />
+            <input class="input" name="reason" placeholder="Lý do thao tác..." style="flex:1;min-width:160px;" />
             <label class="muted" style="display:inline-flex;gap:6px;align-items:center;font-size:0.82rem;">
               <input type="checkbox" name="confirm" value="1" /> Xác nhận hàng loạt/phá hủy
             </label>
@@ -275,7 +275,7 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
           <input type="hidden" name="adm_entity" value={entity} />
           <input class="input" name="adm_q" value={tableFilters.q || ''} placeholder="Tìm không dấu..." />
           {entity === 'chapters' && (
-            <input class="input" name="adm_story_id" value={tableFilters.story_id || ''} placeholder="ID truyện để xem chương..." required />
+            <input class="input" name="adm_story_id" value={tableFilters.story_id || ''} placeholder="Mã truyện để xem chương..." required />
           )}
           {entity === 'stories' && (
             <>
@@ -362,7 +362,7 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
                   <option value="super_admin">Quản trị tối cao</option>
                 </select>
               )}
-              <input class="input" name="reason" placeholder="Lý do audit..." style="flex:1;min-width:160px;" />
+              <input class="input" name="reason" placeholder="Lý do thao tác..." style="flex:1;min-width:160px;" />
               <label class="muted" style="display:inline-flex;gap:6px;align-items:center;font-size:0.82rem;">
                 <input type="checkbox" name="confirm" value="1" /> Xác nhận
               </label>
@@ -408,9 +408,9 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
           <form method="post" action="/api/admin/taxonomy/categories" class="grid" style="gap:8px;">
             <input type="hidden" name="redirect_to" value={hrefWith(query, { adm_entity: 'categories' })} />
             <strong>Thể loại</strong>
-            <input class="input" name="id" placeholder="ID khi sửa/xóa (để trống khi tạo)" />
+            <input class="input" name="id" placeholder="Mã khi sửa/xóa (để trống khi tạo)" />
             <input class="input" name="name" placeholder="Tên thể loại" />
-            <input class="input" name="slug" placeholder="Slug (tự tạo nếu trống)" />
+            <input class="input" name="slug" placeholder="Đường dẫn (tự tạo nếu trống)" />
             <input class="input" name="description" placeholder="Mô tả" />
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <select name="audience_group"><option value="male">Truyện Nam</option><option value="female">Truyện Nữ</option></select>
@@ -423,9 +423,9 @@ export const AdminOperationsPanel: FC<{ data: AdminOperationsData }> = ({ data }
           <form method="post" action="/api/admin/taxonomy/tags" class="grid" style="gap:8px;">
             <input type="hidden" name="redirect_to" value={hrefWith(query, { adm_entity: 'tags' })} />
             <strong>Thẻ</strong>
-            <input class="input" name="id" placeholder="ID khi sửa/xóa (để trống khi tạo)" />
+            <input class="input" name="id" placeholder="Mã khi sửa/xóa (để trống khi tạo)" />
             <input class="input" name="name" placeholder="Tên thẻ" />
-            <input class="input" name="slug" placeholder="Slug (tự tạo nếu trống)" />
+            <input class="input" name="slug" placeholder="Đường dẫn (tự tạo nếu trống)" />
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <select name="tag_type">
                 <option value="freeform">Tự do</option><option value="genre">Thể loại</option>

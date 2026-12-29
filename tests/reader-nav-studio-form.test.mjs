@@ -58,7 +58,7 @@ test('studio meta grids align to top so schedule note cannot offset neighbours',
   assert.match(layout, /form \.studio-meta-grid \{ align-items: start; \}/);
   assert.match(layout, /\.studio-meta-grid \.input:not\(textarea\), \.studio-meta-grid select \{ height: 44px; \}/);
   assert.match(manage, /grid grid-3 studio-meta-grid/);
-  assert.match(manage, /Lịch đăng truyện<\/label><input class="input" type="datetime-local" name="scheduled_publish_at"[^>]*\/><div class="muted field-note">/);
+  assert.match(manage, /Lịch đăng truyện<\/label><VnDateTimeInput name="scheduled_publish_at" value=\{story\.scheduled_publish_at\} \/><div class="muted field-note">/);
   assert.match(pages, /grid grid-2 studio-meta-grid/);
   assert.match(convert, /studio-meta-grid/);
 });

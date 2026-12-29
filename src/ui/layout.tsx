@@ -2488,6 +2488,39 @@ form .studio-meta-grid { align-items: start; }
 .cat-chip:has(input:focus-visible) {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
+
+/* ===== UNIFORM STUDIO FORM FIELDS + VN DATETIME ===== */
+/* Every single-line field in studio/convert/import/editor forms is exactly
+   44px; grid columns are equal fractions, labels one line, so no field
+   looks bigger or smaller than its neighbours. */
+.card form .input:not(textarea), .card form select { height: 44px; min-height: 44px; }
+.card form input[type="file"].input { padding: 9px 13px; }
+.card form .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.card form .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.card form .grid-2 > div, .card form .grid-3 > div { min-width: 0; }
+.card form .grid-2 > div > label.muted, .card form .grid-3 > div > label.muted {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.studio-meta-grid textarea { height: 44px; min-height: 44px; resize: vertical; }
+.card form textarea[rows="4"] { height: 118px; }
+.cat-chip-grid { max-height: 148px; overflow-y: auto; }
+.vn-datetime { position: relative; display: flex; align-items: stretch; }
+.vn-datetime .vn-datetime-text { height: 44px; padding-right: 52px; }
+.vn-datetime-btn {
+  position: absolute; right: 4px; top: 4px; width: 44px; height: 36px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 8px; background: transparent; cursor: pointer;
+  font-size: 1.05rem; line-height: 1;
+}
+.vn-datetime-btn:hover { background: var(--surface); }
+.vn-datetime-native {
+  position: absolute; right: 0; bottom: 0; width: 1px; height: 1px;
+  opacity: 0; pointer-events: none; border: 0; padding: 0;
+}
+@media (max-width: 820px) {
+  .card form .grid-2, .card form .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .cat-chip-grid { max-height: 168px; }
+}
 /* Reader prev/next: disabled state keeps the exact same box as the link. */
 .btn.is-disabled, span.btn[aria-disabled="true"] {
   opacity: 0.45; cursor: not-allowed; pointer-events: none;
@@ -2856,6 +2889,70 @@ function switchOmniTheme(theme) {
 (function(){
   var cur = document.documentElement.getAttribute('data-theme') || 'xianxia';
   syncThemeButtons(cur);
+})();
+
+
+// Vietnamese date-time fields: masked dd/mm/yyyy hh:mm text + native picker.
+(function initVnDateTime() {
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function mask(v) {
+    var d = String(v || '').replace(/\\D/g, '').slice(0, 12);
+    var out = d.slice(0, 2);
+    if (d.length > 2) out += '/' + d.slice(2, 4);
+    if (d.length > 4) out += '/' + d.slice(4, 8);
+    if (d.length > 8) out += ' ' + d.slice(8, 10);
+    if (d.length > 10) out += ':' + d.slice(10, 12);
+    return out;
+  }
+  function parseVn(v) {
+    var m = String(v || '').trim().match(/^(\\d{2})\\/(\\d{2})\\/(\\d{4}) (\\d{2}):(\\d{2})$/);
+    if (!m) return null;
+    var day = +m[1], mon = +m[2], year = +m[3], hh = +m[4], mm = +m[5];
+    var check = new Date(year, mon - 1, day, hh, mm);
+    if (check.getDate() !== day || check.getMonth() !== mon - 1 || hh > 23 || mm > 59) return null;
+    return m[3] + '-' + m[2] + '-' + m[1] + 'T' + m[4] + ':' + m[5];
+  }
+  function validate(text) {
+    var v = text.value.trim();
+    if (!v || parseVn(v)) { text.setCustomValidity(''); return true; }
+    text.setCustomValidity('Nhập ngày giờ theo định dạng dd/mm/yyyy hh:mm, ví dụ 29/12/2026 20:30.');
+    return false;
+  }
+  document.querySelectorAll('.vn-datetime').forEach(function(wrap) {
+    var text = wrap.querySelector('.vn-datetime-text');
+    var btn = wrap.querySelector('.vn-datetime-btn');
+    var native = wrap.querySelector('.vn-datetime-native');
+    if (!text || !btn || !native) return;
+    var iso = parseVn(text.value);
+    if (iso) native.value = iso;
+    text.addEventListener('input', function() {
+      var masked = mask(text.value);
+      if (masked !== text.value) text.value = masked;
+      text.setCustomValidity('');
+      var parsed = parseVn(text.value);
+      if (parsed) native.value = parsed;
+    });
+    text.addEventListener('blur', function() { validate(text); });
+    native.addEventListener('change', function() {
+      if (!native.value) return;
+      var parts = native.value.split('T');
+      var d = parts[0].split('-');
+      text.value = d[2] + '/' + d[1] + '/' + d[0] + ' ' + (parts[1] || '00:00').slice(0, 5);
+      text.setCustomValidity('');
+      text.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    btn.addEventListener('click', function() {
+      var parsed = parseVn(text.value);
+      if (parsed) native.value = parsed;
+      if (typeof native.showPicker === 'function') {
+        try { native.showPicker(); return; } catch (e) {}
+      }
+      native.focus();
+      native.click();
+    });
+    var form = text.closest('form');
+    if (form) form.addEventListener('submit', function() { validate(text); });
+  });
 })();
 
 // iOS Safari ignores overflow:hidden on body for touch scrolling; pin the

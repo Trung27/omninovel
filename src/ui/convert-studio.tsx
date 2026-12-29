@@ -13,6 +13,7 @@ import {
 } from '../lib/vi-labels';
 import { Layout } from './layout';
 import { CategoryChips } from './category-chips';
+import { VnDateTimeInput } from './datetime-vn';
 import type { GlossaryTerm } from '../lib/studio-service';
 
 export const ConvertStudioPage: FC<{
@@ -111,7 +112,7 @@ export const ConvertStudioPage: FC<{
                   onchange="syncChuyenNguRoleLabel(this.value)"
                 >
                   <option value="translated">📖 Truyện Dịch</option>
-                  <option value="convert">🔄 Truyện Convert</option>
+                  <option value="convert">🔄 Truyện Chuyển Ngữ</option>
                 </select>
               </div>
               <div>
@@ -176,9 +177,9 @@ export const ConvertStudioPage: FC<{
             </div>
             <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
               <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
-              <div><label class="muted">Lịch đăng</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
-              <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} /></div>
-              <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
+              <div><label class="muted">Lịch đăng</label><VnDateTimeInput name="scheduled_publish_at" /></div>
+              <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} /></div>
+              <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
             </div>
             <div>
               <label class="muted">Thẻ phân loại (phân cách bằng dấu phẩy)</label>
@@ -233,7 +234,7 @@ export const ConvertStudioPage: FC<{
               <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
                 <div><label class="muted">Lời người đăng đầu chương</label><input class="input" name="author_note_top" placeholder="Lời nhắn đầu chương..." /></div>
                 <div><label class="muted">Lời người đăng cuối chương</label><input class="input" name="author_note_bottom" placeholder="Lời nhắn cuối chương..." /></div>
-                <div><label class="muted">Hẹn giờ xuất bản</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
+                <div><label class="muted">Hẹn giờ xuất bản</label><VnDateTimeInput name="scheduled_publish_at" /></div>
               </div>
               <div class="grid grid-2" style="gap:10px;align-items:center;">
                 <input class="input" type="password" name="chapter_password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
@@ -307,7 +308,7 @@ function updateConvertWordMeter(txt) {
               <label class="muted">Hình thức truyện mới</label>
               <select name="work_type" onchange="syncImportChuyenNguRole(this.value)">
                 <option value="translated">📖 Truyện Dịch</option>
-                <option value="convert">🔄 Truyện Convert</option>
+                <option value="convert">🔄 Truyện Chuyển Ngữ</option>
                 <option value="original">✍ Sáng tác</option>
               </select>
             </div>
@@ -329,10 +330,10 @@ function updateConvertWordMeter(txt) {
           <textarea name="summary" rows={3} placeholder="Tóm tắt truyện mới (nếu tạo mới)..." />
           <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
             <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
-            <div><label class="muted">Tags</label><input class="input" name="tags" list="convert-tag-suggestions" /></div>
-            <div><label class="muted">Lịch đăng truyện mới</label><input class="input" type="datetime-local" name="scheduled_publish_at" /></div>
-            <div><label class="muted">SEO title</label><input class="input" name="seo_title" maxlength={180} /></div>
-            <div><label class="muted">SEO description</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
+            <div><label class="muted">Thẻ phân loại</label><input class="input" name="tags" list="convert-tag-suggestions" /></div>
+            <div><label class="muted">Lịch đăng truyện mới</label><VnDateTimeInput name="scheduled_publish_at" /></div>
+            <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} /></div>
+            <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
             <div>
               <label class="muted">Khi trùng chương</label>
               <select name="duplicate_strategy">

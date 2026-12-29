@@ -274,6 +274,21 @@ export function normalizeDateTimeInput(raw: unknown): string | null {
   // datetime-local inputs carry no timezone; readers/authors are in
   // Asia/Ho_Chi_Minh (UTC+7, no DST), so interpret naive values there
   // instead of the Worker's UTC clock.
+  // Vietnamese masked input dd/mm/yyyy hh:mm (studio schedule fields).
+  const vn = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2}))?$/);
+  if (vn) {
+    const [, d, m, y, hh = '0', mm = '0'] = vn;
+    const day = Number(d), month = Number(m), year = Number(y), hour = Number(hh), minute = Number(mm);
+    const check = new Date(Date.UTC(year, month - 1, day, hour, minute));
+    if (
+      check.getUTCDate() !== day || check.getUTCMonth() !== month - 1 ||
+      check.getUTCFullYear() !== year || hour > 23 || minute > 59
+    ) return null;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const parsedVn = new Date(`${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:00+07:00`);
+    if (!Number.isFinite(parsedVn.getTime())) return null;
+    return parsedVn.toISOString().replace('T', ' ').slice(0, 19);
+  }
   const hasTimezone = /(?:z|[+-]\d{2}:?\d{2})$/i.test(value);
   const parsed = new Date(hasTimezone ? value : `${value.replace(' ', 'T')}+07:00`);
   if (!Number.isFinite(parsed.getTime())) return null;

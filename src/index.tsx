@@ -175,6 +175,11 @@ app.use('*', async (c, next) => {
   if (!c.res) return;
   const headers = new Headers(c.res.headers);
   if (isNoIndexSite(c.env)) headers.set('X-Robots-Tag', 'noindex, nofollow');
+  // Signed-in/private pages (studio forms especially) must never be served
+  // from a stale browser cache after a deploy.
+  if (/^\/(admin|settings|studio|convert-studio|library|notifications|profile|auth)/.test(c.req.path)) {
+    headers.set('Cache-Control', 'private, no-store');
+  }
   const contentType = headers.get('Content-Type') || '';
   if (!contentType.includes('text/html')) {
     c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers });
