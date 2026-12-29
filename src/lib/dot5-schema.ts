@@ -195,6 +195,19 @@ export async function ensureDot5Schema(db: D1Database): Promise<void> {
   return schemaPromise;
 }
 
+/**
+ * Only same-site paths may be used as redirect targets. Absolute URLs,
+ * protocol-relative //host and backslash tricks fall back to a safe path.
+ * (Middleware cannot do this: Hono merges prepared headers like Location
+ * only at finalization, after middleware post-processing.)
+ */
+export function safeLocalPath(value: unknown, fallback = '/'): string {
+  const raw = String(value || '').trim();
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return fallback;
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return fallback;
+  return raw;
+}
+
 export function isSameOriginRequest(req: {
   url: string;
   header(name: string): string | undefined;

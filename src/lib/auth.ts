@@ -97,11 +97,46 @@ export async function verifyPassword(password: string, stored: string | null): P
     baseKey,
     256
   );
-  return toBase64Url(new Uint8Array(derived)) === hashB64;
+  return timingSafeEqual(toBase64Url(new Uint8Array(derived)), hashB64);
 }
 
 function getSecret(env: Env): string {
-  return env.SESSION_SECRET || 'dev-only-insecure-secret-set-SESSION_SECRET';
+  if (env.SESSION_SECRET) return env.SESSION_SECRET;
+  // Fail closed in production: a hard-coded fallback secret in the repo would
+  // let anyone forge a session for any user id.
+  if ((env.APP_ENV || 'production') === 'production') {
+    throw new Error('SESSION_SECRET chưa được cấu hình trên máy chủ.');
+  }
+  return 'dev-only-insecure-secret-set-SESSION_SECRET';
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Signed chapter-unlock cookie: value = "<exp>.<hmac(chapterId.exp)>".
+// The previous unsigned value "1" could be forged by anyone who knew a
+// chapter id, bypassing the chapter password entirely.
+export async function createChapterUnlockValue(env: Env, chapterId: string): Promise<string> {
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7;
+  const sig = await hmacSign(getSecret(env), `unlock:${chapterId}.${exp}`);
+  return `${exp}.${sig}`;
+}
+
+export async function verifyChapterUnlockValue(
+  env: Env,
+  chapterId: string,
+  value: string | undefined | null
+): Promise<boolean> {
+  if (!value || !value.includes('.')) return false;
+  const [expRaw, sig] = value.split('.');
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000) || !sig) return false;
+  const expected = await hmacSign(getSecret(env), `unlock:${chapterId}.${exp}`);
+  return timingSafeEqual(sig, expected);
 }
 
 export async function createSessionCookie(
@@ -135,7 +170,12 @@ export async function createSessionCookie(
 }
 
 export function clearSessionCookie(c: Context<{ Bindings: Env; Variables: AppVariables }>): void {
-  deleteCookie(c, SESSION_COOKIE, { path: '/' });
+  deleteCookie(c, SESSION_COOKIE, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: (c.env.APP_URL || '').startsWith('https://'),
+  });
 }
 
 export async function getSessionUser(
@@ -145,7 +185,7 @@ export async function getSessionUser(
   if (!token || !token.includes('.')) return null;
   const [body, sig] = token.split('.');
   const expected = await hmacSign(getSecret(c.env), body);
-  if (sig !== expected) return null;
+  if (!timingSafeEqual(sig, expected)) return null;
 
   try {
     const decoded = JSON.parse(new TextDecoder().decode(fromBase64Url(body))) as {
@@ -157,11 +197,12 @@ export async function getSessionUser(
 
     let user = await c.env.DB.prepare(
       `SELECT id, email, username, display_name, role, avatar_url, is_banned,
-              COALESCE(session_version, 1) AS session_version, deleted_at
+              COALESCE(session_version, 1) AS session_version, deleted_at,
+              COALESCE(is_verified, 0) AS is_verified
        FROM users WHERE id = ? LIMIT 1`
     )
       .bind(decoded.uid)
-      .first<SessionUser & { is_banned: number; deleted_at?: string | null }>()
+      .first<SessionUser & { is_banned: number; deleted_at?: string | null; is_verified?: number }>()
       .catch(() => null);
     if (!user) {
       user = await c.env.DB.prepare(
@@ -176,8 +217,11 @@ export async function getSessionUser(
     const cookieVersion = Math.max(1, Math.floor(Number(decoded.v) || 1));
     if (cookieVersion !== currentVersion) return null;
 
-    // Live check against ADMIN_EMAILS & admin_whitelist so newly added Gmail admins take effect immediately
-    const whitelistedRole = await resolveWhitelistedRole(c.env, user.email);
+    // Live check against ADMIN_EMAILS & admin_whitelist so newly added Gmail admins
+    // take effect immediately — but ONLY for accounts whose email ownership was
+    // verified (Google/Clerk). An unverified password registration using a
+    // whitelisted email must never inherit the whitelisted role.
+    const whitelistedRole = user.is_verified ? await resolveWhitelistedRole(c.env, user.email) : null;
     if (whitelistedRole && user.role !== whitelistedRole && user.role !== 'super_admin') {
       await c.env.DB.prepare("UPDATE users SET role = ?, updated_at = datetime('now') WHERE id = ?")
         .bind(whitelistedRole, user.id)
@@ -207,14 +251,15 @@ export async function upsertGoogleUser(
   const sub = profile.sub?.trim() || null;
   const whitelistedRole = await resolveWhitelistedRole(env, email);
   const existing = await env.DB.prepare(
-    `SELECT id, email, username, display_name, role, avatar_url, is_banned
+    `SELECT id, email, username, display_name, role, avatar_url, is_banned,
+            password_hash, COALESCE(is_verified, 0) AS is_verified
      FROM users
      WHERE (google_sub IS NOT NULL AND google_sub = ?) OR email = ?
      ORDER BY CASE WHEN email = ? THEN 0 ELSE 1 END
      LIMIT 1`
   )
     .bind(sub || '', email, email)
-    .first<SessionUser & { is_banned: number }>();
+    .first<SessionUser & { is_banned: number; password_hash?: string | null; is_verified?: number }>();
 
   if (existing) {
     if (existing.is_banned) {
@@ -226,16 +271,23 @@ export async function upsertGoogleUser(
         : whitelistedRole && !isAdminRole(existing.role)
           ? whitelistedRole
           : existing.role;
+    // Pre-hijacking guard: if this email was first registered with a password
+    // but never verified, that password may belong to an attacker who claimed
+    // the address before the real owner. The verified Google sign-in proves
+    // ownership, so drop the unverified password and revoke old sessions.
+    const dropUnverifiedPassword = Boolean(existing.password_hash) && !existing.is_verified;
     await env.DB.prepare(
       `UPDATE users
        SET google_sub = COALESCE(google_sub, ?),
            avatar_url = COALESCE(avatar_url, ?),
            role = ?,
            is_verified = 1,
+           password_hash = CASE WHEN ? = 1 THEN NULL ELSE password_hash END,
+           session_version = COALESCE(session_version, 1) + CASE WHEN ? = 1 THEN 1 ELSE 0 END,
            updated_at = datetime('now')
        WHERE id = ?`
     )
-      .bind(sub, profile.picture || null, nextRole, existing.id)
+      .bind(sub, profile.picture || null, nextRole, dropUnverifiedPassword ? 1 : 0, dropUnverifiedPassword ? 1 : 0, existing.id)
       .run();
     return {
       id: existing.id,

@@ -27,7 +27,7 @@ import {
 } from '../lib/social-service';
 import { writeAuditLog } from '../lib/advanced-service';
 import { checkUpstashRateLimit, invalidateOmniRedisCache } from '../lib/upstash-service';
-import { isSameOriginRequest } from '../lib/dot5-schema';
+import { isSameOriginRequest, safeLocalPath } from '../lib/dot5-schema';
 import { extractParagraphAnchors } from '../lib/markdown';
 import { hydrateChapterContent } from '../lib/shard-service';
 
@@ -156,11 +156,11 @@ socialApiRoutes.post('/stories/:storyId/comments', async (c) => {
       }
     }
     if (contentType.includes('application/json')) return c.json({ comment }, 201);
-    return c.redirect(String(payload.redirect_to || '/'));
+    return c.redirect(safeLocalPath(payload.redirect_to, '/'));
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Không thể gửi bình luận.';
     if (contentType.includes('application/json')) return c.json({ error: msg }, 400);
-    const redirectTo = String(payload.redirect_to || '/');
+    const redirectTo = safeLocalPath(payload.redirect_to, '/');
     return c.redirect(`${redirectTo}${redirectTo.includes('?') ? '&' : '?'}error=${encodeURIComponent(msg)}`);
   }
 });
@@ -332,7 +332,7 @@ socialApiRoutes.post('/bookmarks/:storyId/meta', async (c) => {
     ]);
   }
 
-  return c.redirect(String(form.redirect_to || '/library'));
+  return c.redirect(safeLocalPath(form.redirect_to, '/library'));
 });
 
 // --- SERIES ---
@@ -398,7 +398,7 @@ socialApiRoutes.post('/collections/items', async (c) => {
   const collectionId = String(form.collection_id || '');
   const storyId = String(form.story_id || '');
   const curatorNote = String(form.curator_note || '');
-  const redirectRaw = String(form.redirect_to || '');
+  const redirectRaw = safeLocalPath(form.redirect_to, '');
 
   const col = await c.env.DB.prepare('SELECT id, slug, title, owner_id FROM collections WHERE id = ? LIMIT 1')
     .bind(collectionId)
@@ -422,7 +422,7 @@ socialApiRoutes.post('/collections/quick-create-add', async (c) => {
   const title = String(form.title || '').trim();
   const storyId = String(form.story_id || '').trim();
   const curatorNote = String(form.curator_note || '').trim();
-  const redirectRaw = String(form.redirect_to || '');
+  const redirectRaw = safeLocalPath(form.redirect_to, '');
 
   if (!title) {
     const fallback = redirectRaw || '/collections';
@@ -452,7 +452,7 @@ socialApiRoutes.post('/collections/:id/items', async (c) => {
   const collectionId = String(form.collection_id || c.req.param('id') || '');
   const storyId = String(form.story_id || '');
   const curatorNote = String(form.curator_note || '');
-  const redirectRaw = String(form.redirect_to || '');
+  const redirectRaw = safeLocalPath(form.redirect_to, '');
 
   const col = await c.env.DB.prepare('SELECT id, slug, title, owner_id FROM collections WHERE id = ? LIMIT 1')
     .bind(collectionId)
@@ -475,7 +475,7 @@ socialApiRoutes.post('/collections/:id/items/remove', async (c) => {
   const collectionId = c.req.param('id');
   const form = await c.req.parseBody();
   const storyId = String(form.story_id || '');
-  const redirectRaw = String(form.redirect_to || '');
+  const redirectRaw = safeLocalPath(form.redirect_to, '');
 
   const col = await c.env.DB.prepare('SELECT id, slug, title, owner_id FROM collections WHERE id = ? LIMIT 1')
     .bind(collectionId)
@@ -530,7 +530,7 @@ socialApiRoutes.post('/collections/:id/delete', async (c) => {
   if (!user) return c.redirect('/auth');
   const collectionId = c.req.param('id');
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectRaw = String(form.redirect_to || '');
+  const redirectRaw = safeLocalPath(form.redirect_to, '');
 
   const col = await c.env.DB.prepare('SELECT id, title, owner_id FROM collections WHERE id = ? LIMIT 1')
     .bind(collectionId)
@@ -588,7 +588,7 @@ socialApiRoutes.post('/admin/collections/:id/toggle-featured', async (c) => {
   }
 
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectRaw = String(form.redirect_to || '/admin#collections-manage');
+  const redirectRaw = safeLocalPath(form.redirect_to, '/admin#collections-manage');
   const toggled = await toggleCollectionFeatured(c.env.DB, c.req.param('id'));
   if (!toggled) {
     return c.redirect('/collections?msg=' + encodeURIComponent('Không tìm thấy bộ sưu tập.'));
@@ -643,7 +643,7 @@ socialApiRoutes.post('/pseuds', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const form = await c.req.parseBody();
-  const redirectRaw = String(form.redirect_to || '/studio');
+  const redirectRaw = safeLocalPath(form.redirect_to, '/studio');
   const redirectBase = redirectRaw.startsWith('/') ? redirectRaw : '/studio';
   const sep = redirectBase.includes('?') ? '&' : '?';
   try {
@@ -664,7 +664,7 @@ socialApiRoutes.post('/pseuds/:id/rename', async (c) => {
   if (!user) return c.redirect('/auth');
   const pseudId = c.req.param('id');
   const form = await c.req.parseBody();
-  const redirectRaw = String(form.redirect_to || '/profile');
+  const redirectRaw = safeLocalPath(form.redirect_to, '/profile');
   const redirectBase = redirectRaw.startsWith('/') ? redirectRaw : '/profile';
   const sep = redirectBase.includes('?') ? '&' : '?';
   try {
@@ -692,8 +692,13 @@ socialApiRoutes.post('/stories/:storyId/coauthors', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const storyId = c.req.param('storyId');
-  const allowed = await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role));
-  if (!allowed) return c.json({ error: 'Không có quyền mời đồng tác giả.' }, 403);
+  // Only the story owner (or admin) may invite coauthors — a coauthor must
+  // not be able to widen access further on their own.
+  const ownerRow = await c.env.DB.prepare('SELECT author_id FROM stories WHERE id = ? LIMIT 1')
+    .bind(storyId)
+    .first<{ author_id: string }>();
+  const allowed = Boolean(ownerRow) && (ownerRow!.author_id === user.id || isAdminRole(user.role));
+  if (!allowed) return c.json({ error: 'Chỉ chủ truyện mới mời được đồng tác giả.' }, 403);
 
   const form = await c.req.parseBody();
   const targetEmail = normalizeEmail(String(form.email || ''));
@@ -741,7 +746,7 @@ socialApiRoutes.post('/mutes', async (c) => {
     .bind(`mut-${crypto.randomUUID().slice(0, 10)}`, user.id, targetType, targetValue)
     .run();
 
-  return c.redirect(String(form.redirect_to || '/library'));
+  return c.redirect(safeLocalPath(form.redirect_to, '/library'));
 });
 
 socialApiRoutes.post('/mutes/remove', async (c) => {

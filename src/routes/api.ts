@@ -4,11 +4,12 @@ import type { AppVariables, Env, StoryRow, UserRole } from '../types';
 import {
   clearSessionCookie,
   createSessionCookie,
+  getEnvAdminEmails,
   hashPassword,
   isAdminRole,
   normalizeEmail,
-  resolveWhitelistedRole,
   upsertGoogleUser,
+  verifyChapterUnlockValue,
   verifyPassword,
 } from '../lib/auth';
 import { deletePrivateAttachmentFromR2, r2TocObjectKey, uploadImageToR2, uploadPrivateAttachmentToR2 } from '../lib/r2';
@@ -101,7 +102,7 @@ import { phase3ApiRoutes } from './phase3-api';
 import { adminApiRoutes } from './admin-api';
 import { dot5ApiRoutes } from './dot5-api';
 import { dot6ApiRoutes } from './dot6-api';
-import { isSameOriginRequest } from '../lib/dot5-schema';
+import { isSameOriginRequest, safeLocalPath } from '../lib/dot5-schema';
 import { deleteChapterAutosave, saveStoryStudioMetadata, scheduleChapterPublication } from '../lib/studio-service';
 import { getStudioHrefByWorkType, normalizeAudience, normalizeWorkType } from '../lib/vi-labels';
 import {
@@ -174,12 +175,22 @@ apiRoutes.get('/auth/google', (c) => {
     return c.redirect('/auth?error=' + encodeURIComponent('Chưa cấu hình GOOGLE_CLIENT_ID trong biến môi trường.'));
   }
   const redirectUri = `${resolveRequestOrigin(c)}/api/auth/google/callback`;
+  // OAuth state (login-CSRF protection), bound to this browser via cookie.
+  const state = crypto.randomUUID().replace(/-/g, '');
+  setCookie(c, 'omninovel_oauth_state', state, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: (c.env.APP_URL || '').startsWith('https://'),
+    path: '/',
+    maxAge: 600,
+  });
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
     scope: 'openid email profile',
     prompt: 'select_account',
+    state,
   });
   return c.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
 });
@@ -197,6 +208,10 @@ apiRoutes.get('/auth/google/callback', async (c) => {
   const code = c.req.query('code');
   if (!code || !c.env.GOOGLE_CLIENT_ID || !c.env.GOOGLE_CLIENT_SECRET) {
     return c.redirect('/auth?error=' + encodeURIComponent('Xác thực Google OAuth thất bại.'));
+  }
+  const expectedState = getCookie(c, 'omninovel_oauth_state');
+  if (!expectedState || c.req.query('state') !== expectedState) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Phiên đăng nhập Google không hợp lệ, vui lòng thử lại.'));
   }
   const redirectUri = `${resolveRequestOrigin(c)}/api/auth/google/callback`;
   const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -226,12 +241,13 @@ apiRoutes.get('/auth/google/callback', async (c) => {
   }
   const profile = (await userInfoRes.json()) as {
     email?: string;
+    email_verified?: boolean;
     sub?: string;
     name?: string;
     picture?: string;
   };
-  if (!profile.email) {
-    return c.redirect('/auth?error=' + encodeURIComponent('Tài khoản Google không cung cấp email.'));
+  if (!profile.email || profile.email_verified !== true) {
+    return c.redirect('/auth?error=' + encodeURIComponent('Email Google chưa được xác minh.'));
   }
 
   const normalizedEmail = normalizeEmail(profile.email);
@@ -328,8 +344,10 @@ apiRoutes.post('/auth/login', async (c) => {
     const baseUser = email.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 18) || 'user';
     const username = `${baseUser}_${crypto.randomUUID().slice(0, 4)}`;
     const hash = await hashPassword(password);
-    const whitelisted = await resolveWhitelistedRole(c.env, email);
-    const role: UserRole = whitelisted || 'author';
+    // Email ownership is NOT verified by password registration, so a
+    // whitelisted email must not inherit its role here (pre-hijacking).
+    // Whitelist roles are granted after verified Google/Clerk sign-in.
+    const role: UserRole = 'author';
     if (displayName) {
       if (displayName.length < 2) {
         return c.redirect('/auth?error=' + encodeURIComponent('Tên người đăng cần ít nhất 2 ký tự.'));
@@ -348,7 +366,7 @@ apiRoutes.post('/auth/login', async (c) => {
 
     await c.env.DB.prepare(
       `INSERT INTO users (id, email, username, display_name, password_hash, role, is_verified)
-       VALUES (?, ?, ?, ?, ?, ?, 1)`
+       VALUES (?, ?, ?, ?, ?, ?, 0)`
     )
       .bind(id, email, username, finalName, hash, role)
       .run();
@@ -380,7 +398,10 @@ apiRoutes.post('/auth/login', async (c) => {
         properties: { auth_method: 'email_password' },
       })
     );
-    return c.redirect(isAdminRole(role) ? '/admin' : '/');
+    const nextPath = String(form.next || '');
+    return c.redirect(
+      nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : isAdminRole(role) ? '/admin' : '/'
+    );
   }
 
   const row = await c.env.DB.prepare(
@@ -424,7 +445,10 @@ apiRoutes.post('/auth/login', async (c) => {
       properties: { auth_method: 'email_password' },
     })
   );
-  return c.redirect(isAdminRole(row.role) ? '/admin' : '/');
+  const nextPath = String(form.next || '');
+  return c.redirect(
+    nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : isAdminRole(row.role) ? '/admin' : '/'
+  );
 });
 
 apiRoutes.post('/auth/logout', async (c) => {
@@ -575,6 +599,12 @@ apiRoutes.post('/stories', async (c) => {
   }
 
   let resolvedPseudId = String(body.pseud_id || '') || null;
+  if (resolvedPseudId) {
+    const ownPseud = await c.env.DB.prepare('SELECT id FROM pseuds WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(resolvedPseudId, user.id)
+      .first();
+    if (!ownPseud) resolvedPseudId = null;
+  }
   const creatorAlias = String(body.translator_name || body.converter_name || '').trim();
   if ((workType === 'convert' || workType === 'translated') && creatorAlias.length >= 2) {
     try {
@@ -670,7 +700,7 @@ apiRoutes.post('/chapters', async (c) => {
   }
 
   if (isDraft) {
-    const redirectTo = String(body.redirect_to || '');
+    const redirectTo = safeLocalPath(body.redirect_to, '');
     return c.redirect(
       redirectTo ||
         `/studio/story/${storyId}?msg=` +
@@ -716,7 +746,7 @@ apiRoutes.post('/chapters', async (c) => {
   if (created.chapterNumber === 1) {
     runBackground(c, syncSingleStoryToPinecone(c.env, storyId));
   }
-  const redirectTo = String(body.redirect_to || '');
+  const redirectTo = safeLocalPath(body.redirect_to, '');
   return c.redirect(redirectTo || `/story/${created.storySlug}/chapter/${created.chapterNumber}`);
 });
 
@@ -755,6 +785,12 @@ apiRoutes.post('/stories/:id/update', async (c) => {
 
   const workType = normalizeWorkType(String(body.work_type || 'original'));
   let resolvedPseudId = String(body.pseud_id || '') || null;
+  if (resolvedPseudId) {
+    const ownPseud = await c.env.DB.prepare('SELECT id FROM pseuds WHERE id = ? AND user_id = ? LIMIT 1')
+      .bind(resolvedPseudId, user.id)
+      .first();
+    if (!ownPseud) resolvedPseudId = null;
+  }
   const creatorAlias = String(body.translator_name || body.converter_name || '').trim();
   if ((workType === 'convert' || workType === 'translated') && creatorAlias.length >= 2) {
     try {
@@ -832,7 +868,7 @@ apiRoutes.post('/stories/:id/delete', async (c) => {
   }
 
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const customRedirect = String(form.redirect_to || '');
+  const customRedirect = safeLocalPath(form.redirect_to, '');
   if (customRedirect) return c.redirect(customRedirect);
 
   const dest = getStudioHrefByWorkType(deleted?.workType);
@@ -1024,7 +1060,7 @@ apiRoutes.post('/reader/progress', async (c) => {
   if (
     !isOwnerOrAdmin &&
     row.password_hash &&
-    getCookie(c, `omninovel_unlock_${row.chapter_id}`) !== '1'
+    !(await verifyChapterUnlockValue(c.env, row.chapter_id, getCookie(c, `omninovel_unlock_${row.chapter_id}`)))
   ) {
     return c.json({ error: 'Chương đang khóa mật khẩu.' }, 403);
   }
@@ -1374,7 +1410,7 @@ apiRoutes.post('/chapters/:id/toggle-publish', async (c) => {
   runBackground(c, invalidateOmniRedisCache(c.env));
 
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectTo = String(form.redirect_to || '');
+  const redirectTo = safeLocalPath(form.redirect_to, '');
   return c.redirect(redirectTo || `/story/${updated.storySlug}`);
 });
 
@@ -1392,7 +1428,7 @@ apiRoutes.post('/chapters/:id/delete', async (c) => {
   if (!allowed) return c.json({ error: 'Bạn không có quyền xóa chương này.' }, 403);
 
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectTo = String(form.redirect_to || '');
+  const redirectTo = safeLocalPath(form.redirect_to, '');
 
   const deleted = await deleteChapterById(c.env, chapterId);
   if (!deleted) return c.text('Không tìm thấy chương.', 404);
@@ -1674,11 +1710,20 @@ apiRoutes.post('/admin/whitelist', async (c) => {
 
   const form = await c.req.parseBody();
   const email = normalizeEmail(String(form.email || ''));
-  const role = String(form.role || 'admin') as 'admin' | 'super_admin' | 'moderator';
+  const roleRaw = String(form.role || 'admin');
+  const role = (['admin', 'super_admin', 'moderator'].includes(roleRaw) ? roleRaw : 'admin') as
+    | 'admin'
+    | 'super_admin'
+    | 'moderator';
   const note = String(form.note || '').trim();
 
   if (!email.includes('@')) {
     return c.redirect('/admin?msg=' + encodeURIComponent('Email không hợp lệ.'));
+  }
+  // Only a super_admin may grant super_admin or touch a root admin email;
+  // otherwise a plain admin could promote themselves via the whitelist.
+  if ((role === 'super_admin' || getEnvAdminEmails(c.env).has(email)) && user.role !== 'super_admin') {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Chỉ quản trị tối cao mới cấp được quyền tối cao.'));
   }
 
   await c.env.DB.prepare(
@@ -1689,8 +1734,10 @@ apiRoutes.post('/admin/whitelist', async (c) => {
     .bind(email, role, note, user.email)
     .run();
 
-  // Immediately upgrade existing account if already registered
-  await c.env.DB.prepare("UPDATE users SET role = ?, updated_at = datetime('now') WHERE email = ?")
+  // Immediately upgrade an existing VERIFIED account if already registered.
+  await c.env.DB.prepare(
+    "UPDATE users SET role = ?, updated_at = datetime('now') WHERE email = ? AND COALESCE(is_verified, 0) = 1"
+  )
     .bind(role, email)
     .run();
 
@@ -1703,6 +1750,9 @@ apiRoutes.post('/admin/whitelist/remove', async (c) => {
 
   const form = await c.req.parseBody();
   const email = normalizeEmail(String(form.email || ''));
+  if (getEnvAdminEmails(c.env).has(email) && user.role !== 'super_admin') {
+    return c.redirect('/admin?msg=' + encodeURIComponent('Chỉ quản trị tối cao mới gỡ được quyền của email gốc.'));
+  }
   if (email === user.email) {
     return c.redirect('/admin?msg=' + encodeURIComponent('Không thể tự gỡ quyền của chính bạn.'));
   }
@@ -2378,7 +2428,7 @@ apiRoutes.post('/admin/feedback/:id/resolve', async (c) => {
   const status = (['resolved', 'dismissed', 'open', 'in_progress'].includes(statusRaw)
     ? statusRaw
     : 'resolved') as 'resolved' | 'dismissed' | 'open' | 'in_progress';
-  const redirectTo = String(body.redirect_to || '/admin#feedback-center');
+  const redirectTo = safeLocalPath(body.redirect_to, '/admin#feedback-center');
 
   await resolveFeedbackTicket(c.env.DB, {
     id,
@@ -2403,6 +2453,7 @@ function getOrCreateChatGuestKey(c: Context<{ Bindings: Env; Variables: AppVaria
       path: '/',
       httpOnly: true,
       sameSite: 'Lax',
+      secure: (c.env.APP_URL || '').startsWith('https://'),
       maxAge: 60 * 60 * 24 * 180,
     });
   }
@@ -2649,6 +2700,13 @@ apiRoutes.post('/admin/trollbox/clear', async (c) => {
 
 // --- VIETNAMESE TTS AUDIO PROXY (GUARANTEED VIETNAMESE VOICE ON ALL BROWSERS) ---
 apiRoutes.get('/tts', async (c) => {
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'tts_proxy',
+    actor: c.req.header('cf-connecting-ip') || 'anon',
+    limit: 240,
+    windowSeconds: 600,
+  });
+  if (!rl.allowed) return c.json({ error: 'Bạn nghe đọc quá nhanh, vui lòng đợi ít phút.' }, 429);
   const raw = String(c.req.query('q') || '').replace(/\s+/g, ' ').trim();
   if (!raw) {
     return c.json({ error: 'Thiếu nội dung cần đọc.' }, 400);

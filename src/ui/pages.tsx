@@ -3848,7 +3848,7 @@ export const ReaderPage: FC<{
   viewConfig,
   nominationStatus = null,
   canManage = false,
-  r2CdnUrl = 'https://cdn.thegioimoiomninovel.id.vn',
+  r2CdnUrl = '',
   serverProgress = null,
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
@@ -4688,7 +4688,7 @@ export const ReaderPage: FC<{
 const STORY_ID = ${JSON.stringify(story.id)};
 let CHAPTER_ID = ${JSON.stringify(chapter.id)};
 const TOTAL_CHAPTERS = ${Number(totalChapters) || 1};
-const R2_CDN_URL = ${JSON.stringify((r2CdnUrl || 'https://cdn.thegioimoiomninovel.id.vn').replace(/\/+$/, ''))};
+const R2_CDN_URL = ${JSON.stringify((r2CdnUrl || '').replace(/\/+$/, ''))};
 const STORY_VER = ${JSON.stringify(`${story.chapter_count || 0}-${(story.updated_at || '').replace(/[^0-9]/g, '')}`)};
 const IS_LOGGED_IN = ${user ? 'true' : 'false'};
 const SERVER_PROGRESS = ${JSON.stringify(serverProgress)};
@@ -5472,8 +5472,8 @@ function renderClientComment(c, isReply) {
   const spoiler = c.is_spoiler ? ' style="filter:blur(5px);cursor:pointer;" title="Bấm để hiện spoiler" onclick="this.style.filter=\\'none\\'"' : '';
   const likeCount = Number(c.likes_count || 0);
   const actions = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">' +
-    '<button type="button" class="btn btn-sm" onclick="toggleCommentLike(\\'' + c.id + '\\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
-    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportCommentClient(\\'' + c.id + '\\')">Báo cáo</button>' : '') +
+    '<button type="button" class="btn btn-sm" onclick="toggleOmniCommentLike(\\'' + c.id + '\\', this)">' + (c.viewer_liked ? '♥' : '♡') + ' <span>' + likeCount + '</span></button>' +
+    (IS_LOGGED_IN ? '<button type="button" class="btn btn-sm" onclick="reportOmniComment(\\'' + c.id + '\\')">Báo cáo</button>' : '') +
     '</div>';
   return '<div class="comment-item' + (isReply ? ' comment-reply' : '') + '" style="margin-top:6px;"><div style="display:flex;justify-content:space-between;gap:8px;"><strong>' +
     escapeHtmlClient(c.author_name) + (c.is_private ? ' 🔒' : '') + (c.is_spoiler ? ' <span class="pill">Spoiler</span>' : '') +
@@ -7479,7 +7479,8 @@ export const AuthPage: FC<{
   clerkConfig?: ResolvedClerkConfig;
   error?: string;
   message?: string;
-}> = ({ user, googleEnabled, allowDevAuth, clerkConfig, error, message }) => {
+  nextPath?: string;
+}> = ({ user, googleEnabled, allowDevAuth, clerkConfig, error, message, nextPath }) => {
   const clerkActive = Boolean(clerkConfig?.isReady);
   const showLegacy = !clerkActive || Boolean(clerkConfig?.keepLegacyForm);
   const googleBtnInner = (
@@ -8190,6 +8191,7 @@ export const AuthPage: FC<{
                 onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='⏳ Đang đăng nhập...';}"
               >
                 <input type="hidden" name="mode" value="login" />
+                {nextPath && <input type="hidden" name="next" value={nextPath} />}
                 <div class="auth-field">
                   <label class="auth-label" for="login-email">
                     <span>Địa chỉ Email</span>
@@ -8256,6 +8258,7 @@ export const AuthPage: FC<{
                 onsubmit="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='⏳ Đang tạo tài khoản...';}"
               >
                 <input type="hidden" name="mode" value="register" />
+                {nextPath && <input type="hidden" name="next" value={nextPath} />}
                 <div class="auth-field">
                   <label class="auth-label" for="reg-name">
                     <span>Tên hiển thị / Bút danh</span>

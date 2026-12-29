@@ -20,6 +20,7 @@ import {
 } from '../lib/admin-service';
 import { canEditStory } from '../lib/social-service';
 import { getAuthorAnalytics } from '../lib/advanced-service';
+import { safeLocalPath } from '../lib/dot5-schema';
 
 export const adminApiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -64,7 +65,7 @@ function wantsJson(c: Ctx, body?: Record<string, unknown>): boolean {
 }
 
 function respond(c: Ctx, body: Record<string, unknown>, payload: Record<string, unknown>, status = 200) {
-  const redirectTo = String(body.redirect_to || '');
+  const redirectTo = safeLocalPath(body.redirect_to, '');
   if (!wantsJson(c, body) && (redirectTo.startsWith('/admin') || redirectTo.startsWith('/studio') || redirectTo.startsWith('/analytics'))) {
     const url = new URL(redirectTo, new URL(c.req.url).origin);
     const msg = String(payload.message || (payload.ok === false ? 'Thao tác chưa hoàn tất.' : 'Đã xử lý.'));

@@ -13,7 +13,9 @@ export interface UploadedMedia {
 }
 
 export function getR2CdnBaseUrl(env?: Pick<Env, 'R2_CDN_URL'> | null): string {
-  const raw = (env?.R2_CDN_URL || DEFAULT_R2_CDN_URL).trim();
+  // An explicitly empty R2_CDN_URL means "no CDN" (e.g. staging) and must be
+  // respected; only fall back to the production CDN when unset entirely.
+  const raw = (env && typeof env.R2_CDN_URL === 'string' ? env.R2_CDN_URL : DEFAULT_R2_CDN_URL).trim();
   return raw.replace(/\/+$/, '');
 }
 
@@ -24,10 +26,11 @@ export function buildR2CdnUrl(
 ): string {
   const cleanKey = key.replace(/^\/+/, '');
   const base = getR2CdnBaseUrl(env);
+  const path = base ? `${base}/${cleanKey}` : `/media/${cleanKey}`;
   if (version !== undefined && version !== null && String(version).length > 0) {
-    return `${base}/${cleanKey}?v=${encodeURIComponent(String(version))}`;
+    return `${path}?v=${encodeURIComponent(String(version))}`;
   }
-  return `${base}/${cleanKey}`;
+  return path;
 }
 
 export function r2PackObjectKey(storyId: string, packIndex: number): string {

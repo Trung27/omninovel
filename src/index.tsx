@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import type { AppVariables, CategoryItem, CollectionRow, Env, SeriesRow, StoryRow, TagRow } from './types';
-import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole } from './lib/auth';
+import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole, verifyChapterUnlockValue } from './lib/auth';
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
 import {
   ensureChallengeVotingSchemaOnce,
@@ -123,7 +123,7 @@ import { expireImportJobs, getImportJob } from './lib/import-service';
 import { getTtsPreferences } from './lib/reader-service';
 import { getChapterAutosave, getStoryCategoryIds, listGlossaryTerms, listTagSuggestions, processScheduledPublications } from './lib/studio-service';
 import { getReporterFeedbackTicket, listReporterFeedbackTickets } from './lib/support-service';
-import { ensureDot5Schema } from './lib/dot5-schema';
+import { ensureDot5Schema, isSameOriginRequest } from './lib/dot5-schema';
 import {
   getFeedbackTicketById,
   getSiteAnnouncement,
@@ -174,6 +174,33 @@ app.use('*', async (c, next) => {
   await next();
   if (!c.res) return;
   const headers = new Headers(c.res.headers);
+  // Security headers on every response. CSP is intentionally limited to
+  // framing/object/base restrictions that cannot break the inline-script UI.
+  if (!headers.has('X-Content-Type-Options')) headers.set('X-Content-Type-Options', 'nosniff');
+  if (!headers.has('Referrer-Policy')) headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (!headers.has('X-Frame-Options')) headers.set('X-Frame-Options', 'SAMEORIGIN');
+  if (!headers.has('Content-Security-Policy')) {
+    headers.set('Content-Security-Policy', "frame-ancestors 'self'; object-src 'none'; base-uri 'self'");
+  }
+  if (!headers.has('Permissions-Policy')) {
+    headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  }
+  if ((c.env.APP_URL || '').startsWith('https://') && !headers.has('Strict-Transport-Security')) {
+    headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  // Open-redirect guard: many form handlers echo a user-supplied redirect_to.
+  // Only same-host redirects (and the Google OAuth entry point) may leave.
+  const location = headers.get('Location');
+  if (location && c.res.status >= 300 && c.res.status < 400) {
+    try {
+      const target = new URL(location, new URL(c.req.url).origin);
+      const sameHost = target.host === new URL(c.req.url).host;
+      const allowedExternal = target.protocol === 'https:' && target.hostname === 'accounts.google.com';
+      if (!sameHost && !allowedExternal) headers.set('Location', '/');
+    } catch {
+      headers.set('Location', '/');
+    }
+  }
   if (isNoIndexSite(c.env)) headers.set('X-Robots-Tag', 'noindex, nofollow');
   // Signed-in/private pages (studio forms especially) must never be served
   // from a stale browser cache after a deploy.
@@ -194,6 +221,17 @@ app.use('*', async (c, next) => {
     statusText: c.res.statusText,
     headers,
   });
+});
+
+// CSRF guard: every state-changing API call must be same-origin. Browsers
+// always send Origin on cross-site POSTs, so this blocks forged form posts
+// even where individual handlers forgot the check. SameSite=Lax session
+// cookies remain as a second layer.
+app.use('/api/*', async (c, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method) && !isSameOriginRequest(c.req)) {
+    return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  }
+  await next();
 });
 
 // Guest Edge HTML Cache (180s Edge TTL for unauthenticated public pages -> ~0 D1 reads & ~0ms CPU)
@@ -221,7 +259,7 @@ app.use('*', async (c, next) => {
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
-        urlObj.searchParams.set('__guest_edge_v7', ageOk);
+        urlObj.searchParams.set('__guest_edge_v8', ageOk);
         const cacheKey = new Request(urlObj.toString(), { method: 'GET' });
 
         const cached = await cache.match(cacheKey).catch(() => undefined);
@@ -288,6 +326,22 @@ app.use('*', async (c, next) => {
     } catch {}
   }
   await next();
+});
+
+app.notFound((c) => {
+  if (c.req.path.startsWith('/api/')) {
+    return c.json({ error: 'Không tìm thấy tài nguyên.' }, 404);
+  }
+  return c.html(
+    '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8" />' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1" />' +
+      '<meta name="robots" content="noindex" /><title>Không tìm thấy trang — Thế Giới Mới</title></head>' +
+      '<body style="font-family:system-ui,sans-serif;background:#071014;color:#e8eef2;display:grid;place-items:center;min-height:100dvh;margin:0;padding:24px;text-align:center;">' +
+      '<main><h1 style="font-size:2rem;margin:0 0 12px;">Không tìm thấy trang</h1>' +
+      '<p style="opacity:.8;">Trang bạn tìm có thể đã bị xóa, đổi địa chỉ hoặc tạm ẩn.</p>' +
+      '<p><a href="/" style="color:#e5b869;">Về trang chủ</a> · <a href="/browse" style="color:#e5b869;">Kho truyện</a> · <a href="/ranking" style="color:#e5b869;">Xếp hạng</a></p></main></body></html>',
+    404
+  );
 });
 
 // Global Server Exception Handler -> Non-blocking Sentry + D1 Error Logs
@@ -564,7 +618,7 @@ app.get('/manifest.webmanifest', (c) => c.json({
 
 app.get('/icons/:file', async (c) => {
   const iconFile = c.req.param('file');
-  const size = iconFile === 'icon-512.png' || iconFile === 'icon-maskable-512.png' ? 512 : iconFile === 'icon-192.png' ? 192 : 0;
+  const size = iconFile === 'icon-512.png' || iconFile === 'icon-maskable-512.png' ? 512 : iconFile === 'icon-192.png' ? 192 : iconFile === 'icon-180.png' ? 180 : 0;
   if (!size) return c.text('Không tìm thấy biểu tượng.', 404);
   const assets = (c.env as Env & { ASSETS?: { fetch: (req: Request) => Promise<Response> } }).ASSETS;
   if (assets) {
@@ -1302,7 +1356,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       />
     );
   }
-  if (!isOwnerOrAdmin && chapter.password_hash && getCookie(c, `omninovel_unlock_${chapter.id}`) !== '1') {
+  if (!isOwnerOrAdmin && chapter.password_hash && !(await verifyChapterUnlockValue(c.env, chapter.id, getCookie(c, `omninovel_unlock_${chapter.id}`)))) {
     return c.html(
       <ContentGatePage
         user={user}
@@ -1733,11 +1787,18 @@ const renderAuthHandler = async (c: any) => {
       clerkConfig={clerkConfig}
       error={c.req.query('error')}
       message={c.req.query('msg')}
+      nextPath={(() => {
+        const next = c.req.query('next') || '';
+        return next.startsWith('/') && !next.startsWith('//') ? next : undefined;
+      })()}
     />
   );
 };
 app.get('/auth', renderAuthHandler);
 app.get('/auth/*', renderAuthHandler);
+// Habitual URLs people type/bookmark; the real auth page is /auth.
+app.get('/login', (c) => c.redirect('/auth' + (c.req.query('next') ? '?next=' + encodeURIComponent(c.req.query('next')!) : ''), 301));
+app.get('/register', (c) => c.redirect('/auth?mode=register', 301));
 
 app.get('/forgot-password', (c) => {
   const user = c.get('user');

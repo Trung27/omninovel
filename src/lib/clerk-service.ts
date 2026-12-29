@@ -284,7 +284,7 @@ export async function verifyClerkSessionToken(
   if (!payload.sub) {
     throw new Error('Token Clerk thiếu định danh người dùng (sub).');
   }
-  if (typeof payload.exp === 'number' && payload.exp + 60 < nowSec) {
+  if (typeof payload.exp !== 'number' || payload.exp + 60 < nowSec) {
     throw new Error('Phiên đăng nhập Clerk đã hết hạn, vui lòng thử lại.');
   }
   if (typeof payload.nbf === 'number' && payload.nbf - 60 > nowSec) {

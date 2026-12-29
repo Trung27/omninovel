@@ -283,7 +283,8 @@ export const ProfilePage: FC<{
           Bạn có thể đặt mật khẩu để đăng nhập bằng Email &amp; Mật khẩu song song với đăng nhập Google Gmail.
         </p>
         <form action="/api/profile/password" method="post" class="grid" style="gap:10px;margin-bottom:20px;">
-          <input class="input" type="password" name="new_password" required minlength={6} placeholder="Mật khẩu mới (tối thiểu 6 ký tự)" />
+          <input class="input" type="password" name="current_password" autocomplete="current-password" placeholder="Mật khẩu hiện tại (để trống nếu chưa đặt mật khẩu)" />
+          <input class="input" type="password" name="new_password" required minlength={6} autocomplete="new-password" placeholder="Mật khẩu mới (tối thiểu 6 ký tự)" />
           <input class="input" type="password" name="confirm_password" required minlength={6} placeholder="Nhập lại mật khẩu mới" />
           <button type="submit" class="btn">Cập nhật mật khẩu</button>
         </form>

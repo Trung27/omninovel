@@ -2080,16 +2080,3 @@ export async function getStoryChapters(db: D1Database, storyId: string): Promise
     .all<ChapterRow>();
   return res.results || [];
 }
-
-export async function getStoryAllChapters(db: D1Database, storyId: string): Promise<ChapterRow[]> {
-  const res = await db
-    .prepare(
-      `SELECT ${CHAPTER_LIST_COLUMNS}
-       FROM chapters
-       WHERE story_id = ?
-       ORDER BY chapter_number ASC`
-    )
-    .bind(storyId)
-    .all<ChapterRow>();
-  return res.results || [];
-}

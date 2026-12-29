@@ -2739,7 +2739,8 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         {preloadImage ? <link rel="preload" as="image" href={preloadImage} fetchpriority="high" /> : null}
         <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=3" />
         <link rel="alternate icon" href="/favicon.ico?v=3" />
-        <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-192.png" />
+        <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png" />
+        <link rel="preconnect" href="https://cdn.thegioimoiomninovel.id.vn" crossorigin="" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="" />
         <link

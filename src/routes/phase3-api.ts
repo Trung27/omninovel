@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppVariables, Env, StoryRow } from '../types';
-import { hashPassword, isAdminRole, verifyPassword } from '../lib/auth';
+import { createChapterUnlockValue, createSessionCookie, hashPassword, isAdminRole, verifyChapterUnlockValue, verifyPassword } from '../lib/auth';
 import { uploadImageToR2 } from '../lib/r2';
 import {
   buildStoryHtml,
@@ -31,7 +31,7 @@ import {
 import { sendAdminReportEmailIfEnabled } from '../lib/email-service';
 import { checkUpstashRateLimit, invalidateOmniRedisCache } from '../lib/upstash-service';
 import { deleteStoryFromPinecone } from '../lib/pinecone-service';
-import { isSameOriginRequest } from '../lib/dot5-schema';
+import { isSameOriginRequest, safeLocalPath } from '../lib/dot5-schema';
 import { createImportPreview } from '../lib/import-service';
 import { buildAuthorizedEpub, sha256Hex } from '../lib/dot6-service';
 
@@ -50,8 +50,12 @@ phase3ApiRoutes.get('/stories/:slug/export/epub', async (c) => {
   if (!story) return c.text('Không tìm thấy truyện.', 404);
   const unlockedChapterIds = new Set<string>();
   for (const part of String(c.req.header('cookie') || '').split(';')) {
-    const match = part.trim().match(/^omninovel_unlock_([^=]+)=1$/);
-    if (match) unlockedChapterIds.add(decodeURIComponent(match[1]));
+    const match = part.trim().match(/^omninovel_unlock_([^=]+)=(.+)$/);
+    if (!match) continue;
+    const cid = decodeURIComponent(match[1]);
+    if (await verifyChapterUnlockValue(c.env, cid, decodeURIComponent(match[2]))) {
+      unlockedChapterIds.add(cid);
+    }
   }
   const actorKey = user ? `u:${user.id}` : `ip:${(await sha256Hex(c.req.header('cf-connecting-ip') || 'guest')).slice(0, 24)}`;
   try {
@@ -167,17 +171,27 @@ phase3ApiRoutes.post('/age-gate/accept', async (c) => {
   setCookie(c, 'omninovel_age_ok', '1', {
     httpOnly: true,
     sameSite: 'Lax',
+    secure: (c.env.APP_URL || '').startsWith('https://'),
     path: '/',
     maxAge: 60 * 60 * 24 * 30,
   });
-  return c.redirect(String(form.redirect_to || '/'));
+  return c.redirect(safeLocalPath(form.redirect_to, '/'));
 });
 
 phase3ApiRoutes.post('/chapters/:id/unlock', async (c) => {
   const chapterId = c.req.param('id');
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'chapter_unlock',
+    actor: `${c.req.header('cf-connecting-ip') || 'anon'}:${chapterId}`,
+    limit: 10,
+    windowSeconds: 600,
+  });
+  if (!rl.allowed) {
+    return c.text(`Bạn thử mật khẩu quá nhiều lần. Vui lòng đợi ${rl.retryAfterSeconds} giây.`, 429);
+  }
   const form = await c.req.parseBody();
   const password = String(form.password || '');
-  const redirectTo = String(form.redirect_to || '/');
+  const redirectTo = safeLocalPath(form.redirect_to, '/');
 
   const row = await c.env.DB.prepare('SELECT password_hash FROM chapters WHERE id = ? LIMIT 1')
     .bind(chapterId)
@@ -190,9 +204,10 @@ phase3ApiRoutes.post('/chapters/:id/unlock', async (c) => {
     return c.redirect(redirectTo + '?gate_err=' + encodeURIComponent('Mật khẩu chương không đúng.'));
   }
 
-  setCookie(c, `omninovel_unlock_${chapterId}`, '1', {
+  setCookie(c, `omninovel_unlock_${chapterId}`, await createChapterUnlockValue(c.env, chapterId), {
     httpOnly: true,
     sameSite: 'Lax',
+    secure: (c.env.APP_URL || '').startsWith('https://'),
     path: '/',
     maxAge: 60 * 60 * 24 * 7,
   });
@@ -206,7 +221,7 @@ phase3ApiRoutes.post('/challenges', async (c) => {
   const form = await c.req.parseBody();
   const title = String(form.title || '').trim();
   const prompt = String(form.prompt || '').trim();
-  const redirectTo = String(form.redirect_to || '/challenges');
+  const redirectTo = safeLocalPath(form.redirect_to, '/challenges');
   if (!title || !prompt) return c.redirect(redirectTo);
 
   await createChallenge(c.env.DB, {
@@ -329,7 +344,7 @@ phase3ApiRoutes.post('/challenges/:id/update', async (c) => {
   if (!user) return c.redirect('/auth');
   const challengeId = c.req.param('id');
   const form = await c.req.parseBody();
-  const redirectTo = String(form.redirect_to || '/challenges');
+  const redirectTo = safeLocalPath(form.redirect_to, '/challenges');
 
   const ch = await c.env.DB.prepare('SELECT id, title, creator_id FROM challenges WHERE id = ? LIMIT 1')
     .bind(challengeId)
@@ -374,7 +389,7 @@ phase3ApiRoutes.post('/challenges/:id/toggle', async (c) => {
   if (!user) return c.redirect('/auth');
   const challengeId = c.req.param('id');
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectTo = String(form.redirect_to || '/challenges');
+  const redirectTo = safeLocalPath(form.redirect_to, '/challenges');
 
   const ch = await c.env.DB.prepare('SELECT id, title, creator_id, is_open FROM challenges WHERE id = ? LIMIT 1')
     .bind(challengeId)
@@ -409,7 +424,7 @@ phase3ApiRoutes.post('/challenges/:id/delete', async (c) => {
   if (!user) return c.redirect('/auth');
   const challengeId = c.req.param('id');
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectTo = String(form.redirect_to || '/challenges');
+  const redirectTo = safeLocalPath(form.redirect_to, '/challenges');
 
   const ch = await c.env.DB.prepare('SELECT id, title, creator_id FROM challenges WHERE id = ? LIMIT 1')
     .bind(challengeId)
@@ -436,7 +451,7 @@ phase3ApiRoutes.post('/challenges/:id/entries/:storyId/remove', async (c) => {
   const challengeId = c.req.param('id');
   const storyId = c.req.param('storyId');
   const form = await c.req.parseBody().catch(() => ({} as Record<string, unknown>));
-  const redirectTo = String(form.redirect_to || '/challenges');
+  const redirectTo = safeLocalPath(form.redirect_to, '/challenges');
 
   const [ch, entry] = await Promise.all([
     c.env.DB.prepare('SELECT id, title, creator_id FROM challenges WHERE id = ? LIMIT 1')
@@ -465,11 +480,20 @@ phase3ApiRoutes.post('/challenges/:id/entries/:storyId/remove', async (c) => {
 // --- REPORTS & DMCA MODERATION ---
 phase3ApiRoutes.post('/reports', async (c) => {
   const user = c.get('user');
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'submit_report',
+    actor: user?.id || c.req.header('cf-connecting-ip') || 'guest',
+    limit: 10,
+    windowSeconds: 3600,
+  });
+  if (!rl.allowed) return c.text('Bạn gửi báo cáo quá nhanh. Vui lòng thử lại sau.', 429);
   const form = await c.req.parseBody();
-  const targetType = String(form.target_type || 'story');
-  const targetId = String(form.target_id || '');
-  const reason = String(form.reason || '').trim();
-  const redirectTo = String(form.redirect_to || '/');
+  const targetType = ['story', 'chapter', 'comment', 'user'].includes(String(form.target_type || 'story'))
+    ? String(form.target_type || 'story')
+    : 'story';
+  const targetId = String(form.target_id || '').slice(0, 120);
+  const reason = String(form.reason || '').trim().slice(0, 2000);
+  const redirectTo = safeLocalPath(form.redirect_to, '/');
 
   if (targetId && reason.length >= 5) {
     await c.env.DB.prepare(
@@ -579,7 +603,7 @@ phase3ApiRoutes.post('/admin/stories/:id/remove-cover', async (c) => {
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const id = c.req.param('id');
   const form = await c.req.parseBody();
-  const redirectTo = String(form.redirect_to || '/admin');
+  const redirectTo = safeLocalPath(form.redirect_to, '/admin');
 
   const story = await c.env.DB.prepare('SELECT id, title, cover_r2_key FROM stories WHERE id = ? LIMIT 1')
     .bind(id)
@@ -645,7 +669,7 @@ phase3ApiRoutes.post('/admin/stories/:id/toggle-featured', async (c) => {
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const id = c.req.param('id');
   const form = await c.req.parseBody();
-  const redirectTo = String(form.redirect_to || '/admin');
+  const redirectTo = safeLocalPath(form.redirect_to, '/admin');
 
   await c.env.DB.prepare(
     "UPDATE stories SET is_featured = CASE WHEN is_featured = 1 THEN 0 ELSE 1 END, updated_at = datetime('now') WHERE id = ?"
@@ -734,6 +758,7 @@ phase3ApiRoutes.post('/profile/password', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
   const form = await c.req.parseBody();
+  const currentPw = String(form.current_password || '');
   const nextPw = String(form.new_password || '');
   const confirmPw = String(form.confirm_password || '');
 
@@ -741,17 +766,39 @@ phase3ApiRoutes.post('/profile/password', async (c) => {
     return c.redirect('/profile?err=' + encodeURIComponent('Mật khẩu mới phải từ 6 ký tự và trùng khớp nhau.'));
   }
 
+  // Changing an existing password requires proving the current one, and all
+  // other sessions are revoked via session_version (same as /settings/password).
+  const row = await c.env.DB.prepare('SELECT password_hash FROM users WHERE id = ? LIMIT 1')
+    .bind(user.id)
+    .first<{ password_hash: string | null }>();
+  if (row?.password_hash && !(await verifyPassword(currentPw, row.password_hash))) {
+    return c.redirect('/profile?err=' + encodeURIComponent('Mật khẩu hiện tại không đúng.'));
+  }
+
   const hashed = await hashPassword(nextPw);
-  await c.env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?")
+  await c.env.DB.prepare(
+    "UPDATE users SET password_hash = ?, session_version = COALESCE(session_version, 1) + 1, updated_at = datetime('now') WHERE id = ?"
+  )
     .bind(hashed, user.id)
     .run();
 
-  return c.redirect('/profile?msg=' + encodeURIComponent('Đã cập nhật mật khẩu thành công!'));
+  const fresh = await c.env.DB.prepare('SELECT COALESCE(session_version, 1) AS v FROM users WHERE id = ? LIMIT 1')
+    .bind(user.id)
+    .first<{ v: number }>();
+  await createSessionCookie(c, { ...user, session_version: fresh?.v });
+  return c.redirect('/profile?msg=' + encodeURIComponent('Đã cập nhật mật khẩu và thu hồi các phiên đăng nhập cũ.'));
 });
 
 
 // --- SEARCH SUGGESTIONS (public allowlist, Vietnamese diacritic-insensitive) ---
 phase3ApiRoutes.get('/search/suggestions', async (c) => {
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'search_suggestions',
+    actor: c.req.header('cf-connecting-ip') || 'anon',
+    limit: 120,
+    windowSeconds: 60,
+  });
+  if (!rl.allowed) return c.json({ query: '', stories: [], authors: [] }, 429);
   const query = String(c.req.query('q') || c.req.query('keyword') || '').trim().slice(0, 120);
   if (query.length < 2) return c.json({ query, stories: [], authors: [] });
   const limit = Math.min(Math.max(Number(c.req.query('limit')) || 8, 1), 12);

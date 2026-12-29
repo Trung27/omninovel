@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { setCookie } from 'hono/cookie';
 import type { AppVariables, Env } from '../types';
 import { createSessionCookie, isAdminRole, isStaffRole } from '../lib/auth';
-import { ensureDot5Schema, isSameOriginRequest } from '../lib/dot5-schema';
+import { ensureDot5Schema, isSameOriginRequest, safeLocalPath } from '../lib/dot5-schema';
 import {
   cancelAccountDeletion,
   changeOwnPassword,
@@ -588,7 +588,7 @@ dot5ApiRoutes.post('/studio/glossary', async (c) => {
       note: String(payload.note || ''),
     });
     if ((c.req.header('content-type') || '').includes('application/json')) return c.json({ term });
-    return c.redirect(String(payload.redirect_to || '/convert-studio#glossary'));
+    return c.redirect(safeLocalPath((payload as any).redirect_to, '/convert-studio#glossary'));
   } catch (error) {
     if ((c.req.header('content-type') || '').includes('application/json')) {
       return errorResponse(c, error, 'Không thể lưu thuật ngữ.');
@@ -606,7 +606,7 @@ dot5ApiRoutes.post('/studio/glossary/:id/delete', async (c) => {
   if (!user) return c.redirect('/auth');
   await deleteGlossaryTerm(c.env.DB, user.id, c.req.param('id'));
   const payload = await readPayload(c).catch(() => ({}));
-  return c.redirect(String((payload as any).redirect_to || '/convert-studio#glossary'));
+  return c.redirect(safeLocalPath((payload as any).redirect_to, '/convert-studio#glossary'));
 });
 
 function parseCategoryIds(value: unknown): string[] {

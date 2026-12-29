@@ -977,7 +977,7 @@ export const EditChapterPage: FC<{
           __html: `
 const CHAPTER_ID_FOR_AUTOSAVE = ${JSON.stringify(chapter.id)};
 const STORY_ID_FOR_AUTOSAVE = ${JSON.stringify(story.id)};
-const SERVER_AUTOSAVE_JSON = ${JSON.stringify(autosaveDraft)};
+const SERVER_AUTOSAVE_JSON = ${JSON.stringify(autosaveDraft).replace(/</g, '\\u003c')};
 function updateEditChWordMeter(txt) {
   var el = document.getElementById('edit-ch-word-meter');
   if (!el) return;
@@ -1001,6 +1001,134 @@ function updateEditChWordMeter(txt) {
 (function(){
   var ta = document.getElementById('edit-ch-textarea');
   if (ta) updateEditChWordMeter(ta.value);
+})();
+// --- Chapter editor tools: autosave / preview / image / duplicate check ---
+// These handlers are referenced by the form controls above; they call the
+// existing /api/studio/* endpoints.
+var autosaveTimer = null;
+function chapterField(id) { return document.getElementById(id); }
+function setAutosaveStatus(text) {
+  var el = chapterField('chapter-autosave-status');
+  if (el) el.textContent = text;
+}
+window.scheduleChapterAutosave = function() {
+  setAutosaveStatus('Đang chờ lưu nháp…');
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(function() {
+    var payload = {
+      draft_key: 'chapter:' + CHAPTER_ID_FOR_AUTOSAVE,
+      story_id: STORY_ID_FOR_AUTOSAVE,
+      chapter_id: CHAPTER_ID_FOR_AUTOSAVE,
+      title: chapterField('edit-ch-title') ? chapterField('edit-ch-title').value : '',
+      content_md: chapterField('edit-ch-textarea') ? chapterField('edit-ch-textarea').value : '',
+      author_note_top: chapterField('edit-note-top') ? chapterField('edit-note-top').value : '',
+      author_note_bottom: chapterField('edit-note-bottom') ? chapterField('edit-note-bottom').value : ''
+    };
+    fetch('/api/studio/autosave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function(res) {
+      setAutosaveStatus(res.ok ? 'Đã lưu nháp tự động lúc ' + new Date().toLocaleTimeString('vi-VN') : 'Không lưu được nháp tự động.');
+    }).catch(function() { setAutosaveStatus('Không lưu được nháp tự động (mất mạng).'); });
+  }, 1500);
+};
+window.restoreChapterAutosave = function() {
+  var draft = SERVER_AUTOSAVE_JSON;
+  if (!draft) return;
+  if (chapterField('edit-ch-title') && draft.title) chapterField('edit-ch-title').value = draft.title;
+  if (chapterField('edit-ch-textarea') && draft.content_md) {
+    chapterField('edit-ch-textarea').value = draft.content_md;
+    updateEditChWordMeter(draft.content_md);
+  }
+  if (chapterField('edit-note-top')) chapterField('edit-note-top').value = draft.author_note_top || '';
+  if (chapterField('edit-note-bottom')) chapterField('edit-note-bottom').value = draft.author_note_bottom || '';
+  var banner = chapterField('chapter-autosave-banner');
+  if (banner) banner.style.display = 'none';
+  setAutosaveStatus('Đã khôi phục bản nháp tự động.');
+  window.renderChapterPreview();
+};
+window.discardChapterAutosave = function() {
+  fetch('/api/studio/autosave/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ draft_key: 'chapter:' + CHAPTER_ID_FOR_AUTOSAVE })
+  }).catch(function() {});
+  var banner = chapterField('chapter-autosave-banner');
+  if (banner) banner.style.display = 'none';
+  setAutosaveStatus('Đã bỏ bản nháp tự động.');
+};
+window.renderChapterPreview = function() {
+  var box = chapterField('chapter-preview');
+  var ta = chapterField('edit-ch-textarea');
+  if (!box || !ta) return;
+  var esc = function(t) {
+    return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  };
+  var html = esc(ta.value)
+    .replace(/!\\[([^\\]]*)\\]\\((https:[^)\\s]+)\\)/g, '<img alt="$1" src="$2" style="max-width:100%;height:auto;" />')
+    .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+    .replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
+  box.innerHTML = html.split(/\\n\\s*\\n/).map(function(par) {
+    return '<p>' + par.replace(/\\n/g, '<br />') + '</p>';
+  }).join('');
+};
+window.uploadChapterImage = function(input) {
+  var file = input && input.files && input.files[0];
+  if (!file) return;
+  var form = new FormData();
+  form.append('image', file);
+  form.append('story_id', STORY_ID_FOR_AUTOSAVE);
+  setAutosaveStatus('Đang tải ảnh lên…');
+  fetch('/api/studio/chapter-image', { method: 'POST', body: form })
+    .then(function(res) { return res.json().then(function(data) { return { ok: res.ok, data: data }; }); })
+    .then(function(out) {
+      if (!out.ok) { setAutosaveStatus(out.data.error || 'Không tải được ảnh.'); return; }
+      var ta = chapterField('edit-ch-textarea');
+      if (ta) {
+        var nl = String.fromCharCode(10); var insert = nl + nl + (out.data.markdown || ('![Ảnh minh họa](' + out.data.url + ')')) + nl + nl;
+        var start = ta.selectionStart || ta.value.length;
+        ta.value = ta.value.slice(0, start) + insert + ta.value.slice(start);
+        updateEditChWordMeter(ta.value);
+        window.scheduleChapterAutosave();
+        window.renderChapterPreview();
+      }
+      setAutosaveStatus('Đã chèn ảnh vào chương.');
+    })
+    .catch(function() { setAutosaveStatus('Không tải được ảnh (mất mạng).'); })
+    .finally(function() { input.value = ''; });
+};
+window.checkChapterDuplicate = function() {
+  var out = chapterField('chapter-duplicate-result');
+  if (out) out.textContent = 'Đang kiểm tra…';
+  fetch('/api/studio/chapter-duplicate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      story_id: STORY_ID_FOR_AUTOSAVE,
+      chapter_id: CHAPTER_ID_FOR_AUTOSAVE,
+      title: chapterField('edit-ch-title') ? chapterField('edit-ch-title').value : '',
+      content_md: chapterField('edit-ch-textarea') ? chapterField('edit-ch-textarea').value : ''
+    })
+  }).then(function(res) { return res.json(); }).then(function(data) {
+    if (!out) return;
+    var dup = (data.duplicates || []).length;
+    var same = (data.sameTitle || []).length;
+    out.textContent = dup || same
+      ? 'Cảnh báo: ' + dup + ' chương trùng nội dung, ' + same + ' chương trùng tiêu đề.'
+      : 'Không trùng nội dung hay tiêu đề với chương khác.';
+  }).catch(function() { if (out) out.textContent = 'Không kiểm tra được (mất mạng).'; });
+};
+(function() {
+  var draft = SERVER_AUTOSAVE_JSON;
+  var ta = chapterField('edit-ch-textarea');
+  if (draft && draft.content_md && ta && draft.content_md !== ta.value) {
+    var banner = chapterField('chapter-autosave-banner');
+    var time = chapterField('chapter-autosave-time');
+    if (banner) banner.style.display = 'block';
+    if (time && draft.updated_at) time.textContent = ' Lưu lúc ' + draft.updated_at + ' (UTC).';
+  }
+  window.renderChapterPreview();
 })();
 `,
         }}

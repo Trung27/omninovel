@@ -12,7 +12,7 @@ test('iOS viewport, PWA meta and touch icon are configured without locking zoom'
   assert.match(layout, /viewport-fit=cover/);
   assert.doesNotMatch(layout, /user-scalable\s*=\s*no|maximum-scale/);
   assert.match(layout, /apple-mobile-web-app-status-bar-style" content="black-translucent"/);
-  assert.match(layout, /rel="apple-touch-icon" sizes="180x180" href="\/icons\/icon-192\.png"/);
+  assert.match(layout, /rel="apple-touch-icon" sizes="180x180" href="\/icons\/icon-180\.png"/);
   assert.match(read('src/index.tsx'), /viewport-fit=cover/);
 });
 

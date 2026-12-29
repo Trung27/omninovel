@@ -155,7 +155,11 @@ function fromBase64Url(str: string): Uint8Array {
 }
 
 function getSecret(env: Env): string {
-  return env.SESSION_SECRET || 'dev-only-insecure-secret-set-SESSION_SECRET';
+  if (env.SESSION_SECRET) return env.SESSION_SECRET;
+  if ((env.APP_ENV || 'production') === 'production') {
+    throw new Error('SESSION_SECRET chưa được cấu hình trên máy chủ.');
+  }
+  return 'dev-only-insecure-secret-set-SESSION_SECRET';
 }
 
 async function hmacSign(secret: string, data: string): Promise<string> {
