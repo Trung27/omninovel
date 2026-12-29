@@ -276,53 +276,41 @@ export async function writeAuditLog(
 }
 
 // --- CHALLENGES & CHALLENGE VOTING LEADERBOARD (SHARED WITH PHIẾU ĐỀ CỬ) ---
+// Boolean ready-flag only — never cache a Promise at module scope
+// (cross-request Promise resolution error on Cloudflare Workers).
 let _challengeVotesSchemaReady = false;
-let _challengeVotesSchemaPromise: Promise<void> | null = null;
 
 export async function ensureChallengeVotingSchemaOnce(db: D1Database): Promise<void> {
   if (_challengeVotesSchemaReady) return;
-  if (_challengeVotesSchemaPromise) {
-    await _challengeVotesSchemaPromise;
-    return;
-  }
+  await db
+    .prepare('ALTER TABLE challenge_entries ADD COLUMN votes_count INTEGER NOT NULL DEFAULT 0')
+    .run()
+    .catch(() => {});
 
-  _challengeVotesSchemaPromise = (async () => {
-    try {
-      await db
-        .prepare('ALTER TABLE challenge_entries ADD COLUMN votes_count INTEGER NOT NULL DEFAULT 0')
-        .run()
-        .catch(() => {});
-
-      await db.batch([
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS challenge_entry_votes (
-            id TEXT PRIMARY KEY,
-            challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
-            story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            ticket_count INTEGER NOT NULL DEFAULT 1 CHECK (ticket_count >= 1),
-            note TEXT NOT NULL DEFAULT '',
-            day_vn TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
-          )`
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_challenge_entries_rank ON challenge_entries(challenge_id, votes_count DESC, submitted_at ASC)'
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_challenge_votes_ch_story ON challenge_entry_votes(challenge_id, story_id, created_at DESC)'
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_challenge_votes_user ON challenge_entry_votes(user_id, created_at DESC)'
-        ),
-      ]);
-      _challengeVotesSchemaReady = true;
-    } finally {
-      _challengeVotesSchemaPromise = null;
-    }
-  })();
-
-  await _challengeVotesSchemaPromise;
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS challenge_entry_votes (
+        id TEXT PRIMARY KEY,
+        challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+        story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        ticket_count INTEGER NOT NULL DEFAULT 1 CHECK (ticket_count >= 1),
+        note TEXT NOT NULL DEFAULT '',
+        day_vn TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_challenge_entries_rank ON challenge_entries(challenge_id, votes_count DESC, submitted_at ASC)'
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_challenge_votes_ch_story ON challenge_entry_votes(challenge_id, story_id, created_at DESC)'
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_challenge_votes_user ON challenge_entry_votes(user_id, created_at DESC)'
+    ),
+  ]);
+  _challengeVotesSchemaReady = true;
 }
 
 export async function listChallenges(db: D1Database, limit = 50): Promise<ChallengeRow[]> {

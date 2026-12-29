@@ -1,7 +1,10 @@
 import type { SessionUser } from '../types';
 
+// Only a boolean ready-flag may live at module scope. Never cache a Promise
+// here: a Promise created by one request and awaited by another triggers
+// Cloudflare Workers handle_cross_request_promise_resolution. Each request
+// runs its own idempotent DDL with its own Promise.
 const schemaReadyByDb = new WeakSet<object>();
-const schemaPromiseByDb = new WeakMap<object, Promise<void>>();
 
 const ALTERS = [
   "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1",
@@ -163,36 +166,28 @@ const CREATES = [
  */
 export async function ensureDot5Schema(db: D1Database): Promise<void> {
   if (schemaReadyByDb.has(db)) return;
-  const existingPromise = schemaPromiseByDb.get(db);
-  if (existingPromise) return existingPromise;
-  const schemaPromise = (async () => {
-    const sentinel = await db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_jobs' LIMIT 1")
-      .first<{ name: string }>()
-      .catch(() => null);
-    const commentCols = await db
-      .prepare('PRAGMA table_info(comments)')
-      .all<{ name: string }>()
-      .catch(() => ({ results: [] as { name: string }[] }));
-    const hasAnchor = (commentCols.results || []).some((c) => c.name === 'paragraph_id');
-    if (!sentinel || !hasAnchor) {
-      for (const sql of CREATES.slice(0, 1)) await db.prepare(sql).run().catch(() => {});
-      for (const sql of ALTERS) await db.prepare(sql).run().catch(() => {});
-      for (const sql of CREATES.slice(1)) await db.prepare(sql).run().catch(() => {});
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO story_categories (story_id, category_id, is_primary)
-           SELECT id, category_id, 1 FROM stories WHERE category_id IS NOT NULL AND category_id != ''`
-        )
-        .run()
-        .catch(() => {});
-    }
-    schemaReadyByDb.add(db);
-  })().finally(() => {
-    schemaPromiseByDb.delete(db);
-  });
-  schemaPromiseByDb.set(db, schemaPromise);
-  return schemaPromise;
+  const sentinel = await db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_jobs' LIMIT 1")
+    .first<{ name: string }>()
+    .catch(() => null);
+  const commentCols = await db
+    .prepare('PRAGMA table_info(comments)')
+    .all<{ name: string }>()
+    .catch(() => ({ results: [] as { name: string }[] }));
+  const hasAnchor = (commentCols.results || []).some((c) => c.name === 'paragraph_id');
+  if (!sentinel || !hasAnchor) {
+    for (const sql of CREATES.slice(0, 1)) await db.prepare(sql).run().catch(() => {});
+    for (const sql of ALTERS) await db.prepare(sql).run().catch(() => {});
+    for (const sql of CREATES.slice(1)) await db.prepare(sql).run().catch(() => {});
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO story_categories (story_id, category_id, is_primary)
+         SELECT id, category_id, 1 FROM stories WHERE category_id IS NOT NULL AND category_id != ''`
+      )
+      .run()
+      .catch(() => {});
+  }
+  schemaReadyByDb.add(db);
 }
 
 /**

@@ -52,8 +52,9 @@ export interface NominationLedgerItem {
   created_at: string;
 }
 
+// Boolean ready-flag only — never cache a Promise at module scope
+// (cross-request Promise resolution error on Cloudflare Workers).
 let _nominationSchemaReady = false;
-let _nominationSchemaPromise: Promise<void> | null = null;
 const _l1DailyLoginChecked = new Set<string>(); // `${userId}:${dayVn}`
 
 /**
@@ -69,103 +70,90 @@ export function getVietnamDayString(nowMs = Date.now()): string {
  */
 export async function ensureNominationTablesOnce(db: D1Database): Promise<void> {
   if (_nominationSchemaReady) return;
-  if (_nominationSchemaPromise) {
-    await _nominationSchemaPromise;
-    return;
-  }
+  await db
+    .prepare('ALTER TABLE stories ADD COLUMN nominations_count INTEGER NOT NULL DEFAULT 0')
+    .run()
+    .catch(() => {});
 
-  _nominationSchemaPromise = (async () => {
-    try {
-      await db
-        .prepare('ALTER TABLE stories ADD COLUMN nominations_count INTEGER NOT NULL DEFAULT 0')
-        .run()
-        .catch(() => {});
+  await db.batch([
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_stories_nominations ON stories(nominations_count DESC, views DESC)'
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS user_nomination_wallets (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
+        total_earned INTEGER NOT NULL DEFAULT 0,
+        total_spent INTEGER NOT NULL DEFAULT 0,
+        last_login_reward_day TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS user_daily_nomination_progress (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day_vn TEXT NOT NULL,
+        login_ticket_granted INTEGER NOT NULL DEFAULT 0 CHECK (login_ticket_granted IN (0, 1)),
+        valid_chapters_count INTEGER NOT NULL DEFAULT 0,
+        read_tickets_granted INTEGER NOT NULL DEFAULT 0 CHECK (read_tickets_granted BETWEEN 0 AND 2),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, day_vn)
+      )`
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS user_daily_valid_chapter_reads (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day_vn TEXT NOT NULL,
+        chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+        story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, day_vn, chapter_id)
+      )`
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_daily_valid_reads_day ON user_daily_valid_chapter_reads(day_vn)'
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS story_nomination_events (
+        id TEXT PRIMARY KEY,
+        story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        ticket_count INTEGER NOT NULL DEFAULT 1 CHECK (ticket_count >= 1),
+        note TEXT NOT NULL DEFAULT '',
+        day_vn TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_story_nominations_time ON story_nomination_events(created_at DESC, story_id)'
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_story_nominations_story ON story_nomination_events(story_id, created_at DESC)'
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_story_nominations_user ON story_nomination_events(user_id, created_at DESC)'
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_story_nominations_day ON story_nomination_events(day_vn, story_id)'
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS nomination_ticket_ledger (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        delta INTEGER NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('daily_login', 'daily_read_20', 'daily_read_40', 'nominate_story', 'admin_grant')),
+        story_id TEXT REFERENCES stories(id) ON DELETE SET NULL,
+        day_vn TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_nomination_ledger_user ON nomination_ticket_ledger(user_id, created_at DESC)'
+    ),
+  ]);
 
-      await db.batch([
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_stories_nominations ON stories(nominations_count DESC, views DESC)'
-        ),
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS user_nomination_wallets (
-            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-            balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
-            total_earned INTEGER NOT NULL DEFAULT 0,
-            total_spent INTEGER NOT NULL DEFAULT 0,
-            last_login_reward_day TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-          )`
-        ),
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS user_daily_nomination_progress (
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            day_vn TEXT NOT NULL,
-            login_ticket_granted INTEGER NOT NULL DEFAULT 0 CHECK (login_ticket_granted IN (0, 1)),
-            valid_chapters_count INTEGER NOT NULL DEFAULT 0,
-            read_tickets_granted INTEGER NOT NULL DEFAULT 0 CHECK (read_tickets_granted BETWEEN 0 AND 2),
-            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (user_id, day_vn)
-          )`
-        ),
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS user_daily_valid_chapter_reads (
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            day_vn TEXT NOT NULL,
-            chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
-            story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (user_id, day_vn, chapter_id)
-          )`
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_daily_valid_reads_day ON user_daily_valid_chapter_reads(day_vn)'
-        ),
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS story_nomination_events (
-            id TEXT PRIMARY KEY,
-            story_id TEXT NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            ticket_count INTEGER NOT NULL DEFAULT 1 CHECK (ticket_count >= 1),
-            note TEXT NOT NULL DEFAULT '',
-            day_vn TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
-          )`
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_story_nominations_time ON story_nomination_events(created_at DESC, story_id)'
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_story_nominations_story ON story_nomination_events(story_id, created_at DESC)'
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_story_nominations_user ON story_nomination_events(user_id, created_at DESC)'
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_story_nominations_day ON story_nomination_events(day_vn, story_id)'
-        ),
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS nomination_ticket_ledger (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            delta INTEGER NOT NULL,
-            reason TEXT NOT NULL CHECK (reason IN ('daily_login', 'daily_read_20', 'daily_read_40', 'nominate_story', 'admin_grant')),
-            story_id TEXT REFERENCES stories(id) ON DELETE SET NULL,
-            day_vn TEXT NOT NULL,
-            details TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL DEFAULT (datetime('now'))
-          )`
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_nomination_ledger_user ON nomination_ticket_ledger(user_id, created_at DESC)'
-        ),
-      ]);
-
-      _nominationSchemaReady = true;
-    } finally {
-      _nominationSchemaPromise = null;
-    }
-  })();
-
-  await _nominationSchemaPromise;
+  _nominationSchemaReady = true;
 }
 
 /**

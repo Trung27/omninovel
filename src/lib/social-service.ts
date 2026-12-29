@@ -955,52 +955,40 @@ export async function getStorySeries(db: D1Database, storyId: string): Promise<(
 }
 
 // --- FEATURED CURATED COLLECTIONS ("ĐỌC THEO GU") ---
+// Boolean ready-flag only — never cache a Promise at module scope
+// (cross-request Promise resolution error on Cloudflare Workers).
 let _collectionEnhancementsReady = false;
-let _collectionEnhancementsPromise: Promise<void> | null = null;
 
 export async function ensureCollectionEnhancementsOnce(db: D1Database): Promise<void> {
   if (_collectionEnhancementsReady) return;
-  if (_collectionEnhancementsPromise) {
-    await _collectionEnhancementsPromise;
-    return;
-  }
+  await db
+    .prepare('ALTER TABLE collections ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0')
+    .run()
+    .catch(() => {});
+  await db
+    .prepare('ALTER TABLE collections ADD COLUMN likes_count INTEGER NOT NULL DEFAULT 0')
+    .run()
+    .catch(() => {});
+  await db
+    .prepare("ALTER TABLE collections ADD COLUMN taste_tags TEXT NOT NULL DEFAULT ''")
+    .run()
+    .catch(() => {});
 
-  _collectionEnhancementsPromise = (async () => {
-    try {
-      await db
-        .prepare('ALTER TABLE collections ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0')
-        .run()
-        .catch(() => {});
-      await db
-        .prepare('ALTER TABLE collections ADD COLUMN likes_count INTEGER NOT NULL DEFAULT 0')
-        .run()
-        .catch(() => {});
-      await db
-        .prepare("ALTER TABLE collections ADD COLUMN taste_tags TEXT NOT NULL DEFAULT ''")
-        .run()
-        .catch(() => {});
-
-      await db.batch([
-        db.prepare(
-          `CREATE TABLE IF NOT EXISTS collection_likes (
-            collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            created_at TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (collection_id, user_id)
-          )`
-        ),
-        db.prepare(
-          'CREATE INDEX IF NOT EXISTS idx_collections_featured_rank ON collections(is_public, is_featured DESC, likes_count DESC, updated_at DESC)'
-        ),
-        db.prepare('CREATE INDEX IF NOT EXISTS idx_collection_likes_user ON collection_likes(user_id)'),
-      ]);
-      _collectionEnhancementsReady = true;
-    } finally {
-      _collectionEnhancementsPromise = null;
-    }
-  })();
-
-  await _collectionEnhancementsPromise;
+  await db.batch([
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS collection_likes (
+        collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (collection_id, user_id)
+      )`
+    ),
+    db.prepare(
+      'CREATE INDEX IF NOT EXISTS idx_collections_featured_rank ON collections(is_public, is_featured DESC, likes_count DESC, updated_at DESC)'
+    ),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_collection_likes_user ON collection_likes(user_id)'),
+  ]);
+  _collectionEnhancementsReady = true;
 }
 
 export function normalizeTasteTags(raw?: string): string {
