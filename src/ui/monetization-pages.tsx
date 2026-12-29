@@ -165,18 +165,36 @@ export const VipPage: FC<{
           </p>
           <div class="grid grid-2">
             {payment.hasBank && (
-              <div class="card" style="padding:16px;">
-                <h3 style="margin-top:0;">🏦 Chuyển khoản ngân hàng</h3>
-                <p style="margin:4px 0;">Ngân hàng: <strong>{payment.bankName}</strong></p>
+              <div class="card" style="padding:16px;text-align:center;">
+                <h3 style="margin-top:0;">🏦 Chuyển khoản {payment.bankName}</h3>
+                <img
+                  src="/vip-qr-tpbank.png"
+                  alt={`Mã QR chuyển khoản ${payment.bankName} — ${payment.bankHolder}`}
+                  width="240"
+                  height="240"
+                  loading="lazy"
+                  style="width:min(240px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;"
+                />
+                <p style="margin:10px 0 4px;">Ngân hàng: <strong>{payment.bankName}</strong></p>
                 <p style="margin:4px 0;">Số tài khoản: <strong>{payment.bankAccount}</strong></p>
                 <p style="margin:4px 0;">Chủ tài khoản: <strong>{payment.bankHolder}</strong></p>
+                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Quét mã QR bằng app ngân hàng, hoặc chuyển khoản thủ công theo số trên.</p>
               </div>
             )}
             {payment.hasMomo && (
-              <div class="card" style="padding:16px;">
+              <div class="card" style="padding:16px;text-align:center;">
                 <h3 style="margin-top:0;">📱 Ví MoMo</h3>
-                <p style="margin:4px 0;">Số MoMo: <strong>{payment.momoNumber}</strong></p>
+                <img
+                  src="/vip-qr-momo.png"
+                  alt={`Mã QR MoMo — ${payment.momoHolder}`}
+                  width="240"
+                  height="240"
+                  loading="lazy"
+                  style="width:min(240px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;"
+                />
+                <p style="margin:10px 0 4px;">Số MoMo: <strong>{payment.momoNumber}</strong></p>
                 <p style="margin:4px 0;">Chủ ví: <strong>{payment.momoHolder}</strong></p>
+                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Quét mã QR bằng app MoMo/ngân hàng, hoặc chuyển thủ công theo số trên.</p>
               </div>
             )}
           </div>

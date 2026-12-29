@@ -88,6 +88,11 @@ test('routes, ready-gate, footer policy links and VIP coming-soon state exist', 
   const vip = read('src/ui/monetization-pages.tsx');
   assert.match(vip, /không thu phí đọc truyện dịch\/convert/i);
   assert.match(vip, /Cổng đăng ký VIP sắp mở/);
+  // Owner-provided payment QR images are shown only inside configured methods.
+  assert.match(vip, /src="\/vip-qr-tpbank\.png"/);
+  assert.match(vip, /src="\/vip-qr-momo\.png"/);
+  assert.ok(readFileSync(path.join(root, 'public/vip-qr-tpbank.png')).length > 10000);
+  assert.ok(readFileSync(path.join(root, 'public/vip-qr-momo.png')).length > 10000);
   assert.match(vip, /Truyện gốc độc quyền sắp ra mắt/);
   assert.doesNotMatch(vip, /BIẾN DỊ THẾ GIỚI/);
   assert.match(layout, /utm_source/);
