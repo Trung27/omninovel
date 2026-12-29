@@ -35,7 +35,19 @@ import {
   resolveOrCreateUserPseudByName,
 } from '../lib/social-service';
 import { setChapterPassword, writeAuditLog } from '../lib/advanced-service';
-import { setStoryExclusiveOriginal, updateVipSettings } from '../lib/monetization-service';
+import { getVipPaymentConfig, setStoryExclusiveOriginal, updateVipSettings } from '../lib/monetization-service';
+import {
+  buildOrderQrUrl,
+  createVipOrder,
+  getSepayWebhookSecret,
+  getVipEntitlement,
+  getVipOrderForUser,
+  manualActivateFromTransaction,
+  planById,
+  processSepayWebhook,
+  rotateSepayWebhookSecret,
+  verifySepaySignature,
+} from '../lib/sepay-service';
 import {
   buildOmniEmailHtml,
   createAndSendPasswordResetEmail,
@@ -2127,6 +2139,106 @@ apiRoutes.post('/admin/vip/settings', async (c) => {
   return c.redirect(
     '/admin?msg=' + encodeURIComponent('Đã lưu cấu hình thanh toán VIP. Trang /vip chỉ mở đăng ký khi thông tin nhận tiền đã điền đủ.') + '#vip-payment'
   );
+});
+
+
+// --- VIP ORDERS + SEPAY AUTOMATIC ACTIVATION (TPBank) ---
+apiRoutes.post('/vip/orders', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập trước khi đăng ký VIP.' }, 401);
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+  const plan = planById(String((body as Record<string, unknown>).plan || ''));
+  if (!plan) return c.json({ error: 'Gói VIP không hợp lệ.' }, 400);
+  const payment = await getVipPaymentConfig(c.env);
+  const bankKey = payment.bankName.replace(/[\s_-]/g, '').toLowerCase();
+  if (!payment.configured || !payment.hasBank || !(bankKey.includes('tpbank') || bankKey.includes('tienphong'))) {
+    return c.json({ error: 'Thanh toán tự động qua TPBank chưa sẵn sàng, vui lòng dùng kênh thủ công bên dưới.' }, 400);
+  }
+  const order = await createVipOrder(c.env.DB, user.id, plan);
+  return c.json({
+    order: {
+      id: order.id,
+      planId: order.plan_id,
+      amountVnd: order.amount_vnd,
+      paymentCode: order.payment_code,
+      status: order.status,
+      expiresAt: order.expires_at,
+      qrUrl: buildOrderQrUrl(payment.bankAccount, order.amount_vnd, order.payment_code),
+      bankName: payment.bankName,
+      bankAccount: payment.bankAccount,
+      bankHolder: payment.bankHolder,
+    },
+  });
+});
+
+apiRoutes.get('/vip/orders/:id', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập.' }, 401);
+  const order = await getVipOrderForUser(c.env.DB, c.req.param('id'), user.id);
+  if (!order) return c.json({ error: 'Không tìm thấy đơn VIP.' }, 404);
+  const entitlement = await getVipEntitlement(c.env.DB, user.id);
+  return c.json({
+    order: { id: order.id, planId: order.plan_id, amountVnd: order.amount_vnd, paymentCode: order.payment_code, status: order.status, expiresAt: order.expires_at, paidAt: order.paid_at },
+    entitlement,
+  });
+});
+
+// SePay webhook: HMAC-SHA256 over "{timestamp}.{rawBody}". Always answer
+// {"success":true} once authenticated (even for unmatched transfers, which
+// are logged for admin reconciliation) so SePay does not retry forever.
+apiRoutes.post('/sepay/webhook', async (c) => {
+  const rawBody = await c.req.text();
+  const secret = await getSepayWebhookSecret(c.env);
+  const ok = await verifySepaySignature(
+    secret,
+    c.req.header('x-sepay-timestamp') || null,
+    c.req.header('x-sepay-signature') || null,
+    rawBody,
+    Math.floor(Date.now() / 1000)
+  );
+  if (!ok) return c.json({ success: false, message: 'Unauthorized' }, 401);
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    return c.json({ success: true });
+  }
+  if (!Number.isFinite(Number(payload.id))) return c.json({ success: true });
+  const payment = await getVipPaymentConfig(c.env);
+  await processSepayWebhook(c.env.DB, payload, payment.hasBank ? payment.bankAccount : '');
+  return c.json({ success: true });
+});
+
+apiRoutes.post('/admin/sepay/manual-activate', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const form = await c.req.parseBody();
+  const sepayId = Number(form.sepay_id);
+  const orderId = String(form.order_id || '').trim();
+  const res = await manualActivateFromTransaction(c.env.DB, sepayId, orderId);
+  if (!res.ok) {
+    return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#vip-payment');
+  }
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'sepay_manual_activate',
+    orderId,
+    `Kích hoạt VIP thủ công từ giao dịch SePay #${sepayId}, hạn VIP tới ${res.vipUntil}`
+  );
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã kích hoạt VIP từ giao dịch SePay chưa khớp.') + '#vip-payment');
+});
+
+apiRoutes.post('/admin/sepay/rotate-secret', async (c) => {
+  const user = c.get('user');
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới đổi được khóa webhook.' }, 403);
+  if (c.env.SEPAY_WEBHOOK_SECRET) {
+    return c.redirect('/admin?err=' + encodeURIComponent('Khóa webhook đang đặt bằng biến môi trường SEPAY_WEBHOOK_SECRET trên Cloudflare, hãy đổi tại đó.') + '#vip-payment');
+  }
+  await rotateSepayWebhookSecret(c.env);
+  await writeAuditLog(c.env.DB, user.email, 'sepay_secret_rotate', 'sepay_settings', 'Đổi khóa bảo mật webhook SePay');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã tạo khóa webhook SePay mới. Hãy dán khóa mới vào SePay, khóa cũ ngừng hoạt động ngay.') + '#vip-payment');
 });
 
 apiRoutes.post('/admin/stories/exclusive', async (c) => {

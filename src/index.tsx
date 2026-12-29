@@ -164,6 +164,7 @@ import {
 import { syncStoryFts } from './lib/novel-service';
 import { getAdminDashboard, getAuthorAnalyticsPeriod, getChapterIntegrity, listAdminTable, listModerationQueue, listStudioStories, type AdminEntity } from './lib/admin-service';
 import { getVipPaymentConfig, listOriginalStories } from './lib/monetization-service';
+import { getSepayWebhookSecret, getVipEntitlement, listSepayAdminData } from './lib/sepay-service';
 import { ContactPage, CopyrightPage, OriginalStoriesPage, VipPage } from './ui/monetization-pages';
 
 export { TrollBoxRoom };
@@ -782,11 +783,12 @@ app.get('/truyen-goc', async (c) => {
 
 app.get('/vip', async (c) => {
   const user = c.get('user');
-  const [payment, unread] = await Promise.all([
+  const [payment, unread, entitlement] = await Promise.all([
     getVipPaymentConfig(c.env),
     getUnreadNotificationCount(c.env.DB, user?.id),
+    getVipEntitlement(c.env.DB, user?.id),
   ]);
-  return c.html(<VipPage user={user} payment={payment} unreadNotifications={unread} />);
+  return c.html(<VipPage user={user} payment={payment} entitlement={entitlement} unreadNotifications={unread} />);
 });
 
 app.get('/ban-quyen', async (c) => {
@@ -1945,8 +1947,8 @@ app.get('/terms', (c) => {
         <p>
           Gói VIP/ủng hộ tại <a href="/vip">/vip</a> chỉ mở quyền lợi trên truyện sáng tác gốc và độc
           quyền có quyền đăng tải tại Thế Giới Mới (đọc sớm, huy hiệu, TTS ưu tiên). Thế Giới Mới không
-          thu phí đọc truyện dịch/convert. VIP không tự động gia hạn; quyền lợi được kích hoạt sau khi
-          ban quản trị đối soát chuyển khoản. Nếu không kích hoạt được do lỗi của Thế Giới Mới, người
+          thu phí đọc truyện dịch/convert. VIP không tự động gia hạn; chuyển khoản ngân hàng theo mã QR của đơn được kích hoạt tự động
+          ngay khi tiền vào tài khoản, kênh thủ công (MoMo) kích hoạt sau đối soát tối đa 24 giờ. Nếu không kích hoạt được do lỗi của Thế Giới Mới, người
           dùng được hoàn lại hoặc cộng bù thời gian. Quy trình bản quyền và gỡ bỏ nội dung xem tại{' '}
           <a href="/ban-quyen">Bản quyền &amp; gỡ bỏ nội dung</a>.
         </p>
@@ -2197,7 +2199,7 @@ app.get('/admin', async (c) => {
     return c.redirect('/auth?error=' + encodeURIComponent('Bạn cần đăng nhập bằng tài khoản Gmail có quyền Quản trị viên.'));
   }
 
-  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings] =
+  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, sepayAdmin, sepaySecret] =
     await Promise.all([
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>(),
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM stories').first<{ cnt: number }>(),
@@ -2259,6 +2261,9 @@ app.get('/admin', async (c) => {
       listAdminChatThreads(c.env.DB, 'all', 40),
       getTrollBoxSettings(c.env.DB),
       getVipPaymentConfig(c.env),
+      listSepayAdminData(c.env.DB),
+      // Webhook secret is only ever rendered for the supreme admin.
+      user.role === 'super_admin' ? getSepayWebhookSecret(c.env) : Promise.resolve(''),
     ]);
 
   const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
@@ -2347,6 +2352,9 @@ app.get('/admin', async (c) => {
       trollBoxSettings={trollBoxSettings}
       trollBoxDoBound={Boolean(c.env.TROLL_BOX_DO)}
       vipSettings={vipSettings}
+      sepayAdmin={sepayAdmin}
+      sepaySecret={sepaySecret}
+      sepaySecretFromEnv={Boolean(c.env.SEPAY_WEBHOOK_SECRET)}
       message={c.req.query('msg')}
       error={c.req.query('err') || c.req.query('error')}
     />

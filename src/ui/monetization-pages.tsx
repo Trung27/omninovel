@@ -4,6 +4,7 @@ import type { SessionUser, StoryRow } from '../types';
 import { Layout } from './layout';
 import { StoryCard } from './pages';
 import { VIP_PLANS, type VipPaymentConfig } from '../lib/monetization-service';
+import type { VipEntitlement } from '../lib/sepay-service';
 
 // Khoa Huyễn brand gradient (cyan -> purple), matching the site's sci-fi theme.
 const BRAND_GRADIENT = 'linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc)';
@@ -91,11 +92,15 @@ export const OriginalStoriesPage: FC<{
 
 const formatVnd = (n: number): string => `${n.toLocaleString('vi-VN')}đ`;
 
+const formatDateVi = (iso: string): string =>
+  new Date(iso).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
 export const VipPage: FC<{
   user: SessionUser | null;
   payment: VipPaymentConfig;
+  entitlement?: VipEntitlement | null;
   unreadNotifications?: number;
-}> = ({ user, payment, unreadNotifications = 0 }) => (
+}> = ({ user, payment, entitlement = null, unreadNotifications = 0 }) => (
   <Layout
     title="VIP & Ủng Hộ Truyện Gốc"
     user={user}
@@ -119,6 +124,12 @@ export const VipPage: FC<{
       </p>
     </section>
 
+    {entitlement?.active && (
+      <section class="card" style="margin-bottom:18px;padding:18px 22px;text-align:center;line-height:1.7;border-color:var(--accent);">
+        <strong style="font-size:1.05rem;">👑 Bạn đang là VIP — gói {VIP_PLANS.find((p) => p.id === entitlement.planId)?.name || entitlement.planId}</strong>
+        <div class="muted">Hạn dùng tới <strong>{formatDateVi(entitlement.vipUntil)}</strong>. Mua thêm gói sẽ cộng dồn 30 ngày vào hạn hiện tại.</div>
+      </section>
+    )}
     <div class="grid grid-3" style="align-items:stretch;">
       {VIP_PLANS.map((plan) => (
         <article
@@ -141,7 +152,17 @@ export const VipPage: FC<{
               <li>{perk}</li>
             ))}
           </ul>
-          {payment.configured ? (
+          {payment.configured && payment.hasBank ? (
+            user ? (
+              <button type="button" class={`btn ${plan.highlighted ? 'btn-primary' : ''}`} data-vip-plan={plan.id} style="text-align:center;cursor:pointer;">
+                ⚡ Đăng ký {plan.name} — kích hoạt tự động
+              </button>
+            ) : (
+              <a href="/auth?next=/vip" class={`btn ${plan.highlighted ? 'btn-primary' : ''}`} style="text-align:center;">
+                Đăng nhập để đăng ký {plan.name}
+              </a>
+            )
+          ) : payment.configured ? (
             <a href="#thanh-toan" class={`btn ${plan.highlighted ? 'btn-primary' : ''}`} style="text-align:center;">
               Ủng hộ gói {plan.name}
             </a>
@@ -159,10 +180,25 @@ export const VipPage: FC<{
       {payment.configured ? (
         <>
           <p class="muted">
-            Chuyển khoản theo thông tin dưới đây, ghi nội dung chuyển khoản kèm tên tài khoản Thế Giới Mới
-            của bạn và gói muốn đăng ký. Ban quản trị sẽ kích hoạt VIP sau khi đối soát. Nếu quá 24 giờ chưa
-            được kích hoạt, hãy liên hệ admin qua <a href="/feedback">Góp ý / Liên hệ</a> kèm ảnh biên lai.
+            <strong style="color:var(--accent);">Chuyển khoản {payment.bankName} theo mã QR của đơn: VIP được kích hoạt tự động ngay khi tiền vào tài khoản</strong>,
+            kể cả ban đêm — không cần chờ admin đối soát. Hãy bấm nút đăng ký ở gói bạn chọn để nhận mã QR riêng
+            (đã điền sẵn số tiền và nội dung chuyển khoản), quét bằng app ngân hàng và giữ nguyên nội dung.
+            Riêng <strong>MoMo là kênh thủ công dự phòng</strong>: ghi nội dung kèm tên tài khoản, admin kích hoạt
+            sau đối soát tối đa 24 giờ. Nếu có trục trặc, liên hệ admin qua <a href="/feedback">Góp ý / Liên hệ</a> kèm ảnh biên lai.
           </p>
+          <div id="vip-order-panel" class="card" style="display:none;padding:20px;text-align:center;margin-bottom:16px;border-color:var(--accent);">
+            <h3 style="margin-top:0;">⚡ Đơn VIP của bạn</h3>
+            <img id="vip-order-qr" alt="Mã QR chuyển khoản theo đơn VIP" width="260" height="260" style="width:min(260px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;" />
+            <p style="margin:12px 0 4px;">Số tiền: <strong id="vip-order-amount"></strong>
+              <button type="button" class="btn btn-sm" data-copy-target="vip-order-amount-raw" style="margin-left:8px;cursor:pointer;">Sao chép số tiền</button>
+              <span id="vip-order-amount-raw" style="display:none;"></span>
+            </p>
+            <p style="margin:4px 0;">Nội dung chuyển khoản (bắt buộc giữ nguyên): <strong id="vip-order-code" style="font-size:1.1rem;color:var(--accent);"></strong>
+              <button type="button" class="btn btn-sm" data-copy-target="vip-order-code" style="margin-left:8px;cursor:pointer;">Sao chép nội dung</button>
+            </p>
+            <p class="muted" id="vip-order-meta" style="margin:4px 0;font-size:0.9rem;"></p>
+            <p id="vip-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ chuyển khoản… trang sẽ tự cập nhật khi tiền vào.</p>
+          </div>
           <div class="grid grid-2">
             {payment.hasBank && (
               <div class="card" style="padding:16px;text-align:center;">
@@ -178,7 +214,7 @@ export const VipPage: FC<{
                 <p style="margin:10px 0 4px;">Ngân hàng: <strong>{payment.bankName}</strong></p>
                 <p style="margin:4px 0;">Số tài khoản: <strong>{payment.bankAccount}</strong></p>
                 <p style="margin:4px 0;">Chủ tài khoản: <strong>{payment.bankHolder}</strong></p>
-                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Quét mã QR bằng app ngân hàng, hoặc chuyển khoản thủ công theo số trên.</p>
+                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Quét mã QR theo đơn ở trên để kích hoạt tự động. Mã QR tĩnh này chỉ để chuyển thủ công dự phòng, kích hoạt sau đối soát tối đa 24 giờ.</p>
               </div>
             )}
             {payment.hasMomo && (
@@ -194,7 +230,7 @@ export const VipPage: FC<{
                 />
                 <p style="margin:10px 0 4px;">Số MoMo: <strong>{payment.momoNumber}</strong></p>
                 <p style="margin:4px 0;">Chủ ví: <strong>{payment.momoHolder}</strong></p>
-                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Quét mã QR bằng app MoMo/ngân hàng, hoặc chuyển thủ công theo số trên.</p>
+                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Kênh thủ công dự phòng: quét mã QR bằng app MoMo/ngân hàng, ghi nội dung kèm tên tài khoản; admin kích hoạt sau đối soát tối đa 24 giờ.</p>
               </div>
             )}
           </div>
@@ -233,6 +269,71 @@ export const VipPage: FC<{
         <li>Chi tiết quyền lợi và điều kiện xem tại <a href="/terms">Điều khoản dịch vụ</a>.</li>
       </ul>
     </section>
+
+    <script
+      dangerouslySetInnerHTML={{
+        __html: `
+(function(){
+  var panel=document.getElementById('vip-order-panel');
+  if(!panel) return;
+  var timer=null;
+  function fmt(n){return Number(n).toLocaleString('vi-VN')+'đ';}
+  function showOrder(o){
+    panel.style.display='block';
+    document.getElementById('vip-order-qr').src=o.qrUrl;
+    document.getElementById('vip-order-amount').textContent=fmt(o.amountVnd);
+    document.getElementById('vip-order-amount-raw').textContent=String(o.amountVnd);
+    document.getElementById('vip-order-code').textContent=o.paymentCode;
+    document.getElementById('vip-order-meta').textContent=o.bankName+' · '+o.bankAccount+' · '+o.bankHolder+' · Đơn hết hạn '+new Date(o.expiresAt).toLocaleString('vi-VN');
+    panel.scrollIntoView({behavior:'smooth',block:'center'});
+    poll(o.id);
+  }
+  function poll(id){
+    if(timer) clearInterval(timer);
+    var tries=0;
+    timer=setInterval(function(){
+      tries++;
+      if(tries>180){clearInterval(timer);return;}
+      fetch('/api/vip/orders/'+encodeURIComponent(id),{credentials:'same-origin'})
+        .then(function(r){return r.json();})
+        .then(function(d){
+          if(!d.order) return;
+          var st=document.getElementById('vip-order-status');
+          if(d.order.status==='paid'){
+            clearInterval(timer);
+            var until=d.entitlement&&d.entitlement.vipUntil?new Date(d.entitlement.vipUntil).toLocaleString('vi-VN'):'';
+            st.innerHTML='🎉 Thanh toán thành công! VIP đã kích hoạt'+(until?' — hạn dùng tới <strong>'+until+'</strong>':'')+'. <a href="/truyen-goc">Đọc truyện gốc ngay</a>';
+          }else if(d.order.status==='expired'){
+            clearInterval(timer);
+            st.textContent='⌛ Đơn đã hết hạn. Hãy tạo đơn mới bằng nút đăng ký ở gói bạn chọn.';
+          }
+        }).catch(function(){});
+    },4000);
+  }
+  document.querySelectorAll('[data-vip-plan]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      btn.disabled=true; var old=btn.textContent; btn.textContent='Đang tạo đơn…';
+      fetch('/api/vip/orders',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:btn.getAttribute('data-vip-plan')})})
+        .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
+        .then(function(res){
+          btn.disabled=false; btn.textContent=old;
+          if(!res.ok||!res.d.order){alert((res.d&&res.d.error)||'Không tạo được đơn, vui lòng thử lại.');return;}
+          showOrder(res.d.order);
+        }).catch(function(){btn.disabled=false;btn.textContent=old;alert('Lỗi mạng, vui lòng thử lại.');});
+    });
+  });
+  document.querySelectorAll('[data-copy-target]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      var el=document.getElementById(btn.getAttribute('data-copy-target'));
+      if(el&&navigator.clipboard) navigator.clipboard.writeText(el.textContent.trim());
+      btn.textContent='Đã sao chép ✓';
+      setTimeout(function(){btn.textContent=btn.getAttribute('data-copy-target')==='vip-order-code'?'Sao chép nội dung':'Sao chép số tiền';},1500);
+    });
+  });
+})();
+`,
+      }}
+    />
   </Layout>
 );
 

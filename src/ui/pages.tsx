@@ -28,6 +28,7 @@ import type { AnalyticsLogRow, ResolvedPostHogConfig } from '../lib/posthog-serv
 import type { ResolvedUpstashConfig, UpstashLiveMetrics } from '../lib/upstash-service';
 import type { PineconeLiveStats, ResolvedPineconeConfig } from '../lib/pinecone-service';
 import { isExclusiveOriginal, type VipPaymentConfig } from '../lib/monetization-service';
+import type { SepayAdminData } from '../lib/sepay-service';
 import type { ShardingOverview } from '../lib/shard-service';
 import type { R2BucketOverview } from '../lib/r2';
 import type { CommentPage, RecentCommentItem, ReviewEligibility } from '../lib/social-service';
@@ -9219,6 +9220,9 @@ export const AdminPage: FC<{
   trollBoxSettings: TrollBoxSettingsRow;
   trollBoxDoBound: boolean;
   vipSettings?: VipPaymentConfig;
+  sepayAdmin?: SepayAdminData;
+  sepaySecret?: string;
+  sepaySecretFromEnv?: boolean;
   operations?: AdminOperationsData;
   message?: string;
   error?: string;
@@ -9258,6 +9262,9 @@ export const AdminPage: FC<{
   trollBoxSettings,
   trollBoxDoBound,
   vipSettings,
+  sepayAdmin,
+  sepaySecret,
+  sepaySecretFromEnv,
   operations,
   message,
   error,
@@ -9772,6 +9779,93 @@ export const AdminPage: FC<{
             <button type="submit" class="btn">Cập nhật nhãn</button>
           </div>
         </form>
+
+        <div style="margin-top:22px;border-top:1px solid var(--border);padding-top:16px;">
+          <strong>⚡ SePay — kích hoạt VIP tự động qua TPBank</strong>
+          <p class="muted" style="line-height:1.7;">
+            Webhook URL dán vào SePay (Tích hợp → Webhooks → Thêm webhook, loại <strong>Tiền vào</strong>,
+            bảo mật <strong>HMAC-SHA256</strong>):<br />
+            <code style="word-break:break-all;">/api/sepay/webhook</code> trên tên miền của trang này
+            (ví dụ https://thegioimoiomninovel.id.vn/api/sepay/webhook khi lên production).
+            Khách chuyển đúng số tiền + nội dung mã đơn OMNI… sẽ được kích hoạt VIP ngay.
+          </p>
+          {user.role === 'super_admin' ? (
+            <div class="card" style="padding:14px;margin-bottom:14px;">
+              <label class="muted" style="font-size:0.8rem;">Khóa bảo mật webhook (Secret Key) — chỉ quản trị tối cao thấy, dán vào SePay khi tạo webhook, không gửi qua chat</label>
+              <input class="input" readonly value={sepaySecret || ''} autocomplete="off" style="font-family:monospace;" />
+              {sepaySecretFromEnv ? (
+                <p class="muted" style="font-size:0.85rem;">Khóa đang đặt bằng biến môi trường SEPAY_WEBHOOK_SECRET trên Cloudflare.</p>
+              ) : (
+                <form action="/api/admin/sepay/rotate-secret" method="post" style="margin-top:10px;">
+                  <button type="submit" class="btn btn-sm">🔑 Tạo khóa mới (khóa cũ ngừng hoạt động ngay)</button>
+                </form>
+              )}
+            </div>
+          ) : (
+            <p class="muted" style="font-size:0.88rem;">Khóa bảo mật webhook chỉ hiển thị cho quản trị tối cao.</p>
+          )}
+          <h4 style="margin:14px 0 8px;">Đơn VIP gần đây</h4>
+          {sepayAdmin && sepayAdmin.orders.length > 0 ? (
+            <div style="overflow-x:auto;">
+              <table class="table" style="min-width:640px;">
+                <thead><tr><th>Mã đơn</th><th>Người dùng</th><th>Gói</th><th>Số tiền</th><th>Trạng thái</th><th>Tạo lúc</th></tr></thead>
+                <tbody>
+                  {sepayAdmin.orders.map((o) => (
+                    <tr>
+                      <td><code>{o.payment_code}</code></td>
+                      <td>{o.username || o.user_id}</td>
+                      <td>{o.plan_id}</td>
+                      <td>{Number(o.amount_vnd).toLocaleString('vi-VN')}đ</td>
+                      <td>{o.status === 'paid' ? '✅ Đã thanh toán' : o.status === 'expired' ? '⌛ Hết hạn' : '⏳ Chờ chuyển khoản'}</td>
+                      <td>{String(o.created_at).slice(0, 16).replace('T', ' ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p class="muted">Chưa có đơn VIP nào.</p>
+          )}
+          <h4 style="margin:16px 0 8px;">Giao dịch SePay gần đây</h4>
+          {sepayAdmin && sepayAdmin.transactions.length > 0 ? (
+            <div style="overflow-x:auto;">
+              <table class="table" style="min-width:760px;">
+                <thead><tr><th>#SePay</th><th>Nội dung</th><th>Số tiền</th><th>Trạng thái</th><th>Lý do</th><th>Kích hoạt thủ công</th></tr></thead>
+                <tbody>
+                  {sepayAdmin.transactions.map((tx) => (
+                    <tr>
+                      <td>{String(tx.sepay_id)}</td>
+                      <td style="max-width:260px;word-break:break-word;">{String(tx.content || '')}</td>
+                      <td>{Number(tx.amount_vnd || 0).toLocaleString('vi-VN')}đ</td>
+                      <td>{tx.status === 'matched' ? '✅ Tự động khớp' : tx.status === 'manual_matched' ? '🛠 Admin kích hoạt' : '⚠ Chưa khớp'}</td>
+                      <td>{String(tx.reason || '')}</td>
+                      <td>
+                        {tx.status === 'unmatched' && String(tx.transfer_type).toLowerCase() === 'in' ? (
+                          <form action="/api/admin/sepay/manual-activate" method="post" style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <input type="hidden" name="sepay_id" value={String(tx.sepay_id)} />
+                            <select class="input" name="order_id" required style="min-width:200px;">
+                              <option value="">— Chọn đơn đúng số tiền —</option>
+                              {(sepayAdmin?.openOrders || [])
+                                .filter((o) => Number(o.amount_vnd) === Number(tx.amount_vnd))
+                                .map((o) => (
+                                  <option value={o.id}>{o.payment_code} · {o.username || o.user_id} · {Number(o.amount_vnd).toLocaleString('vi-VN')}đ · {o.status}</option>
+                                ))}
+                            </select>
+                            <button type="submit" class="btn btn-sm btn-primary">Kích hoạt VIP</button>
+                          </form>
+                        ) : (
+                          <span class="muted">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p class="muted">Chưa nhận webhook SePay nào.</p>
+          )}
+        </div>
       </div>
     </details>
     <details class="admin-acc" id="resend-email">

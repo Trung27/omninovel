@@ -60,6 +60,9 @@ export interface Env {
   VIP_MOMO_HOLDER?: string;
   VIP_TRANSFER_NOTE?: string;
   VIP_CONTACT_NOTE?: string;
+  // SePay webhook HMAC secret; if unset, a generated secret in sepay_settings
+  // is used and only a super_admin can view/rotate it in /admin.
+  SEPAY_WEBHOOK_SECRET?: string;
 }
 
 export interface SessionUser {
