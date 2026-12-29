@@ -2635,12 +2635,14 @@ apiRoutes.get('/trollbox', async (c) => {
 });
 
 apiRoutes.get('/trollbox/ws', async (c) => {
-  if (!c.env.TROLL_BOX_DO) {
-    return c.json({ error: 'Durable Object TrollBoxRoom chưa được gắn.' }, 503);
-  }
+  // Missing/wrong Upgrade is always 426, checked before the DO binding so
+  // the contract holds even if the binding is absent.
   const upgrade = c.req.header('Upgrade');
   if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
     return c.text('Expected WebSocket Upgrade', 426);
+  }
+  if (!c.env.TROLL_BOX_DO) {
+    return c.json({ error: 'Durable Object TrollBoxRoom chưa được gắn.' }, 503);
   }
   const id = c.env.TROLL_BOX_DO.idFromName('global-trollbox');
   const stub = c.env.TROLL_BOX_DO.get(id);

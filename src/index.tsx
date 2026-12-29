@@ -173,6 +173,11 @@ const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 app.use('*', async (c, next) => {
   await next();
   if (!c.res) return;
+  // WebSocket upgrades (101) and any other 1xx response must pass through
+  // untouched: `new Response(body, { status: 101 })` throws RangeError
+  // (only 200-599 may be constructed) and rebuilding/cloning would drop
+  // the webSocket. Return the original response exactly as produced.
+  if (c.res.status < 200 || (c.res as Response & { webSocket?: unknown }).webSocket) return;
   const headers = new Headers(c.res.headers);
   // Security headers on every response. CSP is intentionally limited to
   // framing/object/base restrictions that cannot break the inline-script UI.
