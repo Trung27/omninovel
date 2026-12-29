@@ -4583,6 +4583,9 @@ export const ReaderPage: FC<{
           Tiếp ⏭
         </button>
         <span class="pill" id="tts-dock-seg" style="font-size:0.74rem;">Đoạn 1/1</span>
+        <button type="button" id="tts-follow-btn" class="btn btn-sm" onclick="returnToTtsReading()" title="Cuộn về đoạn đang đọc và bật lại theo dõi" style="display:none;padding:5px 10px;border-color:var(--accent);color:var(--accent);font-weight:600;">
+          ◎ Về dòng đang đọc
+        </button>
         <span class="pill pill-fandom" id="tts-dock-sleep" style="display:none;font-size:0.74rem;" />
         <button
           type="button"
@@ -5658,6 +5661,7 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
     window.resetReaderViewTracker();
   }
 
+  if (typeof ttsProgrammaticScrollUntil !== 'undefined') { ttsProgrammaticScrollUntil = Date.now() + 400; ttsProgrammaticTargetY = 0; }
   window.scrollTo({ top: 0, behavior: 'auto' });
   readerProgressRestored = false;
   setTimeout(restoreReaderProgress, 60);
@@ -6702,6 +6706,7 @@ function updateTtsButtons() {
   }
   updateTtsSegmentBadges();
   updateTtsSleepBadges();
+  if (typeof syncTtsFollowButton === 'function') syncTtsFollowButton();
   updateMediaSession();
   if (typeof syncReaderMiniIndicators === 'function') syncReaderMiniIndicators();
 }
@@ -6727,15 +6732,120 @@ function ensureParagraphVisibleOnReaderPage(el) {
   }
 }
 
+// --- TTS FOLLOW MODE: pause auto-scroll when the reader scrolls away to preview ---
+let ttsFollowReading = true;
+let ttsProgrammaticScrollUntil = 0;
+let ttsProgrammaticTargetY = null;
+let ttsFollowScrollRaf = 0;
+function ttsPrefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+function currentTtsParagraphEl() {
+  const item = ttsQueue[ttsIndex];
+  if (item && item.el && item.el.isConnected) return item.el;
+  return document.querySelector('#reader-content .tts-reading');
+}
+// Distance (px) the paragraph sits outside the comfortable reading zone; 0 = visible.
+function ttsParagraphOutsideDistance(el) {
+  const rect = el.getBoundingClientRect();
+  const topSafe = 75;
+  const bottomSafe = window.innerHeight - 105;
+  if (rect.bottom < topSafe) return topSafe - rect.bottom;
+  if (rect.top > bottomSafe) return rect.top - bottomSafe;
+  return 0;
+}
+function syncTtsFollowButton() {
+  const btn = document.getElementById('tts-follow-btn');
+  if (!btn) return;
+  const show = !ttsFollowReading && (ttsState === 'playing' || ttsState === 'paused');
+  btn.style.display = show ? 'inline-flex' : 'none';
+}
+function setTtsFollowReading(on) {
+  ttsFollowReading = Boolean(on);
+  syncTtsFollowButton();
+}
+function scrollWindowToTtsParagraph(el, placeAtReadingLine) {
+  const rect = el.getBoundingClientRect();
+  let delta = 0;
+  if (placeAtReadingLine) {
+    delta = rect.top - window.innerHeight * 0.32;
+  } else if (rect.top < 75) {
+    delta = rect.top - 75;
+  } else if (rect.bottom > window.innerHeight - 105) {
+    delta = rect.bottom - (window.innerHeight - 105);
+  }
+  if (Math.abs(delta) < 2) return;
+  const reduced = ttsPrefersReducedMotion();
+  ttsProgrammaticTargetY = window.scrollY + delta;
+  ttsProgrammaticScrollUntil = Date.now() + (reduced ? 150 : 900);
+  window.scrollBy({ top: delta, behavior: reduced ? 'auto' : 'smooth' });
+}
+function returnToTtsReading() {
+  setTtsFollowReading(true);
+  const el = currentTtsParagraphEl();
+  if (!el) return;
+  ensureParagraphVisibleOnReaderPage(el);
+  scrollWindowToTtsParagraph(el, true);
+}
+function evaluateTtsFollowOnUserScroll() {
+  if (ttsState !== 'playing' && ttsState !== 'paused') return;
+  const el = currentTtsParagraphEl();
+  if (!el) return;
+  const dist = ttsParagraphOutsideDistance(el);
+  const threshold = Math.min(180, window.innerHeight * 0.25);
+  if (ttsFollowReading && dist > threshold) {
+    setTtsFollowReading(false);
+  } else if (!ttsFollowReading && dist === 0) {
+    setTtsFollowReading(true);
+  }
+}
+(function bindTtsFollowScrollWatch() {
+  // Direct user input cancels the programmatic-scroll guard so a manual
+  // interruption of a smooth follow-scroll is treated as user scrolling.
+  ['wheel', 'touchmove'].forEach((eventName) => {
+    window.addEventListener(eventName, () => { ttsProgrammaticScrollUntil = 0; }, { passive: true });
+  });
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp', ' '].indexOf(e.key) !== -1) {
+      ttsProgrammaticScrollUntil = 0;
+    }
+  }, { passive: true });
+  window.addEventListener('scroll', () => {
+    if (Date.now() < ttsProgrammaticScrollUntil) {
+      // Still travelling toward the follow target: keep the guard alive
+      // until arrival so long smooth scrolls never pause following.
+      if (ttsProgrammaticTargetY !== null && Math.abs(window.scrollY - ttsProgrammaticTargetY) < 4) {
+        ttsProgrammaticScrollUntil = 0;
+        ttsProgrammaticTargetY = null;
+      } else {
+        ttsProgrammaticScrollUntil = Date.now() + 250;
+      }
+      return;
+    }
+    if (typeof readerAutoscrollTimer !== 'undefined' && readerAutoscrollTimer) return;
+    if (ttsFollowScrollRaf) return;
+    ttsFollowScrollRaf = requestAnimationFrame(() => {
+      ttsFollowScrollRaf = 0;
+      evaluateTtsFollowOnUserScroll();
+    });
+  }, { passive: true });
+})();
+
 function highlightParagraph(el) {
   clearTtsHighlight();
   if (!el) return;
-  ensureParagraphVisibleOnReaderPage(el);
   el.classList.add('tts-reading');
-  const rect = el.getBoundingClientRect();
-  if (rect.top < 75 || rect.bottom > window.innerHeight - 105) {
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (!ttsFollowReading) {
+    // Reader scrolled away to preview: keep the page still. If playback
+    // catches up to what they are looking at, resume following quietly.
+    if (ttsParagraphOutsideDistance(el) === 0) setTtsFollowReading(true);
+    else syncTtsFollowButton();
+    return;
   }
+  ensureParagraphVisibleOnReaderPage(el);
+  scrollWindowToTtsParagraph(el, false);
 }
 
 function splitVietnameseChunks(text, maxLen) {
@@ -6869,6 +6979,7 @@ function stopTTS() {
   ttsState = 'idle';
   ttsIndex = 0;
   ttsQueue = [];
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
   clearTtsHighlight();
   updateTtsButtons();
 }
@@ -6980,6 +7091,7 @@ function stepTtsParagraph(delta) {
   stopCurrentPlaybackOnly();
   ttsIndex = nextQueueIdx;
   ttsState = 'playing';
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
   updateTtsButtons();
   playTtsStep(ttsRunId, false);
 }
@@ -6999,6 +7111,7 @@ function playTtsFromParagraphEl(pEl) {
   stopCurrentPlaybackOnly();
   ttsIndex = targetIdx;
   ttsState = 'playing';
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
   updateTtsButtons();
   playTtsStep(ttsRunId, false);
 }
@@ -7120,6 +7233,7 @@ function toggleTTS() {
   }
   if (ttsIndex < 0 || ttsIndex >= ttsQueue.length) ttsIndex = 0;
   ttsState = 'playing';
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
   ttsRunId++;
   updateTtsButtons();
   playTtsStep(ttsRunId, false);
