@@ -282,11 +282,12 @@ export async function creditCoins(
 
 export async function getStoryCoinConfig(db: D1Database, storyId: string): Promise<StoryCoinConfig | null> {
   await ensureCoinSchema(db);
+  // No catch: a DB error must fail closed (500) rather than silently
+  // treating a coin-locked chapter as free.
   return db
     .prepare('SELECT story_id, lock_from_chapter, price_coins FROM story_coin_config WHERE story_id = ? LIMIT 1')
     .bind(storyId)
-    .first<StoryCoinConfig>()
-    .catch(() => null);
+    .first<StoryCoinConfig>();
 }
 
 /**
