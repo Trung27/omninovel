@@ -593,7 +593,7 @@ app.get('/manifest.webmanifest', (c) => c.json({
   id: '/',
   name: 'Thế Giới Mới — Đọc Truyện',
   short_name: 'Thế Giới Mới',
-  description: 'Đọc truyện hot, chương mới và truyện hoàn thành; hỗ trợ đọc ngoại tuyến các chương bạn có quyền.',
+  description: 'Thế Giới Mới — nơi bước vào thế giới mộng tưởng của bạn. Đọc truyện hot, chương mới và truyện hoàn thành.',
   lang: 'vi',
   dir: 'ltr',
   start_url: '/?source=pwa',

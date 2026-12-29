@@ -377,7 +377,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
     user={user}
     activePath="/"
     unreadNotifications={unreadNotifications}
-    description="Đọc truyện hot, chương mới cập nhật, truyện hoàn thành và gợi ý theo gu tại Thế Giới Mới."
+    description="Thế Giới Mới — nơi bước vào thế giới mộng tưởng của bạn. Đọc truyện hot, chương mới cập nhật, truyện hoàn thành và gợi ý theo gu."
     canonicalUrl="https://thegioimoiomninovel.id.vn/"
     ogImage={featured[0]?.cover_url || null}
     preloadImage={featured[0]?.cover_url || null}
@@ -418,7 +418,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
             <h1 class="hero-title" style="margin:0;">
               <span style="font-family:'Charm','Noto Serif',cursive;font-size:1.24em;font-weight:700;display:inline-block;padding:2px 5px 3px 2px;line-height:1.3;">Thế Giới Mới</span>
             </h1>
-            <p class="muted" style="margin:2px 0 0;font-size:0.98rem;">Đọc truyện đang hot, chương mới nhất và những bộ hoàn thành đáng cày.</p>
+            <p class="muted" style="margin:2px 0 0;font-size:0.98rem;">Thế Giới Mới — nơi bước vào thế giới mộng tưởng của bạn.</p>
           </div>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
