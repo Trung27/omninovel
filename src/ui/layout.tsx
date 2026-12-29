@@ -1541,6 +1541,7 @@ img.story-cover { display: block; }
 .reco-grid { grid-auto-rows: 1fr; }
 .reco-item { display: flex; flex-direction: column; height: 100%; min-width: 0; }
 .reco-item > .story-card { flex: 1; }
+.reco-item .story-card-badges { height: auto; }
 .reco-actions {
   display: flex; justify-content: space-between; gap: 8px; align-items: center;
   margin-top: 8px; min-height: 38px;
@@ -1550,6 +1551,13 @@ img.story-cover { display: block; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .reco-actions .btn { flex-shrink: 0; }
+/* Single-column phones: rows size to their own card instead of every row
+   matching the tallest/intrinsic height, which left tall empty frames. */
+@media (max-width: 820px) {
+  .reco-grid { grid-auto-rows: auto; }
+  .reco-item { height: auto; }
+  .reco-grid .story-card { contain-intrinsic-size: auto 210px; }
+}
 @media (max-width: 1280px) {
   .story-cover-wrap { width: 140px; }
 }
@@ -2720,8 +2728,11 @@ body.omni-keyboard-open .admin-chat-window { height: min(500px, calc(var(--omni-
   .ambient-orb { display: none; }
   .card, .featured-spotlight, .hero { box-shadow: 0 6px 18px rgba(0,0,0,0.28); }
   /* Off-screen story cards skip rendering work until scrolled near. */
-  .story-grid .story-card, .reco-grid .story-card {
+  .story-grid .story-card {
     content-visibility: auto; contain-intrinsic-size: auto 240px;
+  }
+  .reco-grid .story-card {
+    content-visibility: auto; contain-intrinsic-size: auto 210px;
   }
   /* Large system font: labels wrap/clamp instead of breaking the bar. */
   .mobile-bottom-nav a span:last-child {

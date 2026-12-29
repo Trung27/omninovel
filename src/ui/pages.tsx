@@ -365,7 +365,30 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       list.innerHTML = data.items.map(function(item){
         var s = item.story;
         var esc = function(v){ return String(v || '').replace(/[&<>"']/g, function(ch){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]; }); };
-        return '<div class="reco-item" data-recommendation-id="' + esc(s.id) + '"><article class="card card-hover story-card"><div class="story-card-body"><h3 class="story-card-title"><a href="/story/' + esc(s.slug) + '">' + esc(s.title) + '</a></h3><p class="muted story-card-summary">' + esc(s.summary) + '</p><div class="meta-row">' + (s.chapter_count ? '<span>' + s.chapter_count + ' chương</span>' : '') + '</div></div></article><div class="reco-actions"><span class="pill reco-reason" title="' + esc(item.reason) + '">' + esc(item.reason) + '</span><button type="button" class="btn btn-sm" onclick="hideOmniRecommendation(\\'' + esc(s.id) + '\\', this)">Không quan tâm</button></div></div>';
+        var slug = encodeURIComponent(s.slug || '');
+        // Guest cards are built client-side from /api/recommendations; they must
+        // carry the same 2:3 cover frame as the server-rendered StoryCard
+        // (member view), with the same placeholder when a story has no cover.
+        var seed = String(s.category_slug || s.category_name || s.slug || s.title || '');
+        var hash = 0;
+        for (var i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+        var cover = s.cover_url
+          ? '<img src="' + esc(s.cover_url) + '" alt="Bìa truyện ' + esc(s.title) + '" class="story-cover" width="360" height="540" loading="lazy" decoding="async" sizes="(max-width: 640px) 38vw, 220px">'
+          : '<div class="story-cover story-cover-placeholder" style="--cover-hue:' + (hash % 360) + ';"><span class="story-cover-placeholder-title">' + esc(s.title) + '</span><span class="story-cover-sub">' + esc(s.category_name || 'TIỂU THUYẾT') + '</span></div>';
+        var statusLabel = { ongoing:'Đang ra', completed:'Hoàn thành', hiatus:'Tạm ngưng', oneshot:'Truyện ngắn' }[s.status] || '';
+        var badges = '';
+        if (s.category_name) badges += '<a href="/browse?category=' + encodeURIComponent(s.category_slug || '') + '" class="pill">' + esc(s.category_name) + '</a>';
+        if (statusLabel) badges += '<span class="pill">' + statusLabel + '</span>';
+        var uploader = String(s.author_name || '').trim() || 'Ẩn danh';
+        var originalAuthor = String(s.original_author || '').trim();
+        var creator = (s.work_type === 'convert' || s.work_type === 'translated')
+          ? (originalAuthor ? 'Tác giả gốc: ' + originalAuthor + ' · Người đăng: ' + uploader : 'Người đăng: ' + uploader)
+          : 'Tác giả: ' + (originalAuthor || uploader);
+        var meta = '<span>✍ ' + esc(creator) + '</span>';
+        if (s.chapter_count) meta += '<span>📖 ' + Number(s.chapter_count).toLocaleString('vi-VN') + ' chương</span>';
+        if (s.views) meta += '<span>👁 ' + Number(s.views).toLocaleString('vi-VN') + ' lượt đọc</span>';
+        if (s.rating_avg && s.review_count) meta += '<span>★ ' + Number(s.rating_avg).toFixed(1) + ' (' + s.review_count + ' đánh giá)</span>';
+        return '<div class="reco-item" data-recommendation-id="' + esc(s.id) + '"><article class="card card-hover story-card"><a href="/story/' + slug + '" class="story-cover-wrap" aria-label="Đọc ' + esc(s.title) + '">' + cover + '</a><div class="story-card-body">' + (badges ? '<div class="story-card-badges">' + badges + '</div>' : '') + '<h3 class="story-card-title"><a href="/story/' + slug + '">' + esc(s.title) + '</a></h3><p class="muted story-card-summary">' + esc(s.summary || 'Chưa có tóm tắt.') + '</p><div class="meta-row">' + meta + '</div></div></article><div class="reco-actions"><span class="pill reco-reason" title="' + esc(item.reason) + '">' + esc(item.reason) + '</span><button type="button" class="btn btn-sm" onclick="hideOmniRecommendation(\\'' + esc(s.id) + '\\', this)">Không quan tâm</button></div></div>';
       }).join('');
     }).catch(function(){ list.innerHTML = '<div class="card muted">Chưa tải được gợi ý lúc này.</div>'; });
 })();
