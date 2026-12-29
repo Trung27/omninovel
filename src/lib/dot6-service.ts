@@ -381,6 +381,9 @@ export async function buildAuthorizedEpub(
     actorKey: string;
   }
 ): Promise<{ binary: Uint8Array; fromChapter: number; toChapter: number; chapterCount: number }> {
+  if (!options.user || !isAdminRole(options.user.role)) {
+    throw new Error('Chỉ Quản trị viên mới được tải EPUB.');
+  }
   await ensureDot6Schema(env.DB);
   const canManage = options.user ? await canEditStory(env.DB, story.id, options.user.id, isAdminRole(options.user.role)) : false;
   if (!story.is_published && !canManage) throw new Error('Truyện đang tạm ẩn.');

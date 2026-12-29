@@ -2556,7 +2556,7 @@ export const StoryDetailPage: FC<{
             ) : (
               <a href="/auth" class="btn">Đăng nhập để Theo dõi & Lưu Tủ sách</a>
             )}
-            {totalChapters > 0 && (
+            {totalChapters > 0 && user && isAdminRole(user.role) && (
               <form action={`/api/stories/${story.slug}/export/epub`} method="get" style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap;" title="Chỉ xuất chương bạn có quyền đọc; tối đa 200 chương mỗi lần">
                 <label class="muted" style="font-size:0.82rem;">EPUB từ <input name="from" type="number" min="1" max={Math.max(1,totalChapters)} defaultValue="1" class="input" style="width:72px;min-height:34px;padding:5px 8px;" /></label>
                 <label class="muted" style="font-size:0.82rem;">đến <input name="to" type="number" min="1" max={Math.max(1,totalChapters)} defaultValue={Math.min(totalChapters, 200)} class="input" style="width:72px;min-height:34px;padding:5px 8px;" /></label>
@@ -2568,7 +2568,7 @@ export const StoryDetailPage: FC<{
                 ⬇ Tải HTML
               </a>
             )}
-            {totalChapters > 0 && (
+            {totalChapters > 0 && user && isAdminRole(user.role) && (
               <button
                 type="button"
                 id="btn-offline-pack"

@@ -1085,6 +1085,9 @@ apiRoutes.post('/reader/progress', async (c) => {
 apiRoutes.get('/stories/:slug/offline-pack', async (c) => {
   const slug = c.req.param('slug');
   const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) {
+    return c.json({ error: 'Chỉ Quản trị viên mới được tải gói đọc ngoại tuyến.' }, 403);
+  }
   const from = Number(c.req.query('from') || '1');
   const limit = Number(c.req.query('limit') || '50');
 

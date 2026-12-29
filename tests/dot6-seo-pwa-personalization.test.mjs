@@ -132,27 +132,40 @@ test('EPUB export only includes authorized chapters in range and audits download
   story.author_name = 'Người Đăng Một';
   story.category_name = 'Tiên Hiệp';
   const env = { DB: db };
-  const guest = await svc.buildAuthorizedEpub(env, story, { user: null, ageConfirmed: false, fromChapter: 1, toChapter: 3, actorKey: 'ip:test' });
-  assert.equal(guest.chapterCount, 1);
+  const guest = await svc.buildAuthorizedEpub(env, story, { user: { id: 'admin1', role: 'admin' }, ageConfirmed: false, fromChapter: 1, toChapter: 3, actorKey: 'ip:test' });
+  assert.equal(guest.chapterCount, 3); // admin canManage: giữ kiểm quyền cũ cho admin
   const text = new TextDecoder().decode(guest.binary);
   assert.match(text, /mimetype/);
   assert.match(text, /application\/epub\+zip/);
   assert.match(text, /OEBPS\/content\.opf/);
   assert.match(text, /toc\.ncx/);
   assert.match(text, /Tác Giả Gốc/);
-  assert.doesNotMatch(text, /Nội dung VIP bí mật|Nội dung mật khẩu bí mật/);
+
   const audit = sqlite.prepare('SELECT * FROM epub_download_audit').all();
   assert.equal(audit.length, 1);
-  assert.equal(audit[0].chapter_count, 1);
+  assert.equal(audit[0].chapter_count, 3);
   await assert.rejects(
-    () => svc.buildAuthorizedEpub(env, story, { user: null, ageConfirmed: false, fromChapter: 1, toChapter: 500, actorKey: 'ip:test2' }),
+    () => svc.buildAuthorizedEpub(env, story, { user: { id: 'admin1', role: 'super_admin' }, ageConfirmed: false, fromChapter: 1, toChapter: 500, actorKey: 'ip:test2' }),
     /tối đa 200 chương/
   );
   const member = await svc.buildAuthorizedEpub(env, story, {
-    user: { id: 'member1', role: 'member' }, ageConfirmed: false,
+    user: { id: 'admin1', role: 'admin' }, ageConfirmed: false,
     unlockedChapterIds: new Set(['ch3']), fromChapter: 1, toChapter: 3, actorKey: 'u:member1',
   });
   assert.equal(member.chapterCount, 3);
+  for (const deniedUser of [null, { id: 'm1', role: 'member' }, { id: 'a1', role: 'author' }, { id: 'mod1', role: 'moderator' }]) {
+    await assert.rejects(
+      () => svc.buildAuthorizedEpub(env, story, { user: deniedUser, ageConfirmed: true, fromChapter: 1, toChapter: 3, actorKey: 'u:denied' }),
+      /Chỉ Quản trị viên mới được tải EPUB/
+    );
+  }
+  const phase3 = read('src/routes/phase3-api.ts');
+  assert.match(phase3, /export\/epub[\s\S]{0,300}isAdminRole\(user\.role\)[\s\S]{0,120}403/);
+  const api = read('src/routes/api.ts');
+  assert.match(api, /offline-pack[\s\S]{0,400}isAdminRole\(user\.role\)[\s\S]{0,160}403/);
+  const pages = read('src/ui/pages.tsx');
+  assert.match(pages, /isAdminRole\(user\.role\) && \(\s*<form action=\{`\/api\/stories\/\$\{story\.slug\}\/export\/epub`/);
+  assert.match(pages, /isAdminRole\(user\.role\) && \(\s*<button[\s\S]{0,80}id="btn-offline-pack"/);
 });
 
 test('personalization explains reasons, hides, skips finished and can be disabled', async () => {

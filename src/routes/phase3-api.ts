@@ -40,6 +40,9 @@ export const phase3ApiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables
 // --- EPUB 3.0 export by authorized chapter range ---
 phase3ApiRoutes.get('/stories/:slug/export/epub', async (c) => {
   const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) {
+    return c.text('Chỉ Quản trị viên mới được tải EPUB.', 403);
+  }
   const flag = await c.env.DB.prepare("SELECT enabled FROM feature_flags WHERE key = 'epub_export'").first<{
     enabled: number;
   }>().catch(() => null);
