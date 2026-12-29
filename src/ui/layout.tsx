@@ -2753,6 +2753,62 @@ body.omni-keyboard-open .admin-chat-window { height: min(500px, calc(var(--omni-
   body { padding-bottom: calc(62px + env(safe-area-inset-bottom, 0px)); }
   .omni-install-pill { bottom: calc(70px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* ===== MOBILE DRAWER SCROLL FIX (real iPhone report 2026-12-29) =====
+   The drawer used to be sized to the full viewport height below the
+   header, so its last button (Đăng xuất / Đăng nhập) sat behind the
+   fixed bottom nav; when the content exactly fit the drawer there was
+   nothing to scroll and the button was unreachable. Reserve room for
+   the bottom nav (76px + safe area) in the drawer height itself so the
+   scrollable area always ends above the nav. */
+@media (max-width: 820px) {
+  .mobile-drawer {
+    max-height: calc(100vh - 58px - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100svh - 58px - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - 58px - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding-bottom: 18px;
+    scroll-padding-bottom: 18px;
+  }
+}
+/* While the menu is open the floating chat pill / install pill must not
+   cover menu buttons, and the page behind must not scroll. */
+body.omni-mobile-drawer-open { overflow: hidden; }
+body.omni-mobile-drawer-open .admin-chat-dock,
+body.omni-mobile-drawer-open .omni-install-pill { display: none !important; }
+/* Short landscape phones (e.g. 844x390) are wider than the mobile
+   breakpoint: give them the same hamburger + scrollable drawer instead
+   of the cramped desktop header, so Đăng xuất stays reachable. */
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 932px) {
+  .header-search-desktop, .main-nav, .desktop-nav,
+  .header-actions .desktop-only { display: none !important; }
+  .mobile-toggle { display: inline-flex; }
+  .mobile-bottom-nav { display: flex; }
+  .topbar-inner {
+    display: flex; min-height: 52px; flex-wrap: nowrap; gap: 8px;
+    padding: 4px max(14px, env(safe-area-inset-right, 14px)) 4px max(14px, env(safe-area-inset-left, 14px));
+  }
+  .brand { flex: 1; min-width: 0; }
+  .mobile-search-row { display: none; padding: 0 12px 10px; }
+  .mobile-search-row.open { display: block; }
+  .mobile-drawer {
+    max-height: calc(100vh - 52px - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100svh - 52px - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - 52px - env(safe-area-inset-top, 0px) - 76px - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    padding-left: max(14px, env(safe-area-inset-left, 14px));
+    padding-right: max(14px, env(safe-area-inset-right, 14px));
+    padding-bottom: 18px;
+    scroll-padding-bottom: 18px;
+  }
+  .mobile-drawer .btn, .mobile-drawer .theme-btn { min-height: 44px; }
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -2961,8 +3017,11 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                 <button
                   type="button"
                   class="header-icon-btn"
-                  onclick="document.getElementById('mobile-drawer').classList.toggle('open')"
+                  onclick="toggleOmniMobileDrawer()"
                   aria-label="Mở menu"
+                  aria-expanded="false"
+                  aria-controls="mobile-drawer"
+                  data-mobile-drawer-toggle="1"
                 >
                   ☰
                 </button>
@@ -3087,6 +3146,36 @@ function switchOmniTheme(theme) {
 (function(){
   var cur = document.documentElement.getAttribute('data-theme') || 'xianxia';
   syncThemeButtons(cur);
+})();
+
+// Mobile menu drawer: toggling also flags the body so CSS can hide the
+// floating chat pill and lock background scroll; Esc closes it. On iOS
+// Safari overflow:hidden alone does not stop touch scrolling of the page
+// behind, so swallow touchmove outside the drawer (and inside it when
+// the menu fits without scrolling, which would otherwise chain to the
+// page). Scrolling inside a scrollable drawer stays native.
+function setOmniMobileDrawer(open) {
+  var drawer = document.getElementById('mobile-drawer');
+  if (!drawer) return;
+  drawer.classList.toggle('open', open);
+  document.body.classList.toggle('omni-mobile-drawer-open', open);
+  var btn = document.querySelector('[data-mobile-drawer-toggle]');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+function toggleOmniMobileDrawer() {
+  var drawer = document.getElementById('mobile-drawer');
+  setOmniMobileDrawer(!(drawer && drawer.classList.contains('open')));
+}
+(function initOmniMobileDrawer() {
+  document.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') setOmniMobileDrawer(false);
+  });
+  document.addEventListener('touchmove', function(event) {
+    if (!document.body.classList.contains('omni-mobile-drawer-open')) return;
+    var drawer = document.getElementById('mobile-drawer');
+    if (!drawer || !drawer.contains(event.target)) { event.preventDefault(); return; }
+    if (drawer.scrollHeight <= drawer.clientHeight) event.preventDefault();
+  }, { passive: false });
 })();
 
 
