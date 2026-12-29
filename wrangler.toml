@@ -29,6 +29,9 @@ RESEND_FROM_EMAIL = "Thế Giới Mới <noreply@thegioimoiomninovel.id.vn>"
 # npx wrangler secret put SENTRY_DSN
 SENTRY_ENVIRONMENT = "production"
 # Dịch vụ xác thực người dùng Clerk: có thể dán trực tiếp CLERK_PUBLISHABLE_KEY & CLERK_SECRET_KEY tại trang /admin
+# VIP/ủng hộ truyện gốc: điền thông tin nhận tiền tại trang /admin (mục VIP) hoặc đặt secret:
+# VIP_ENABLED, VIP_BANK_NAME, VIP_BANK_ACCOUNT, VIP_BANK_HOLDER, VIP_MOMO_NUMBER, VIP_MOMO_HOLDER
+# (env ghi đè cấu hình trong DB; chưa cấu hình thì /vip hiện trạng thái sắp mở)
 
 [[d1_databases]]
 binding = "DB"

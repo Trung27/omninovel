@@ -27,6 +27,7 @@ import type { ResolvedClerkConfig } from '../lib/clerk-service';
 import type { AnalyticsLogRow, ResolvedPostHogConfig } from '../lib/posthog-service';
 import type { ResolvedUpstashConfig, UpstashLiveMetrics } from '../lib/upstash-service';
 import type { PineconeLiveStats, ResolvedPineconeConfig } from '../lib/pinecone-service';
+import { isExclusiveOriginal, type VipPaymentConfig } from '../lib/monetization-service';
 import type { ShardingOverview } from '../lib/shard-service';
 import type { R2BucketOverview } from '../lib/r2';
 import type { CommentPage, RecentCommentItem, ReviewEligibility } from '../lib/social-service';
@@ -193,7 +194,7 @@ function storyCoverHue(story: StoryRow): number {
   return hash % 360;
 }
 
-const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean }> = ({ story, aiMatched = false, priority = false }) => {
+export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean }> = ({ story, aiMatched = false, priority = false }) => {
   const updatedLabel = formatRelativeTimeVi(story.last_chapter_at || story.updated_at);
   const ratingAvg = story.rating_avg ? Number(story.rating_avg) : 0;
   return (
@@ -213,6 +214,15 @@ const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean }
           <span class={`pill ${formatWorkTypePillClass(story.work_type)}`}>
             {formatWorkTypeBadgeVi(story.work_type)}
           </span>
+          {isExclusiveOriginal(story) && (
+            <span
+              class="pill"
+              style="border:0;color:#071014;font-weight:800;background:linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc);"
+              title="Truyện sáng tác gốc độc quyền tại Thế Giới Mới"
+            >
+              ✦ Độc quyền
+            </span>
+          )}
           <span class="pill" style={formatAudiencePillStyle(story.audience)}>
             {formatAudienceBadgeVi(story.audience)}
           </span>
@@ -263,6 +273,7 @@ export const HomePage: FC<{
   topRatedPreview?: RankedStoryItem[];
   topBookmarkedPreview?: RankedStoryItem[];
   completedStories?: StoryRow[];
+  originalStories?: StoryRow[];
   recentComments?: RecentCommentItem[];
   announcement?: SiteAnnouncementConfig | null;
   supportAdmins?: SupportAdminProfile[];
@@ -287,6 +298,7 @@ export const HomePage: FC<{
   topRatedPreview = [],
   topBookmarkedPreview = [],
   completedStories = [],
+  originalStories = [],
   recentComments = [],
   announcement = null,
   supportAdmins = [],
@@ -544,6 +556,36 @@ window.hideOmniRecommendation = async function(storyId, btn) {
       </section>
     )}
 
+    <section style="margin-top:24px;" aria-labelledby="home-original-title">
+      <div class="section-head" style="margin-top:0;">
+        <div>
+          <h2 id="home-original-title" style="margin:0;">✦ Truyện Gốc Thế Giới Mới</h2>
+          <p class="muted" style="margin:3px 0 0;font-size:0.84rem;">Sáng tác gốc &amp; độc quyền của nhà — đọc sớm, ủng hộ trực tiếp tác giả qua VIP.</p>
+        </div>
+        <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+          <a href="/vip" class="btn btn-sm">👑 VIP / Ủng hộ</a>
+          <a href="/truyen-goc" class="muted">Tất cả truyện gốc →</a>
+        </span>
+      </div>
+      {originalStories.length > 0 ? (
+        <div class="grid grid-2">
+          {originalStories.slice(0, 4).map((story) => (
+            <StoryCard story={story} />
+          ))}
+        </div>
+      ) : (
+        <div class="card" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between;">
+          <p class="muted" style="margin:0;max-width:640px;line-height:1.7;">
+            Khu truyện gốc độc quyền đang được bồi đắp. Bạn là tác giả? Đăng truyện gốc tại Phòng Sáng Tác
+            để trở thành những tác phẩm đầu tiên của Thế Giới Mới.
+          </p>
+          <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+            <a href="/studio" class="btn btn-primary btn-sm">✍ Đăng truyện gốc</a>
+            <a href="/truyen-goc" class="btn btn-sm">✦ Xem khu truyện gốc</a>
+          </span>
+        </div>
+      )}
+    </section>
     {personalizedSection}
     <section style="margin-top:24px;" aria-labelledby="home-hot-title">
       <div class="section-head" style="margin-top:0;">
@@ -9176,6 +9218,7 @@ export const AdminPage: FC<{
   chatThreads: AdminChatThreadSummary[];
   trollBoxSettings: TrollBoxSettingsRow;
   trollBoxDoBound: boolean;
+  vipSettings?: VipPaymentConfig;
   operations?: AdminOperationsData;
   message?: string;
   error?: string;
@@ -9214,6 +9257,7 @@ export const AdminPage: FC<{
   chatThreads,
   trollBoxSettings,
   trollBoxDoBound,
+  vipSettings,
   operations,
   message,
   error,
@@ -9647,6 +9691,89 @@ export const AdminPage: FC<{
     </div>
 
     <div class="admin-pane" id="admin-pane-integrations">
+    <details class="admin-acc" id="vip-payment">
+      <summary>
+        <span class="admin-acc-title">👑 VIP / Ủng Hộ Truyện Gốc — Thanh Toán &amp; Nhãn Độc Quyền</span>
+        <span style="display:inline-flex;align-items:center;gap:8px;">
+          <span class={`pill ${vipSettings?.configured ? 'pill-genre' : 'pill-warning'}`}>
+            {vipSettings?.configured ? '🟢 Đang mở đăng ký' : '🟠 Chưa mở (thiếu thông tin nhận tiền)'}
+          </span>
+          <span class="admin-acc-arrow">▾</span>
+        </span>
+      </summary>
+      <div class="admin-acc-body">
+        <p class="muted" style="line-height:1.7;margin-top:0;">
+          Điền thông tin nhận tiền của chủ web (ngân hàng và/hoặc MoMo) rồi bật mở đăng ký để trang
+          <a href="/vip"> /vip</a> hiển thị hướng dẫn chuyển khoản. Khi chưa điền đủ, trang VIP chỉ hiện
+          trạng thái “sắp mở” và không hiển thị số tài khoản nào. Biến môi trường VIP_* (nếu đặt trên
+          Cloudflare) sẽ ghi đè các giá trị tại đây. VIP chỉ gắn với truyện gốc/độc quyền, không thu phí truyện dịch.
+        </p>
+        <form action="/api/admin/vip/settings" method="post" class="grid" style="gap:12px;margin-bottom:18px;">
+          <div class="grid grid-3" style="gap:10px;align-items:start;">
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Tên ngân hàng</label>
+              <input class="input" name="bank_name" value={vipSettings?.bankName || ''} placeholder="Ví dụ: Vietcombank" />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Số tài khoản</label>
+              <input class="input" name="bank_account" value={vipSettings?.bankAccount || ''} inputMode="numeric" autocomplete="off" />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Chủ tài khoản</label>
+              <input class="input" name="bank_holder" value={vipSettings?.bankHolder || ''} autocomplete="off" />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Số MoMo</label>
+              <input class="input" name="momo_number" value={vipSettings?.momoNumber || ''} inputMode="tel" autocomplete="off" />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Chủ ví MoMo</label>
+              <input class="input" name="momo_holder" value={vipSettings?.momoHolder || ''} autocomplete="off" />
+            </div>
+            <div>
+              <label class="muted" style="font-size:0.8rem;">Nội dung chuyển khoản mẫu</label>
+              <input class="input" name="transfer_note" value={vipSettings?.transferNote || ''} placeholder="VIP [tên tài khoản] [gói]" />
+            </div>
+          </div>
+          <div>
+            <label class="muted" style="font-size:0.8rem;">Ghi chú liên hệ hiển thị trên trang VIP</label>
+            <input class="input" name="contact_note" value={vipSettings?.contactNote || ''} />
+          </div>
+          <label style="display:flex;gap:8px;align-items:center;">
+            <input type="checkbox" name="enabled" value="1" checked={Boolean(vipSettings?.enabled)} />
+            Mở đăng ký VIP (chỉ có hiệu lực khi đã điền đủ ngân hàng hoặc MoMo)
+          </label>
+          <div>
+            <button type="submit" class="btn btn-primary">💾 Lưu cấu hình VIP</button>
+          </div>
+        </form>
+        <form action="/api/admin/stories/exclusive" method="post" class="grid" style="gap:10px;">
+          <strong>✦ Gắn / gỡ nhãn “Độc quyền” cho truyện gốc</strong>
+          <p class="muted" style="margin:0;line-height:1.7;">
+            Chỉ truyện sáng tác gốc mới gắn được nhãn này; hệ thống tự từ chối truyện dịch/convert.
+            Danh sách dưới đây gồm các truyện gốc mới nhất.
+          </p>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;">
+            <div style="flex:1;min-width:min(100%,280px);">
+              <label class="muted" style="font-size:0.8rem;">Truyện gốc</label>
+              <select class="input" name="story_id" required>
+                <option value="">— Chọn truyện gốc —</option>
+                {allStories.filter((st) => st.work_type === 'original').map((st) => (
+                  <option value={st.id}>
+                    {st.title}{Number(st.is_exclusive_original) === 1 ? ' (đang Độc quyền)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label style="display:flex;gap:8px;align-items:center;min-height:44px;">
+              <input type="checkbox" name="exclusive" value="1" />
+              Gắn nhãn Độc quyền (bỏ chọn để gỡ)
+            </label>
+            <button type="submit" class="btn">Cập nhật nhãn</button>
+          </div>
+        </form>
+      </div>
+    </details>
     <details class="admin-acc" id="resend-email">
       <summary>
         <span class="admin-acc-title">📧 Gửi Email Tự Động — Resend</span>
@@ -11059,6 +11186,7 @@ const ADMIN_HASH_MAP = {
   'posthog-analytics': 'integrations',
   'upstash-redis': 'integrations',
   'pinecone-vector': 'integrations',
+  'vip-payment': 'integrations',
 };
 
 window.switchAdminTab = function(tab, keepHash) {

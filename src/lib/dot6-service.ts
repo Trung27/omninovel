@@ -300,6 +300,12 @@ export async function buildSitemapSegment(env: Env, kind: string, page: number):
       { loc: `${origin}/collections`, changefreq: 'daily', priority: '0.7' },
       { loc: `${origin}/requests`, changefreq: 'daily', priority: '0.6' },
       { loc: `${origin}/news`, changefreq: 'daily', priority: '0.6' },
+      { loc: `${origin}/truyen-goc`, changefreq: 'daily', priority: '0.8' },
+      { loc: `${origin}/vip`, changefreq: 'weekly', priority: '0.7' },
+      { loc: `${origin}/terms`, changefreq: 'monthly', priority: '0.3' },
+      { loc: `${origin}/privacy`, changefreq: 'monthly', priority: '0.3' },
+      { loc: `${origin}/ban-quyen`, changefreq: 'monthly', priority: '0.3' },
+      { loc: `${origin}/lien-he`, changefreq: 'monthly', priority: '0.3' },
     ]);
   }
   if (kind === 'stories') {

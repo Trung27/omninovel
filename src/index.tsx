@@ -163,6 +163,8 @@ import {
 } from './lib/dot6-service';
 import { syncStoryFts } from './lib/novel-service';
 import { getAdminDashboard, getAuthorAnalyticsPeriod, getChapterIntegrity, listAdminTable, listModerationQueue, listStudioStories, type AdminEntity } from './lib/admin-service';
+import { getVipPaymentConfig, listOriginalStories } from './lib/monetization-service';
+import { ContactPage, CopyrightPage, OriginalStoriesPage, VipPage } from './ui/monetization-pages';
 
 export { TrollBoxRoom };
 
@@ -658,7 +660,7 @@ app.get('/', async (c) => {
     | 'day'
     | 'week'
     | 'month';
-  const [homeShared, trollBox, latest, newest, hotStories, unread] = await Promise.all([
+  const [homeShared, trollBox, latest, newest, hotStories, unread, originalHome] = await Promise.all([
     getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_SHARED, 60, async () => {
       const [featuredRes, topRankedRes, completedRes, recentCommentsRes, announcementRes, supportAdminsRes, categoriesRes, tagsRes, featuredCollectionsRes, challengeSpotlightRes, topNominatedRes, topRatedRes, topBookmarkedRes] = await Promise.all([
         c.env.DB.prepare(
@@ -715,6 +717,7 @@ app.get('/', async (c) => {
       ? Promise.resolve(null)
       : getRankedStories(c.env.DB, { period: hotPeriod, workType: 'all', limit: 10 }),
     getUnreadNotificationCount(c.env.DB, user?.id),
+    listOriginalStories(c.env.DB, { limit: 4, exclusiveOnly: true }).catch(() => ({ stories: [], total: 0, page: 1, totalPages: 1 })),
   ]);
 
   const [recommendations, personalizationEnabled] = user
@@ -738,6 +741,7 @@ app.get('/', async (c) => {
       topRatedPreview={homeShared.topRated || []}
       topBookmarkedPreview={homeShared.topBookmarked || []}
       completedStories={homeShared.completed || []}
+      originalStories={originalHome.stories || []}
       recentComments={homeShared.recentComments || []}
       announcement={homeShared.announcement || null}
       supportAdmins={homeShared.supportAdmins || []}
@@ -751,6 +755,53 @@ app.get('/', async (c) => {
     />
   );
 });
+
+app.get('/truyen-goc', async (c) => {
+  const user = c.get('user');
+  // Ready-gate: the original-stories area only surfaces originals an admin
+  // has explicitly marked exclusive/ready. Unmarked originals (including
+  // works still being completed) are never featured here automatically.
+  const exclusiveOnly = true;
+  const page = Math.max(1, Math.floor(Number(c.req.query('page')) || 1));
+  const [result, unread] = await Promise.all([
+    listOriginalStories(c.env.DB, { limit: 24, page, exclusiveOnly }),
+    getUnreadNotificationCount(c.env.DB, user?.id),
+  ]);
+  return c.html(
+    <OriginalStoriesPage
+      user={user}
+      stories={result.stories}
+      total={result.total}
+      page={result.page}
+      totalPages={result.totalPages}
+      exclusiveOnly={exclusiveOnly}
+      unreadNotifications={unread}
+    />
+  );
+});
+
+app.get('/vip', async (c) => {
+  const user = c.get('user');
+  const [payment, unread] = await Promise.all([
+    getVipPaymentConfig(c.env),
+    getUnreadNotificationCount(c.env.DB, user?.id),
+  ]);
+  return c.html(<VipPage user={user} payment={payment} unreadNotifications={unread} />);
+});
+
+app.get('/ban-quyen', async (c) => {
+  const user = c.get('user');
+  const unread = await getUnreadNotificationCount(c.env.DB, user?.id);
+  return c.html(<CopyrightPage user={user} unreadNotifications={unread} />);
+});
+app.get('/copyright', (c) => c.redirect('/ban-quyen', 301));
+
+app.get('/lien-he', async (c) => {
+  const user = c.get('user');
+  const unread = await getUnreadNotificationCount(c.env.DB, user?.id);
+  return c.html(<ContactPage user={user} unreadNotifications={unread} />);
+});
+app.get('/contact', (c) => c.redirect('/lien-he', 301));
 
 app.get('/browse', async (c) => {
   const user = c.get('user');
@@ -1850,7 +1901,7 @@ app.get('/privacy', (c) => {
     <Layout title="Chính Sách Quyền Riêng Tư" user={user} activePath="/privacy">
       <div class="card" style="max-width:780px;margin:28px auto;line-height:1.75;">
         <h1 style="margin-top:0;">Chính Sách Quyền Riêng Tư — Thế Giới Mới</h1>
-        <p class="muted">Cập nhật lần cuối: 26/12/2026 · Tên miền chính thức: thegioimoiomninovel.id.vn</p>
+        <p class="muted">Cập nhật lần cuối: 30/12/2026 · Tên miền chính thức: thegioimoiomninovel.id.vn</p>
         <h3>1. Thông tin chúng tôi thu thập</h3>
         <p>
           Khi bạn đăng ký hoặc đăng nhập vào <strong>Thế Giới Mới</strong> (qua Email, Google, Facebook hoặc Apple), hệ thống chỉ lưu trữ các thông tin định danh cơ bản gồm: tên hiển thị, ảnh đại diện (nếu có) và địa chỉ email liên hệ để đồng bộ tủ sách, lịch sử đọc truyện và tác phẩm sáng tác của bạn.
@@ -1859,7 +1910,13 @@ app.get('/privacy', (c) => {
         <p>
           Dữ liệu của bạn chỉ được dùng để xác thực tài khoản, lưu tiến độ đọc chương, gửi thông báo chương mới hoặc khôi phục mật khẩu theo yêu cầu của chính bạn. Chúng tôi tuyệt đối không bán hoặc chia sẻ thông tin cá nhân của độc giả cho bên thứ ba vì mục đích quảng cáo.
         </p>
-        <h3>3. Bảo mật &amp; Quyền của người dùng</h3>
+        <h3>3. Đo lường &amp; phân tích</h3>
+        <p>
+          Thế Giới Mới có thể dùng công cụ phân tích hành vi (ví dụ PostHog) và tham số nguồn truy cập
+          (UTM) trên liên kết từ mạng xã hội để hiểu độc giả đến từ đâu và cải thiện trải nghiệm. Dữ liệu
+          đo lường dùng cho thống kê tổng hợp, không bán cho bên thứ ba.
+        </p>
+        <h3>4. Bảo mật &amp; Quyền của người dùng</h3>
         <p>
           Mọi kết nối đều được mã hóa qua HTTPS/TLS. Bạn có toàn quyền chỉnh sửa hồ sơ hoặc yêu cầu xóa toàn bộ dữ liệu tài khoản bất cứ lúc nào theo hướng dẫn tại trang{' '}
           <a href="/data-deletion" style="color:var(--accent);font-weight:600;">Yêu cầu xóa dữ liệu người dùng</a>.
@@ -1875,7 +1932,7 @@ app.get('/terms', (c) => {
     <Layout title="Điều Khoản Dịch Vụ" user={user} activePath="/terms">
       <div class="card" style="max-width:780px;margin:28px auto;line-height:1.75;">
         <h1 style="margin-top:0;">Điều Khoản Dịch Vụ — Thế Giới Mới</h1>
-        <p class="muted">Cập nhật lần cuối: 26/12/2026 · Nền tảng đọc &amp; sáng tác tiểu thuyết trực tuyến</p>
+        <p class="muted">Cập nhật lần cuối: 30/12/2026 · Nền tảng đọc &amp; sáng tác tiểu thuyết trực tuyến</p>
         <h3>1. Quy định chung</h3>
         <p>
           Khi truy cập và sử dụng <strong>Thế Giới Mới</strong> (<code>https://thegioimoiomninovel.id.vn</code>), bạn đồng ý tuân thủ các quy tắc cộng đồng văn minh, tôn trọng bản quyền tác giả và không đăng tải nội dung vi phạm pháp luật.
@@ -1884,7 +1941,16 @@ app.get('/terms', (c) => {
         <p>
           Tác giả giữ quyền sở hữu đối với các tác phẩm sáng tác gốc do mình đăng tải. Ban quản trị có quyền ẩn hoặc gỡ bỏ các nội dung vi phạm tiêu chuẩn cộng đồng hoặc nhận được khiếu nại bản quyền hợp lệ.
         </p>
-        <h3>3. Tài khoản người dùng</h3>
+        <h3>3. Truyện gốc, VIP &amp; ủng hộ</h3>
+        <p>
+          Gói VIP/ủng hộ tại <a href="/vip">/vip</a> chỉ mở quyền lợi trên truyện sáng tác gốc và độc
+          quyền có quyền đăng tải tại Thế Giới Mới (đọc sớm, huy hiệu, TTS ưu tiên). Thế Giới Mới không
+          thu phí đọc truyện dịch/convert. VIP không tự động gia hạn; quyền lợi được kích hoạt sau khi
+          ban quản trị đối soát chuyển khoản. Nếu không kích hoạt được do lỗi của Thế Giới Mới, người
+          dùng được hoàn lại hoặc cộng bù thời gian. Quy trình bản quyền và gỡ bỏ nội dung xem tại{' '}
+          <a href="/ban-quyen">Bản quyền &amp; gỡ bỏ nội dung</a>.
+        </p>
+        <h3>4. Tài khoản người dùng</h3>
         <p>
           Người dùng chịu trách nhiệm bảo mật thông tin đăng nhập của mình. Nếu phát hiện truy cập trái phép, vui lòng đổi mật khẩu hoặc liên hệ quản trị viên qua trang <a href="/feedback">Góp ý / Báo lỗi</a>.
         </p>
@@ -2131,7 +2197,7 @@ app.get('/admin', async (c) => {
     return c.redirect('/auth?error=' + encodeURIComponent('Bạn cần đăng nhập bằng tài khoản Gmail có quyền Quản trị viên.'));
   }
 
-  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings] =
+  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings] =
     await Promise.all([
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>(),
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM stories').first<{ cnt: number }>(),
@@ -2192,6 +2258,7 @@ app.get('/admin', async (c) => {
       listFeedbackTickets(c.env.DB, { limit: 60 }),
       listAdminChatThreads(c.env.DB, 'all', 40),
       getTrollBoxSettings(c.env.DB),
+      getVipPaymentConfig(c.env),
     ]);
 
   const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
@@ -2279,6 +2346,7 @@ app.get('/admin', async (c) => {
       chatThreads={chatThreads}
       trollBoxSettings={trollBoxSettings}
       trollBoxDoBound={Boolean(c.env.TROLL_BOX_DO)}
+      vipSettings={vipSettings}
       message={c.req.query('msg')}
       error={c.req.query('err') || c.req.query('error')}
     />

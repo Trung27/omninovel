@@ -49,6 +49,17 @@ export interface Env {
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
   IMAGE_RESIZING_ENABLED?: string;
+  // VIP/support payment configuration (owner-provided; env wins over the
+  // vip_settings row edited in /admin). Leave unset until the owner supplies
+  // real bank/MoMo details — /vip then shows a "sắp mở" state.
+  VIP_ENABLED?: string;
+  VIP_BANK_NAME?: string;
+  VIP_BANK_ACCOUNT?: string;
+  VIP_BANK_HOLDER?: string;
+  VIP_MOMO_NUMBER?: string;
+  VIP_MOMO_HOLDER?: string;
+  VIP_TRANSFER_NOTE?: string;
+  VIP_CONTACT_NOTE?: string;
 }
 
 export interface SessionUser {
@@ -84,6 +95,8 @@ export interface StoryRow {
   language: string;
   is_published: number;
   is_featured: number;
+  /** Admin-marked original-exclusive flag; only meaningful when work_type='original'. */
+  is_exclusive_original?: number;
   word_count: number;
   chapter_count: number;
   views: number;

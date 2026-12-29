@@ -1700,6 +1700,11 @@ img.story-cover { display: block; }
 .theme-menu-panel .theme-dock { width: 100%; display: grid; grid-template-columns: 1fr 1fr; border-radius: 13px; }
 .theme-menu-panel .theme-btn { min-height: 44px; }
 .mobile-search-row { display: none; }
+@media (max-width: 1500px) {
+  .topbar-inner { gap: 10px; }
+  .brand { font-size: 1.3rem; }
+  .nav-link { padding-inline: 7px; font-size: 0.86rem; }
+}
 @media (max-width: 1120px) {
   .topbar-inner { grid-template-columns: auto auto minmax(180px, 1fr) auto; gap: 9px; padding-inline: 14px; }
   .brand { font-size: 1.28rem; }
@@ -2920,6 +2925,8 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
 
             <nav class="main-nav desktop-nav" aria-label="Điều hướng chính">
               <a href="/browse" class={`nav-link ${activePath === '/browse' ? 'active' : ''}`}>Kho Truyện</a>
+              <a href="/truyen-goc" class={`nav-link ${activePath === '/truyen-goc' ? 'active' : ''}`}>Truyện Gốc</a>
+              <a href="/vip" class={`nav-link ${activePath === '/vip' ? 'active' : ''}`}>VIP</a>
               <a href="/ranking" class={`nav-link ${activePath === '/ranking' ? 'active' : ''}`}>Xếp Hạng</a>
               <details class="header-menu genre-menu">
                 <summary class="nav-link" aria-label="Mở danh mục thể loại">Thể loại ▾</summary>
@@ -3071,6 +3078,8 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
               <div class="mobile-drawer-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
                 <a href="/" class="btn btn-sm">🏠 Trang Chủ</a>
                 <a href="/browse" class="btn btn-sm">📚 Kho Truyện</a>
+                <a href="/truyen-goc" class="btn btn-sm">✦ Truyện Gốc</a>
+                <a href="/vip" class="btn btn-sm">👑 VIP / Ủng Hộ</a>
                 <a href="/ranking" class="btn btn-sm">🏆 Bảng Xếp Hạng</a>
                 <a href="/collections" class="btn btn-sm">🗂 Bộ Sưu Tập</a>
                 <a href="/challenges" class="btn btn-sm">🏆 Thử Thách</a>
@@ -3108,7 +3117,14 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                 <strong style="color:var(--accent);font-family:'Charm','Noto Serif',cursive;font-size:1.3rem;">Thế Giới Mới</strong> — Nền tảng đọc &amp; sáng tác tiểu thuyết trực tuyến
               </div>
             </div>
-            <div>Chủ đề: Tiên Hiệp · Khoa Học Kỹ Thuật · Thư Hương · Sáng</div>
+            <nav aria-label="Liên kết cuối trang" style="display:flex;gap:14px;flex-wrap:wrap;">
+              <a href="/truyen-goc">Truyện Gốc</a>
+              <a href="/vip">VIP / Ủng Hộ</a>
+              <a href="/terms">Điều Khoản</a>
+              <a href="/privacy">Bảo Mật</a>
+              <a href="/ban-quyen">Bản Quyền &amp; Gỡ Bỏ</a>
+              <a href="/lien-he">Liên Hệ</a>
+            </nav>
           </div>
         </footer>
 
@@ -3744,7 +3760,18 @@ if (navigator.onLine) {
         theme: document.documentElement.getAttribute('data-theme') || 'xianxia',
         screenWidth: window.innerWidth || 0,
         screenHeight: window.innerHeight || 0,
-        properties: Object.assign(parseStoryContext(), extraProps || {})
+        properties: Object.assign(parseStoryContext(), (function() {
+          // UTM attribution for social links (Facebook/TikTok/YouTube -> /vip, /truyen-goc)
+          var utm = {};
+          try {
+            var q = new URLSearchParams(window.location.search);
+            ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].forEach(function(k) {
+              var v = q.get(k);
+              if (v) utm[k] = String(v).slice(0, 120);
+            });
+          } catch (e) {}
+          return utm;
+        })(), extraProps || {})
       });
       if (useBeaconOnly && typeof navigator.sendBeacon === 'function') {
         var ok = navigator.sendBeacon('/api/telemetry/posthog', new Blob([payload], { type: 'text/plain;charset=UTF-8' }));

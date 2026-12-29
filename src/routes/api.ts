@@ -35,6 +35,7 @@ import {
   resolveOrCreateUserPseudByName,
 } from '../lib/social-service';
 import { setChapterPassword, writeAuditLog } from '../lib/advanced-service';
+import { setStoryExclusiveOriginal, updateVipSettings } from '../lib/monetization-service';
 import {
   buildOmniEmailHtml,
   createAndSendPasswordResetEmail,
@@ -2096,6 +2097,63 @@ apiRoutes.post('/admin/posthog/settings', async (c) => {
   );
   return c.redirect(
     '/admin?msg=' + encodeURIComponent('Đã lưu cấu hình phân tích hành vi PostHog thành công!') + '#posthog-analytics'
+  );
+});
+
+// --- ADMIN: VIP/SUPPORT PAYMENT CONFIG + ORIGINAL-EXCLUSIVE LABEL ---
+apiRoutes.post('/admin/vip/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  await updateVipSettings(c.env.DB, {
+    enabled: form.enabled === '1' || form.enabled === 'on',
+    bankName: String(form.bank_name || ''),
+    bankAccount: String(form.bank_account || ''),
+    bankHolder: String(form.bank_holder || ''),
+    momoNumber: String(form.momo_number || ''),
+    momoHolder: String(form.momo_holder || ''),
+    transferNote: String(form.transfer_note || ''),
+    contactNote: String(form.contact_note || ''),
+  });
+  // Audit without echoing account numbers into the log.
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    'vip_settings_update',
+    'vip_settings',
+    `Cập nhật cấu hình thanh toán VIP (mở đăng ký: ${form.enabled === '1' || form.enabled === 'on' ? 'bật' : 'tắt'})`
+  );
+  return c.redirect(
+    '/admin?msg=' + encodeURIComponent('Đã lưu cấu hình thanh toán VIP. Trang /vip chỉ mở đăng ký khi thông tin nhận tiền đã điền đủ.') + '#vip-payment'
+  );
+});
+
+apiRoutes.post('/admin/stories/exclusive', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+
+  const form = await c.req.parseBody();
+  const storyId = String(form.story_id || '').trim();
+  const exclusive = form.exclusive === '1' || form.exclusive === 'on';
+  if (!storyId) {
+    return c.redirect('/admin?err=' + encodeURIComponent('Hãy chọn một truyện gốc.') + '#vip-payment');
+  }
+  const res = await setStoryExclusiveOriginal(c.env.DB, storyId, exclusive);
+  if (!res.ok) {
+    return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#vip-payment');
+  }
+  await writeAuditLog(
+    c.env.DB,
+    user.email,
+    exclusive ? 'story_exclusive_on' : 'story_exclusive_off',
+    storyId,
+    `${exclusive ? 'Gắn' : 'Gỡ'} nhãn Độc quyền: ${res.title}`
+  );
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`${exclusive ? 'Đã gắn' : 'Đã gỡ'} nhãn Độc quyền cho “${res.title}”.`) +
+      '#vip-payment'
   );
 });
 

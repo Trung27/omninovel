@@ -21,3 +21,13 @@ SENTRY_ENVIRONMENT=production
 # Cấu hình dịch vụ xác thực người dùng Clerk (https://clerk.com — hoặc dán trực tiếp trong trang /admin)
 CLERK_PUBLISHABLE_KEY=
 CLERK_SECRET_KEY=
+
+# VIP/ủng hộ truyện gốc (để trống = trang /vip hiện trạng thái sắp mở)
+VIP_ENABLED=
+VIP_BANK_NAME=
+VIP_BANK_ACCOUNT=
+VIP_BANK_HOLDER=
+VIP_MOMO_NUMBER=
+VIP_MOMO_HOLDER=
+VIP_TRANSFER_NOTE=
+VIP_CONTACT_NOTE=
