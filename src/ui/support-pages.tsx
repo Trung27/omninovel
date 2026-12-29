@@ -269,8 +269,9 @@ export const HomeAdminAvatarChatWidget: FC<{
         @media (max-width: 820px) {
           .admin-chat-dock {
             right: max(10px, env(safe-area-inset-right, 10px));
-            bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+            bottom: calc(150px + env(safe-area-inset-bottom, 0px));
           }
+          .admin-avt-bar { opacity: 0.94; }
           .admin-avt-label-txt { display: none; }
           /* Collapse to avatar-only pill so it stops covering content/nav. */
           .admin-avt-bar { padding: 5px 8px; gap: 6px; }

@@ -67,5 +67,5 @@ test('iOS audit: drawer grid, carousel footer and chat widget cannot overflow', 
   // Chat widget collapses to avatars above the bottom nav on mobile.
   const support = read('src/ui/support-pages.tsx');
   assert.match(support, /\.admin-avt-bar \.admin-avt-trigger:last-child \{ display: none; \}/);
-  assert.match(support, /bottom: calc\(80px \+ env\(safe-area-inset-bottom, 0px\)\)/);
+  assert.match(support, /bottom: calc\(150px \+ env\(safe-area-inset-bottom, 0px\)\)/);
 });

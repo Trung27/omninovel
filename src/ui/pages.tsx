@@ -4146,7 +4146,7 @@ export const ReaderPage: FC<{
                   />
                 </label>
                 <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;" title="Âm lượng giọng đọc">
-                  🔊
+                  🔊 <span id="tts-vol-label" style="min-width:34px;">100%</span>
                   <input
                     id="tts-vol"
                     type="range"
@@ -4217,7 +4217,7 @@ export const ReaderPage: FC<{
                 <option value="tinh-lang">🌌 Không Gian Tĩnh Lặng</option>
               </select>
               <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;" title="Âm lượng nhạc nền">
-                🔈
+                🔈 <span id="bgm-vol-label" style="min-width:34px;">55%</span>
                 <input
                   id="bgm-vol"
                   type="range"
@@ -4704,6 +4704,42 @@ let P_COUNTS = ${JSON.stringify(paragraphCounts)};
 let activePIndex = null;
 let activePId = null;
 let activePExcerpt = '';
+
+
+// iOS Safari ignores HTMLAudioElement.volume (hardware buttons only), so
+// route media elements through a WebAudio GainNode for real volume control.
+let omniAudioCtx = null;
+const omniGainNodes = {};
+function omniEnsureAudioGraph(elId, vol) {
+  try {
+    const el = document.getElementById(elId);
+    if (!el) return null;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!omniAudioCtx) omniAudioCtx = new AC();
+    if (omniAudioCtx.state === 'suspended') omniAudioCtx.resume();
+    if (!omniGainNodes[elId]) {
+      const src = omniAudioCtx.createMediaElementSource(el);
+      const g = omniAudioCtx.createGain();
+      src.connect(g);
+      g.connect(omniAudioCtx.destination);
+      omniGainNodes[elId] = g;
+    }
+    const v = Math.max(0, Math.min(1, Number(vol)));
+    omniGainNodes[elId].gain.setTargetAtTime(v, omniAudioCtx.currentTime, 0.03);
+    el.volume = 1;
+    return omniGainNodes[elId];
+  } catch (e) { return null; }
+}
+function omniSetElementVolume(elId, vol) {
+  const v = Math.max(0, Math.min(1, Number(vol)));
+  const g = omniEnsureAudioGraph(elId, v);
+  const el = document.getElementById(elId);
+  if (el && !g) el.volume = v;
+  return g;
+}
+window.__omniGainValue = function(id) { return omniGainNodes[id] ? omniGainNodes[id].gain.value : null; };
+window.__omniAudioState = function() { return omniAudioCtx ? omniAudioCtx.state : null; };
 
 // --- PAGINATED PAGE-FLIP MODE + VALID VIEW TRACKING (Active Dwell + True Scroll / Page-Flip + Anti-Cheat + Offline Queue) ---
 let readerPaginationMode = 'scroll'; // 'scroll' | 'paged'
@@ -6880,7 +6916,7 @@ function playTtsStep(runId, fromAutoplayQuery) {
     if (!audio) { stopTTS(); return; }
     audio.src = '/api/tts?q=' + encodeURIComponent(item.text);
     audio.playbackRate = rate;
-    audio.volume = vol;
+    omniSetElementVolume('tts-audio', vol);
     preloadNextTtsChunk(ttsIndex + 1);
     audio.onended = () => {
       if (runId !== ttsRunId || ttsState !== 'playing') return;
@@ -7042,6 +7078,7 @@ function toggleTTS() {
   hideAutoplayPromptBanner();
   const mode = getTtsVoiceMode();
   const audio = document.getElementById('tts-audio');
+  omniSetElementVolume('tts-audio', getTtsVol());
   if (ttsState === 'playing') {
     saveListeningPosition();
     ttsState = 'paused';
@@ -7058,7 +7095,7 @@ function toggleTTS() {
     updateTtsButtons();
     if (mode === 'online-vi' && audio && audio.src) {
       audio.playbackRate = getTtsRate();
-      audio.volume = getTtsVol();
+      omniSetElementVolume('tts-audio', getTtsVol());
       audio.play().catch(() => playTtsStep(ttsRunId, false));
     } else if ('speechSynthesis' in window && window.speechSynthesis.paused) {
       window.speechSynthesis.resume();
@@ -7092,13 +7129,19 @@ function onTtsPrefChange(voiceChanged) {
   if (rateLbl) rateLbl.textContent = rate.toFixed(1) + 'x';
   const pitchLbl = document.getElementById('tts-pitch-label');
   if (pitchLbl) pitchLbl.textContent = getTtsPitch().toFixed(1);
+  const volLbl = document.getElementById('tts-vol-label');
+  if (volLbl) volLbl.textContent = volPct + '%';
+  if (getTtsVoiceMode() !== 'online-vi' && /iPhone|iPad|iPod/.test(navigator.userAgent || '')) {
+    setTtsStatus('Giọng hệ thống trên iOS theo nút âm lượng máy; thanh trượt áp dụng đầy đủ cho giọng Việt trực tuyến.');
+  }
   saveTtsPrefs({ voice: getTtsVoiceMode(), rate, pitch: getTtsPitch(), vol: volPct, continueNext: getTtsContinueNext() });
 
   const audio = document.getElementById('tts-audio');
+  omniSetElementVolume('tts-audio', volPct / 100);
   if (ttsState === 'playing') {
     if (!voiceChanged && getTtsVoiceMode() === 'online-vi' && audio && !audio.paused) {
       audio.playbackRate = rate;
-      audio.volume = volPct / 100;
+      omniSetElementVolume('tts-audio', volPct / 100);
     } else {
       // Restart current chunk cleanly; ttsIndex/paragraph position is preserved.
       stopCurrentPlaybackOnly();
@@ -7106,7 +7149,7 @@ function onTtsPrefChange(voiceChanged) {
     }
   } else if (ttsState === 'paused' && audio) {
     audio.playbackRate = rate;
-    audio.volume = volPct / 100;
+    omniSetElementVolume('tts-audio', volPct / 100);
   }
 }
 
@@ -7277,7 +7320,7 @@ function startBGMStyle(style) {
 
   if (audio && trackUrl) {
     audio.src = trackUrl;
-    audio.volume = vol;
+    omniSetElementVolume('bgm-audio', vol);
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
@@ -7383,8 +7426,8 @@ function updateBGMVolume() {
   const el = document.getElementById('bgm-vol');
   const val = el ? Number(el.value) : 55;
   saveBgmPrefs({ vol: val });
-  const audio = document.getElementById('bgm-audio');
-  if (audio) audio.volume = val / 100;
+  omniSetElementVolume('bgm-audio', val / 100);
+  const bl = document.getElementById('bgm-vol-label'); if (bl) bl.textContent = val + '%';
   if (bgmMaster && bgmCtx) {
     bgmMaster.gain.setTargetAtTime((val / 100) * 0.55, bgmCtx.currentTime, 0.08);
   }
@@ -7408,6 +7451,8 @@ function toggleBGM() {
     saveBgmPrefs({ enabled: false });
   } else {
     bgmPlaying = true;
+    const volEl0 = document.getElementById('bgm-vol');
+    omniEnsureAudioGraph('bgm-audio', (volEl0 ? Number(volEl0.value) : 55) / 100);
     startBGMStyle(style);
     btn.textContent = '🎵 Nhạc nền: Đang phát';
     btn.classList.add('btn-primary');

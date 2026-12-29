@@ -2407,6 +2407,52 @@ body.omni-scroll-locked {
   }
   .dropdown-panel { max-width: calc(100vw - 24px); }
 }
+/* ===== iOS REAL-DEVICE FIXES: cards / studio forms / reader ===== */
+input[type="datetime-local"], input[type="date"], input[type="time"] {
+  -webkit-appearance: none; appearance: none;
+  display: block; width: 100%; max-width: 100%; min-width: 0;
+  height: 44px; min-height: 44px; text-align: left;
+}
+input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+.grid > *, form .grid > * { min-width: 0; }
+@media (max-width: 820px) {
+  /* Badge rows must wrap fully instead of being sliced by fixed height. */
+  .story-card-badges { height: auto; overflow: visible; }
+  .story-card .meta-row > span:first-child {
+    white-space: normal; overflow: visible; text-overflow: clip;
+    overflow-wrap: anywhere; line-height: 1.45;
+  }
+  .story-card-title { min-height: 0; }
+  /* Studio forms: compact, nothing wider than the card. */
+  .card form .input, .card form select, .card form textarea { max-width: 100%; }
+  .mgr-ch-toolbar {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px;
+  }
+  .mgr-ch-toolbar .input, .mgr-ch-toolbar select { min-width: 0 !important; width: 100%; }
+  .mgr-ch-toolbar select { width: auto; max-width: 46vw; }
+  .mgr-ch-toolbar .btn { min-height: 44px; }
+  #chapters-manager { scroll-margin-bottom: calc(150px + env(safe-area-inset-bottom, 0px)); padding-bottom: 18px; }
+  /* Reader toolbar: even 2-column grid, collapse joins the grid. */
+  .reader-toolbar-head { display: block; }
+  .reader-tool-tabs {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+  }
+  .reader-tab-btn { justify-content: center; min-width: 0; padding-inline: 6px; }
+  .reader-toolbar-head > .reader-collapse-btn {
+    width: 100%; justify-content: center; margin-top: 6px;
+  }
+  .read-progress-label {
+    top: auto; bottom: calc(138px + env(safe-area-inset-bottom, 0px));
+  }
+  /* Paragraph comment button gets its own gutter, never over text. */
+  .reader-content p { padding-right: 52px; }
+  .p-cmt-btn { right: 0; top: 0; }
+  .reader-mobile-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .reader-mobile-bar a, .reader-mobile-bar button { min-width: 0; padding-inline: 2px; }
+  /* Volume sliders: bigger thumb/track targets on iOS. */
+  input[type="range"] { min-height: 44px; accent-color: var(--accent); }
+}
+
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
