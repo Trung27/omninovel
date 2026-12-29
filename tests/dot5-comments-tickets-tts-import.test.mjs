@@ -1,25 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { bundle as bundleEntry } from './helpers.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const bundleCache = new Map();
 
 function bundle(entry) {
-  if (!bundleCache.has(entry)) {
-    const dir = mkdtempSync(join(tmpdir(), 'omninovel-dot5-'));
-    const out = join(dir, 'bundle.mjs');
-    execFileSync(join(root, 'node_modules/.bin/esbuild'), [
-      join(root, entry), '--bundle', '--platform=node', '--format=esm', `--outfile=${out}`,
-    ], { encoding: 'utf8' });
-    bundleCache.set(entry, import(out));
-  }
+  if (!bundleCache.has(entry)) bundleCache.set(entry, bundleEntry(entry, 'omninovel-dot5-'));
   return bundleCache.get(entry);
 }
 

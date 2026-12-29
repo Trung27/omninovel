@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -89,31 +89,29 @@ test('library and notifications show progress, new chapters and grouping', () =>
 test('migration 0026 adds progress, prefs and grouped notification columns idempotently in sqlite', () => {
   const migration = read('migrations/0026_reader_progress_prefs_notifications.sql');
   assert.match(migration, /Rollback/i);
-  const script = String.raw`
-import sqlite3
-sql = open('migrations/0026_reader_progress_prefs_notifications.sql').read()
-db = sqlite3.connect(':memory:')
-db.executescript('''
-CREATE TABLE reading_history (user_id TEXT, story_id TEXT, last_chapter_number INTEGER, scroll_percent REAL, updated_at TEXT);
-CREATE TABLE user_prefs (user_id TEXT PRIMARY KEY, reader_font TEXT, reader_size INTEGER, reader_lh REAL, reader_width INTEGER);
-CREATE TABLE notifications (id TEXT PRIMARY KEY, user_id TEXT, type TEXT, title TEXT, body TEXT, link_url TEXT, is_read INTEGER, created_at TEXT);
-''')
-db.executescript(sql)
-for table, columns in {
-  'reading_history': {'paragraph_index','paragraph_hash','paragraph_offset'},
-  'user_prefs': {'reader_bg','reader_align','autoscroll_speed','focus_mode','reader_mode'},
-  'notifications': {'story_id','group_key','group_count'},
-}.items():
-    actual = {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
-    assert columns <= actual, (table, actual)
-db.execute("INSERT INTO notifications VALUES ('n1','u1','new_chapter','A','','',0,'2026-01-01','s1','g1',1)")
-try:
-    db.execute("INSERT INTO notifications VALUES ('n2','u1','new_chapter','B','','',0,'2026-01-01','s1','g1',1)")
-    raise AssertionError('unique unread group index missing')
-except sqlite3.IntegrityError:
-    pass
-print('ok')
-`;
-  const output = execFileSync('python3', ['-c', script], { encoding: 'utf8' });
-  assert.match(output, /ok/);
+  // node:sqlite instead of python3: Windows has no real python3 by default
+  // (only the Microsoft Store stub), and Node >= 22 ships SQLite built in.
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE reading_history (user_id TEXT, story_id TEXT, last_chapter_number INTEGER, scroll_percent REAL, updated_at TEXT);
+    CREATE TABLE user_prefs (user_id TEXT PRIMARY KEY, reader_font TEXT, reader_size INTEGER, reader_lh REAL, reader_width INTEGER);
+    CREATE TABLE notifications (id TEXT PRIMARY KEY, user_id TEXT, type TEXT, title TEXT, body TEXT, link_url TEXT, is_read INTEGER, created_at TEXT);
+  `);
+  db.exec(migration);
+  const expected = {
+    reading_history: ['paragraph_index', 'paragraph_hash', 'paragraph_offset'],
+    user_prefs: ['reader_bg', 'reader_align', 'autoscroll_speed', 'focus_mode', 'reader_mode'],
+    notifications: ['story_id', 'group_key', 'group_count'],
+  };
+  for (const [table, columns] of Object.entries(expected)) {
+    const actual = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
+    for (const column of columns) assert.ok(actual.has(column), `${table}.${column} missing`);
+  }
+  db.prepare("INSERT INTO notifications VALUES ('n1','u1','new_chapter','A','','',0,'2026-01-01','s1','g1',1)").run();
+  assert.throws(
+    () => db.prepare("INSERT INTO notifications VALUES ('n2','u1','new_chapter','B','','',0,'2026-01-01','s1','g1',1)").run(),
+    /UNIQUE|unique/,
+    'unique unread group index missing',
+  );
+  db.close();
 });

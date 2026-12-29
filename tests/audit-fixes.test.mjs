@@ -1,21 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { bundle as bundleEntry } from './helpers.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-
-function bundle(entry) {
-  const dir = mkdtempSync(join(tmpdir(), 'omninovel-audit-'));
-  const out = join(dir, 'bundle.mjs');
-  execFileSync(join(root, 'node_modules/.bin/esbuild'), [
-    join(root, entry), '--bundle', '--platform=node', '--format=esm', `--outfile=${out}`,
-  ], { encoding: 'utf8' });
-  return import(out);
-}
+const bundle = (entry) => bundleEntry(entry, 'omninovel-audit-');
 
 test('chapter unlock cookie is HMAC-signed and forged values fail', async () => {
   const auth = await bundle('src/lib/auth.ts');

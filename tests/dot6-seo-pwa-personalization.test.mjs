@@ -1,23 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { bundle as bundleEntry } from './helpers.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 let bundlePromise;
 function bundle() {
-  if (!bundlePromise) {
-    const dir = mkdtempSync(join(tmpdir(), 'omninovel-dot6-'));
-    const out = join(dir, 'bundle.mjs');
-    execFileSync(join(root, 'node_modules/.bin/esbuild'), [
-      join(root, 'src/lib/dot6-service.ts'), '--bundle', '--platform=node', '--format=esm', `--outfile=${out}`,
-    ], { encoding: 'utf8' });
-    bundlePromise = import(out);
-  }
+  if (!bundlePromise) bundlePromise = bundleEntry('src/lib/dot6-service.ts', 'omninovel-dot6-');
   return bundlePromise;
 }
 
