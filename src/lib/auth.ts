@@ -102,12 +102,14 @@ export async function verifyPassword(password: string, stored: string | null): P
 
 function getSecret(env: Env): string {
   if (env.SESSION_SECRET) return env.SESSION_SECRET;
-  // Fail closed in production: a hard-coded fallback secret in the repo would
-  // let anyone forge a session for any user id.
-  if ((env.APP_ENV || 'production') === 'production') {
-    throw new Error('SESSION_SECRET chưa được cấu hình trên máy chủ.');
+  // Fail closed outside local dev: a hard-coded fallback secret in the repo
+  // would let anyone forge a session for any user id. Staging is a real
+  // deployed Worker, so it needs its own SESSION_SECRET just like production.
+  const appEnv = String(env.APP_ENV || '').trim().toLowerCase();
+  if (appEnv === 'development' || appEnv === 'dev' || appEnv === 'local' || appEnv === 'test') {
+    return 'dev-only-insecure-secret-set-SESSION_SECRET';
   }
-  return 'dev-only-insecure-secret-set-SESSION_SECRET';
+  throw new Error('SESSION_SECRET chưa được cấu hình trên máy chủ.');
 }
 
 export function timingSafeEqual(a: string, b: string): boolean {

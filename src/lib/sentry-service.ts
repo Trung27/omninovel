@@ -125,6 +125,21 @@ export function parseSentryDsn(rawDsn: string): ParsedSentryDsn | null {
 }
 
 
+/**
+ * Sentry environment label always follows the Worker's own APP_ENV, never
+ * the DB row: staging DBs are routinely copied from production, and the
+ * copied row would mislabel every staging error as "production".
+ */
+export function resolveSentryEnvironment(env: Env): string {
+  const appEnv = String(env.APP_ENV || '').trim().toLowerCase();
+  if (appEnv === 'staging') return 'staging';
+  if (appEnv === 'production' || appEnv === '') return 'production';
+  if (appEnv === 'development' || appEnv === 'dev' || appEnv === 'local' || appEnv === 'test') {
+    return 'development';
+  }
+  return appEnv.slice(0, 40);
+}
+
 export async function getSentryConfig(env: Env): Promise<ResolvedSentryConfig> {
   await ensureSentryTables(env.DB);
   const row = await env.DB.prepare('SELECT * FROM sentry_settings WHERE id = 1 LIMIT 1').first<SentrySettingsRow>();
@@ -133,7 +148,7 @@ export async function getSentryConfig(env: Env): Promise<ResolvedSentryConfig> {
   const envDsn = (env.SENTRY_DSN || '').trim();
   const dsn = dbDsn || envDsn;
   const dsnSource: ResolvedSentryConfig['dsnSource'] = dbDsn ? 'db' : envDsn ? 'env' : 'none';
-  const environment = (row?.environment || '').trim() || (env.SENTRY_ENVIRONMENT || '').trim() || 'production';
+  const environment = resolveSentryEnvironment(env);
 
   return {
     dsn,

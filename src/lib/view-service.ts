@@ -154,12 +154,27 @@ function fromBase64Url(str: string): Uint8Array {
   return bytes;
 }
 
+const DEV_APP_ENVS = new Set(['development', 'dev', 'local', 'test']);
+
 function getSecret(env: Env): string {
   if (env.SESSION_SECRET) return env.SESSION_SECRET;
-  if ((env.APP_ENV || 'production') === 'production') {
-    throw new Error('SESSION_SECRET chưa được cấu hình trên máy chủ.');
+  // Only a local dev environment may use the insecure fallback. Staging is a
+  // real deployed Worker: a hard-coded secret there would let anyone forge
+  // view tokens, so it must fail like production when the secret is missing.
+  if (DEV_APP_ENVS.has(String(env.APP_ENV || '').trim().toLowerCase())) {
+    return 'dev-only-insecure-secret-set-SESSION_SECRET';
   }
-  return 'dev-only-insecure-secret-set-SESSION_SECRET';
+  throw new Error('SESSION_SECRET chưa được cấu hình trên máy chủ.');
+}
+
+let _viewTokenSecretWarned = false;
+function warnViewTokenUnavailable(err: unknown): void {
+  if (_viewTokenSecretWarned) return;
+  _viewTokenSecretWarned = true;
+  console.warn(
+    '[view-token] Không tạo được token đếm lượt xem, bỏ qua đếm lượt cho request này:',
+    err instanceof Error ? err.message : String(err)
+  );
 }
 
 async function hmacSign(secret: string, data: string): Promise<string> {
@@ -367,8 +382,15 @@ export async function createChapterViewToken(
     pe: 999999,
   };
   const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
-  const sig = await hmacSign(getSecret(env), `viewtok:${body}`);
-  return `${body}.${sig}`;
+  try {
+    const sig = await hmacSign(getSecret(env), `viewtok:${body}`);
+    return `${body}.${sig}`;
+  } catch (err) {
+    // View counting is auxiliary: a missing SESSION_SECRET must never take
+    // the chapter page down with it. Render without a token instead.
+    warnViewTokenUnavailable(err);
+    return '';
+  }
 }
 
 export async function createOfflinePackToken(env: Env, storyId: string): Promise<string> {
@@ -380,8 +402,15 @@ export async function createOfflinePackToken(env: Env, storyId: string): Promise
     kind: 'offline_pack',
   };
   const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
-  const sig = await hmacSign(getSecret(env), `viewtok:${body}`);
-  return `${body}.${sig}`;
+  try {
+    const sig = await hmacSign(getSecret(env), `viewtok:${body}`);
+    return `${body}.${sig}`;
+  } catch (err) {
+    // View counting is auxiliary: a missing SESSION_SECRET must never take
+    // the chapter page down with it. Render without a token instead.
+    warnViewTokenUnavailable(err);
+    return '';
+  }
 }
 
 export async function createChapterPackViewToken(
@@ -400,8 +429,15 @@ export async function createChapterPackViewToken(
     pe: endChapter,
   };
   const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
-  const sig = await hmacSign(getSecret(env), `viewtok:${body}`);
-  return `${body}.${sig}`;
+  try {
+    const sig = await hmacSign(getSecret(env), `viewtok:${body}`);
+    return `${body}.${sig}`;
+  } catch (err) {
+    // View counting is auxiliary: a missing SESSION_SECRET must never take
+    // the chapter page down with it. Render without a token instead.
+    warnViewTokenUnavailable(err);
+    return '';
+  }
 }
 
 export async function verifyChapterViewToken(
@@ -414,7 +450,15 @@ export async function verifyChapterViewToken(
   if (!token || !token.includes('.')) return null;
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
-  const expectedSig = await hmacSign(getSecret(env), `viewtok:${body}`);
+  let expectedSig: string;
+  try {
+    expectedSig = await hmacSign(getSecret(env), `viewtok:${body}`);
+  } catch (err) {
+    // Fail closed for counting (no token verifies), but never throw into
+    // the request path just because the secret is missing.
+    warnViewTokenUnavailable(err);
+    return null;
+  }
   if (sig !== expectedSig) return null;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(body))) as ViewTokenPayload;
@@ -449,7 +493,15 @@ export async function verifyOfflineSyncToken(
   if (!token || !token.includes('.')) return null;
   const [body, sig] = token.split('.');
   if (!body || !sig) return null;
-  const expectedSig = await hmacSign(getSecret(env), `viewtok:${body}`);
+  let expectedSig: string;
+  try {
+    expectedSig = await hmacSign(getSecret(env), `viewtok:${body}`);
+  } catch (err) {
+    // Fail closed for counting (no token verifies), but never throw into
+    // the request path just because the secret is missing.
+    warnViewTokenUnavailable(err);
+    return null;
+  }
   if (sig !== expectedSig) return null;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(body))) as ViewTokenPayload;

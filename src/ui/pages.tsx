@@ -10742,11 +10742,10 @@ export const AdminPage: FC<{
           </div>
           <div>
             <label class="muted" style="font-size:0.8rem;">Môi trường vận hành</label>
-            <select name="environment">
-              <option value="production" selected={sentryConfig.environment === 'production'}>Chính thức</option>
-              <option value="staging" selected={sentryConfig.environment === 'staging'}>Thử nghiệm</option>
-              <option value="development" selected={sentryConfig.environment === 'development'}>Phát triển</option>
-            </select>
+            <div style="padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:0.85rem;">
+              {sentryConfig.environment === 'production' ? 'Chính thức (production)' : sentryConfig.environment === 'staging' ? 'Thử nghiệm (staging)' : sentryConfig.environment}
+              <span class="muted" style="display:block;font-size:0.72rem;margin-top:2px;">Tự theo APP_ENV của máy chủ, không đổi tại đây để tránh gắn nhãn sai khi sao chép dữ liệu.</span>
+            </div>
           </div>
         </div>
 
