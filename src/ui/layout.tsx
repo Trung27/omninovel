@@ -2851,6 +2851,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+        <meta name="google-site-verification" content="Mb6xImgo7J-XObUp0IhCFU7E0OXA0JPS_VEU1I6H_a0" />
         <meta name="color-scheme" content="dark light" />
         <title>{title} — Thế Giới Mới</title>
         {cleanDescription ? <meta name="description" content={cleanDescription} /> : null}
