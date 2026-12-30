@@ -465,11 +465,7 @@ app.get('/favicon.svg', () =>
     headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' },
   })
 );
-app.get('/favicon.ico', () =>
-  new Response(FAVICON_SVG, {
-    headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=86400' },
-  })
-);
+// /favicon.ico và /favicon-{48,96,192}.png là file thật trong public/ (assets binding phục vụ).
 
 const OFFLINE_SW_JS = `
 const SHELL_CACHE = 'omninovel-shell-v4';

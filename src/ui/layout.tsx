@@ -2878,8 +2878,11 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         <meta name="apple-mobile-web-app-title" content="Thế Giới Mới" />
         <meta name="format-detection" content="telephone=no" />
         {preloadImage ? <link rel="preload" as="image" href={preloadImage} fetchpriority="high" /> : null}
-        <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=3" />
-        <link rel="alternate icon" href="/favicon.ico?v=3" />
+        <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
+        <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96.png" />
+        <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+        <link rel="alternate icon" type="image/x-icon" href="/favicon.ico" />
         <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png" />
         <link rel="preconnect" href="https://cdn.thegioimoiomninovel.id.vn" crossorigin="" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
