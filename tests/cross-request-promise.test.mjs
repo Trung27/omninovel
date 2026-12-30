@@ -59,7 +59,7 @@ test('concurrent ensureDot5Schema calls each run their own queries', async () =>
       prepares += 1;
       return {
         bind() { return this; },
-        async first() { await delay(20); return { name: 'import_jobs' }; },
+        async first() { await delay(20); return { cnt: 2 }; },
         async all() { await delay(20); return { results: [{ name: 'paragraph_id' }] }; },
         async run() { await delay(5); return {}; },
       };

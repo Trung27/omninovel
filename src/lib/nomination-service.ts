@@ -1,4 +1,5 @@
 import { createNotification } from './social-service';
+import { schemaSentinelExists } from './d1-resilience';
 
 export const NOMINATION_CHAPTERS_PER_TICKET = 20;
 export const NOMINATION_MAX_READ_TICKETS_PER_DAY = 2;
@@ -70,6 +71,9 @@ export function getVietnamDayString(nowMs = Date.now()): string {
  */
 export async function ensureNominationTablesOnce(db: D1Database): Promise<void> {
   if (_nominationSchemaReady) return;
+  const sentinel = await schemaSentinelExists(db, ['user_nomination_wallets', 'nomination_ticket_ledger']);
+  if (sentinel === true) { _nominationSchemaReady = true; return; }
+  if (sentinel === null) return;
   await db
     .prepare('ALTER TABLE stories ADD COLUMN nominations_count INTEGER NOT NULL DEFAULT 0')
     .run()

@@ -1,4 +1,5 @@
 import type { Env, StoryRow } from '../types';
+import { schemaSentinelExists } from './d1-resilience';
 
 // ---------------------------------------------------------------------------
 // Monetization foundation: original-stories area + VIP/support configuration.
@@ -166,6 +167,9 @@ let monetizationSchemaReady = false;
 
 export async function ensureMonetizationSchema(db: D1Database): Promise<void> {
   if (monetizationSchemaReady) return;
+  const sentinel = await schemaSentinelExists(db, ['vip_settings', 'idx_stories_original_exclusive']);
+  if (sentinel === true) { monetizationSchemaReady = true; return; }
+  if (sentinel === null) return;
   const cols = await db
     .prepare("PRAGMA table_info(stories)")
     .all<{ name: string }>()

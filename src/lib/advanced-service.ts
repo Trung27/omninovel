@@ -8,6 +8,7 @@ import {
   ensureNominationTablesOnce,
 } from './nomination-service';
 import { createNotification } from './social-service';
+import { schemaSentinelExists } from './d1-resilience';
 import {
   computePackIndex,
   hydrateChapterContent,
@@ -282,6 +283,9 @@ let _challengeVotesSchemaReady = false;
 
 export async function ensureChallengeVotingSchemaOnce(db: D1Database): Promise<void> {
   if (_challengeVotesSchemaReady) return;
+  const sentinel = await schemaSentinelExists(db, ['challenge_entry_votes']);
+  if (sentinel === true) { _challengeVotesSchemaReady = true; return; }
+  if (sentinel === null) return;
   await db
     .prepare('ALTER TABLE challenge_entries ADD COLUMN votes_count INTEGER NOT NULL DEFAULT 0')
     .run()

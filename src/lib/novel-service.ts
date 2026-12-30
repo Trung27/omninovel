@@ -1,6 +1,7 @@
 import type { ChapterRow, Env, StoryRow, TagRow } from '../types';
 import { contentHash, countWords, slugify } from './markdown';
 import { ensureDot5Schema } from './dot5-schema';
+import { schemaSentinelExists } from './d1-resilience';
 import {
   computePackIndex,
   deleteStoryContentsFromShards,
@@ -20,6 +21,9 @@ let _perfIndexesInFlight = false;
  */
 export async function ensurePerformanceIndexesOnce(db: D1Database): Promise<void> {
   if (_perfIndexesReady || _perfIndexesInFlight) return;
+  const sentinel = await schemaSentinelExists(db, ['idx_chapters_story_pub_num', 'idx_chapter_reads_user_story']);
+  if (sentinel === true) { _perfIndexesReady = true; return; }
+  if (sentinel === null) return;
   _perfIndexesInFlight = true;
   try {
     await db.batch([

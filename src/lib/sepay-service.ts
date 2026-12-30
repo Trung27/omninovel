@@ -7,6 +7,7 @@ import {
   vipBonusCoins,
   type CoinPackage,
 } from './coin-service';
+import { schemaSentinelExists } from './d1-resilience';
 
 // ---------------------------------------------------------------------------
 // SePay automatic VIP activation (TPBank receiving account).
@@ -165,6 +166,9 @@ let sepaySchemaReady = false;
 
 export async function ensureSepaySchema(db: D1Database): Promise<void> {
   if (sepaySchemaReady) return;
+  const sentinel = await schemaSentinelExists(db, ['vip_orders', 'vip_entitlements', 'sepay_settings']);
+  if (sentinel === true) { sepaySchemaReady = true; return; }
+  if (sentinel === null) return;
   const statements = [
     `CREATE TABLE IF NOT EXISTS vip_orders (
        id TEXT PRIMARY KEY, user_id TEXT NOT NULL, plan_id TEXT NOT NULL,

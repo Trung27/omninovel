@@ -4,6 +4,7 @@ import { getCookie } from 'hono/cookie';
 import type { AppVariables, CategoryItem, CollectionRow, Env, SeriesRow, StoryRow, TagRow } from './types';
 import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole, verifyChapterUnlockValue } from './lib/auth';
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
+import { optionalD1, withD1Retry } from './lib/d1-resilience';
 import {
   ensureChallengeVotingSchemaOnce,
   getActiveChallengeSpotlight,
@@ -328,7 +329,10 @@ app.use('*', async (c, next) => {
 // Attach current session user to all requests & ensure D1 partial indexes once per isolate
 app.use('*', async (c, next) => {
   try {
-    if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+    if (
+      String(c.env.APP_ENV || '').toLowerCase() !== 'production' &&
+      c.executionCtx && typeof c.executionCtx.waitUntil === 'function'
+    ) {
       c.executionCtx.waitUntil(
         Promise.all([
           ensurePerformanceIndexesOnce(c.env.DB),
@@ -676,8 +680,17 @@ app.get('/', async (c) => {
     | 'day'
     | 'week'
     | 'month';
+  const emptyHomeShared = {
+    featured: [], topRanked: [], completed: [], recentComments: [], announcement: null,
+    supportAdmins: [], categories: [], tags: [], featuredCollections: [], challengeSpotlight: null,
+    topNominated: [], topRated: [], topBookmarked: [],
+  } as any;
+  const emptyTrollBox = {
+    enabled: false, messages: [], latestSeq: 0, onlineCount: 0,
+    transportMode: 'light_poll' as const, doBound: false, recommendWs: false, doThreshold: 0,
+  } as any;
   const [homeShared, trollBox, latest, newest, hotStories, unread, originalHome] = await Promise.all([
-    getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_SHARED, 60, async () => {
+    optionalD1(() => getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_SHARED, 60, async () => {
       const [featuredRes, topRankedRes, completedRes, recentCommentsRes, announcementRes, supportAdminsRes, categoriesRes, tagsRes, featuredCollectionsRes, challengeSpotlightRes, topNominatedRes, topRatedRes, topBookmarkedRes] = await Promise.all([
         c.env.DB.prepare(
           `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug,
@@ -721,18 +734,22 @@ app.get('/', async (c) => {
         topRated: topRatedRes,
         topBookmarked: topBookmarkedRes,
       };
-    }),
-    getTrollBoxSnapshot(c.env),
-    user
-      ? browseStories(c.env.DB, { sort: 'updated', limit: 6, viewerUserId: user.id })
-      : getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_GUEST_LATEST, 45, () =>
-          browseStories(c.env.DB, { sort: 'updated', limit: 6 })
-        ),
-    browseStories(c.env.DB, { sort: 'newest', limit: 6, viewerUserId: user?.id }),
+    }, 60_000), emptyHomeShared),
+    optionalD1(() => getTrollBoxSnapshot(c.env), emptyTrollBox),
+    optionalD1(
+      () =>
+        user
+          ? browseStories(c.env.DB, { sort: 'updated', limit: 6, viewerUserId: user.id })
+          : getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_GUEST_LATEST, 45, () =>
+              browseStories(c.env.DB, { sort: 'updated', limit: 6 })
+            , 45_000),
+      [] as StoryRow[]
+    ),
+    optionalD1(() => browseStories(c.env.DB, { sort: 'newest', limit: 6, viewerUserId: user?.id }), [] as StoryRow[]),
     hotPeriod === 'day'
       ? Promise.resolve(null)
       : getRankedStories(c.env.DB, { period: hotPeriod, workType: 'all', limit: 10 }),
-    getUnreadNotificationCount(c.env.DB, user?.id),
+    optionalD1(() => getUnreadNotificationCount(c.env.DB, user?.id), 0),
     listOriginalStories(c.env.DB, { limit: 4, exclusiveOnly: true }).catch(() => ({ stories: [], total: 0, page: 1, totalPages: 1 })),
   ]);
 
@@ -1226,7 +1243,7 @@ app.get('/requests/:id', async (c) => {
 
 app.get('/story/:slug', async (c) => {
   const user = c.get('user');
-  const story = await getStoryBySlug(c.env.DB, c.req.param('slug'));
+  const story = await withD1Retry(() => getStoryBySlug(c.env.DB, c.req.param('slug')));
   if (!story) {
     const redirectSlug = await resolveStorySlugRedirect(c.env.DB, c.req.param('slug')).catch(() => null);
     if (redirectSlug) {
@@ -1415,12 +1432,8 @@ app.get('/story/:slug/chapter/:num', async (c) => {
   if (!Number.isFinite(chapterNum) || chapterNum < 1) {
     return c.text('Số chương không hợp lệ.', 404);
   }
-  const nav = await getStoryChapterWithNeighbors(
-    c.env.DB,
-    story.id,
-    chapterNum,
-    canManage,
-    story.chapter_count
+  const nav = await withD1Retry(() =>
+    getStoryChapterWithNeighbors(c.env.DB, story.id, chapterNum, canManage, story.chapter_count)
   );
   if (!nav.chapter) return c.text('Không tìm thấy chương này.', 404);
 
@@ -1471,12 +1484,12 @@ app.get('/story/:slug/chapter/:num', async (c) => {
   // before content hydration so locked text never reaches the page.
   if (!isOwnerOrAdmin && story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && chapter.is_published) {
     const [coinConfig, coinSettings, entitlement, unlocked, coinBalance, gateUnread] = await Promise.all([
-      getStoryCoinConfig(c.env.DB, story.id),
-      getCoinSettings(c.env.DB),
+      withD1Retry(() => getStoryCoinConfig(c.env.DB, story.id)),
+      withD1Retry(() => getCoinSettings(c.env.DB)),
       getVipEntitlement(c.env.DB, user?.id),
       hasUnlockedChapter(c.env.DB, user?.id, chapter.id),
-      getCoinBalance(c.env.DB, user?.id),
-      getUnreadNotificationCount(c.env.DB, user?.id),
+      optionalD1(() => getCoinBalance(c.env.DB, user?.id), 0),
+      optionalD1(() => getUnreadNotificationCount(c.env.DB, user?.id), 0),
     ]);
     const access = evaluateChapterAccess({
       story,
@@ -1513,10 +1526,11 @@ app.get('/story/:slug/chapter/:num', async (c) => {
   ensureVisitorCookie(c);
 
   await hydrateChapterContent(c.env, chapter);
+  const emptyCommentPage = { comments: [], total: 0, page: 1, pageSize: 20, totalPages: 1, sort: 'best' as const };
   const [viewToken, viewSettings, commentPage, paragraphCounts, unread, nominationStatus, ttsPreferences] = await Promise.all([
     createChapterViewToken(c.env, chapter.id, story.id),
     getViewSettings(c.env.DB),
-    listCommentsPage(c.env.DB, {
+    optionalD1(() => listCommentsPage(c.env.DB, {
       storyId: story.id,
       chapterId: chapter.id,
       viewerUserId: user?.id || null,
@@ -1524,13 +1538,19 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       sort: (c.req.query('comment_sort') as 'best' | 'newest' | 'oldest') || 'best',
       page: Number(c.req.query('comment_page') || 1),
       pageSize: 20,
-    }),
-    getParagraphCommentCounts(c.env.DB, chapter.id, chapter.content_md || ''),
-    getUnreadNotificationCount(c.env.DB, user?.id),
-    user ? getUserNominationStatus(c.env.DB, user.id) : Promise.resolve(null),
+    }), emptyCommentPage),
+    optionalD1(() => getParagraphCommentCounts(c.env.DB, chapter.id, chapter.content_md || ''), {} as Record<number, number>),
+    optionalD1(() => getUnreadNotificationCount(c.env.DB, user?.id), 0),
+    user ? optionalD1(() => getUserNominationStatus(c.env.DB, user.id), null) : Promise.resolve(null),
     user ? getTtsPreferences(c.env.DB, user.id).catch(() => null) : Promise.resolve(null),
-    recordReadingHistoryOnly(c.env.DB, story.id, chapter.id, chapter.chapter_number, user?.id),
   ]);
+  // Reading-history write must not block or break rendering; run it in the
+  // background when possible.
+  const historyWrite = recordReadingHistoryOnly(c.env.DB, story.id, chapter.id, chapter.chapter_number, user?.id).catch(() => {});
+  try {
+    if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') c.executionCtx.waitUntil(historyWrite);
+    else await historyWrite;
+  } catch { await historyWrite; }
   const comments = commentPage.comments;
 
   const readerProgress = user
@@ -2471,17 +2491,18 @@ app.get('/admin', async (c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    const isProd = String(env.APP_ENV || '').toLowerCase() === 'production';
     ctx.waitUntil(
-      ensurePerformanceIndexesOnce(env.DB)
+      (isProd ? Promise.resolve() : ensurePerformanceIndexesOnce(env.DB))
         .then(() => flushPendingViews(env))
-        .then(() => ensureDot5Schema(env.DB))
+        .then(() => (isProd ? Promise.resolve() : ensureDot5Schema(env.DB)))
         .then(() =>
           Promise.all([
             processScheduledPublications(env),
             expireStoryRequests(env.DB),
             expireImportJobs(env.DB),
             processDueAccountDeletions(env.DB),
-            ensureDot6Schema(env.DB).then(() => resyncFtsBatch(env.DB, syncStoryFts, 10)).catch(() => null),
+            (isProd ? Promise.resolve() : ensureDot6Schema(env.DB)).then(() => resyncFtsBatch(env.DB, syncStoryFts, 10)).catch(() => null),
           ])
         )
         .catch((err) =>

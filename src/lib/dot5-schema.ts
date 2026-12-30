@@ -158,6 +158,12 @@ const CREATES = [
   'CREATE INDEX IF NOT EXISTS idx_import_jobs_owner_created ON import_jobs(owner_id, created_at DESC)',
   'CREATE INDEX IF NOT EXISTS idx_chapters_scheduled_publish ON chapters(is_published, scheduled_publish_at)',
   'CREATE INDEX IF NOT EXISTS idx_stories_scheduled_publish ON stories(is_published, scheduled_publish_at)',
+  // listCommentsPage joins vip_entitlements for the author VIP badge;
+  // migration 0031 is canonical, this only self-heals partial DBs.
+  `CREATE TABLE IF NOT EXISTS vip_entitlements (
+    user_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL,
+    vip_until TEXT NOT NULL, updated_at TEXT NOT NULL
+  )`,
 ];
 
 /**
@@ -167,15 +173,17 @@ const CREATES = [
 export async function ensureDot5Schema(db: D1Database): Promise<void> {
   if (schemaReadyByDb.has(db)) return;
   const sentinel = await db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'import_jobs' LIMIT 1")
-    .first<{ name: string }>()
+    .prepare(
+      "SELECT COUNT(DISTINCT name) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('import_jobs', 'vip_entitlements')"
+    )
+    .first<{ cnt: number }>()
     .catch(() => null);
   const commentCols = await db
     .prepare('PRAGMA table_info(comments)')
     .all<{ name: string }>()
     .catch(() => ({ results: [] as { name: string }[] }));
   const hasAnchor = (commentCols.results || []).some((c) => c.name === 'paragraph_id');
-  if (!sentinel || !hasAnchor) {
+  if (!sentinel || Number(sentinel.cnt || 0) < 2 || !hasAnchor) {
     for (const sql of CREATES.slice(0, 1)) await db.prepare(sql).run().catch(() => {});
     for (const sql of ALTERS) await db.prepare(sql).run().catch(() => {});
     for (const sql of CREATES.slice(1)) await db.prepare(sql).run().catch(() => {});

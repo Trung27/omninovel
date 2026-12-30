@@ -1,5 +1,6 @@
 import type { StoryRow } from '../types';
 import { isExclusiveOriginal } from './monetization-service';
+import { schemaSentinelExists } from './d1-resilience';
 
 // ---------------------------------------------------------------------------
 // Coin (xu) chapter locking + VIP perks.
@@ -179,6 +180,11 @@ let coinSchemaReady = false;
 
 export async function ensureCoinSchema(db: D1Database): Promise<void> {
   if (coinSchemaReady) return;
+  // Migrated DB (production/staging): one sentinel read instead of ~12 DDL
+  // writes per cold isolate, duplicated by every concurrent caller.
+  const sentinel = await schemaSentinelExists(db, ['coin_settings', 'story_coin_config', 'chapter_unlocks']);
+  if (sentinel === true) { coinSchemaReady = true; return; }
+  if (sentinel === null) return; // D1 overloaded: never pile DDL on top
   const statements = [
     `CREATE TABLE IF NOT EXISTS coin_wallets (
        user_id TEXT PRIMARY KEY, balance INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0),
@@ -240,21 +246,27 @@ function randomHex(bytes: number): string {
     .join('');
 }
 
+let coinSettingsCache: { data: CoinSettings; fetchedAt: number } | null = null;
+
 export async function getCoinSettings(db: D1Database): Promise<CoinSettings> {
+  if (coinSettingsCache && Date.now() - coinSettingsCache.fetchedAt < 30_000) {
+    return coinSettingsCache.data;
+  }
   await ensureCoinSchema(db);
   const row = await db
     .prepare('SELECT * FROM coin_settings WHERE id = 1')
     .first<CoinSettings>()
     .catch(() => null);
-  return (
+  const settings =
     row || {
       author_share_percent: 60,
       vip_pool_share_percent: 50,
       default_price_coins: DEFAULT_CHAPTER_PRICE_COINS,
       early_access_days: EARLY_ACCESS_DAYS,
       early_access_from: new Date().toISOString(),
-    }
-  );
+    };
+  coinSettingsCache = { data: settings, fetchedAt: Date.now() };
+  return settings;
 }
 
 export async function updateCoinSettings(
@@ -272,6 +284,7 @@ export async function updateCoinSettings(
     )
     .bind(clampPct(input.authorSharePercent), clampPct(input.vipPoolSharePercent), validated.priceCoins)
     .run();
+  coinSettingsCache = null;
   return { ok: true, defaultPriceCoins: validated.priceCoins };
 }
 

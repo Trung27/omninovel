@@ -16,6 +16,7 @@ import {
   type ParagraphAnchor,
 } from './markdown';
 import { ensureDot5Schema } from './dot5-schema';
+import { schemaSentinelExists } from './d1-resilience';
 import { syncStoryFts } from './novel-service';
 import { applyWordFilters } from './advanced-service';
 
@@ -135,7 +136,7 @@ export async function listCommentsPage(
   opts: CommentListOptions
 ): Promise<CommentPage> {
   await ensureDot5Schema(db);
-  await db.prepare(`CREATE TABLE IF NOT EXISTS vip_entitlements (user_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, vip_until TEXT NOT NULL, updated_at TEXT NOT NULL)`).run().catch(() => undefined);
+  // vip_entitlements is created by migration 0031; never run DDL per read.
   const sort = opts.sort === 'newest' || opts.sort === 'oldest' ? opts.sort : 'best';
   const page = Math.max(1, Math.floor(Number(opts.page) || 1));
   const pageSize = Math.max(1, Math.min(50, Math.floor(Number(opts.pageSize) || 20)));
@@ -161,6 +162,10 @@ export async function listCommentsPage(
     );
     binds.push(opts.viewerUserId);
   }
+  // Private-comment visibility in SQL so COUNT/pagination stay accurate
+  // without loading up to 1000 rows and filtering in memory.
+  where.push('(c.is_private = 0 OR c.user_id = ? OR ? = ?)');
+  binds.push(opts.viewerUserId || '', opts.viewerUserId || '', opts.storyAuthorId || '');
   const order =
     sort === 'newest'
       ? 'c.created_at DESC'
@@ -168,22 +173,41 @@ export async function listCommentsPage(
         ? 'c.created_at ASC'
         : 'COALESCE(c.likes_count, 0) DESC, c.created_at DESC';
   const viewerBind = opts.viewerUserId || '';
-  const res = await db
-    .prepare(
-      `SELECT ${COMMENT_COLUMNS},
+  const selectSql = `SELECT ${COMMENT_COLUMNS},
               CASE WHEN EXISTS (
                 SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?
               ) THEN 1 ELSE 0 END AS viewer_liked
        FROM comments c
        JOIN users u ON u.id = c.user_id
        WHERE ${where.join(' AND ')}
-       ORDER BY ${order}
-       LIMIT 1000`
-    )
-    .bind(viewerBind, ...binds)
-    .all<CommentRow>();
-
-  let tops = (res.results || []).filter((row) => canSeeComment(row, opts));
+       ORDER BY ${order}`;
+  let tops: CommentRow[];
+  let sqlTotal: number | null = null;
+  if (paragraphMode) {
+    // Anchor resolution needs the candidate set; keep the bounded scan.
+    const res = await db.prepare(`${selectSql} LIMIT 1000`).bind(viewerBind, ...binds).all<CommentRow>();
+    tops = (res.results || []).filter((row) => canSeeComment(row, opts));
+  } else {
+    const [countRow, res] = await Promise.all([
+      db
+        .prepare(`SELECT COUNT(*) AS cnt FROM comments c WHERE ${where.join(' AND ')}`)
+        .bind(...binds)
+        .first<{ cnt: number }>(),
+      db
+        .prepare(`${selectSql} LIMIT ? OFFSET ?`)
+        .bind(viewerBind, ...binds, pageSize, (page - 1) * pageSize)
+        .all<CommentRow>(),
+    ]);
+    sqlTotal = Number(countRow?.cnt || 0);
+    tops = res.results || [];
+    if (!tops.length && sqlTotal > 0 && page > Math.ceil(sqlTotal / pageSize)) {
+      const last = await db
+        .prepare(`${selectSql} LIMIT ? OFFSET ?`)
+        .bind(viewerBind, ...binds, pageSize, (Math.ceil(sqlTotal / pageSize) - 1) * pageSize)
+        .all<CommentRow>();
+      tops = last.results || [];
+    }
+  }
   if (paragraphMode) {
     const paragraphs = opts.currentParagraphs || [];
     tops = tops.filter((row) => {
@@ -202,10 +226,10 @@ export async function listCommentsPage(
     });
   }
 
-  const total = tops.length;
+  const total = sqlTotal ?? tops.length;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(page, totalPages);
-  const pageTops = tops.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pageTops = paragraphMode ? tops.slice((safePage - 1) * pageSize, safePage * pageSize) : tops;
   let replies: CommentRow[] = [];
   if (pageTops.length) {
     const placeholders = pageTops.map(() => '?').join(',');
@@ -312,7 +336,8 @@ export async function getParagraphCommentCounts(
   chapterId: string,
   chapterContentMd?: string
 ): Promise<Record<number, number>> {
-  await ensureDot5Schema(db);
+  // No ensureDot5Schema here: the reader route already ensures via
+  // listCommentsPage in the same request; duplicate sentinel reads add up.
   const res = await db
     .prepare(
       `SELECT paragraph_index, paragraph_id, COALESCE(paragraph_excerpt, '') AS paragraph_excerpt
@@ -964,6 +989,9 @@ let _collectionEnhancementsReady = false;
 
 export async function ensureCollectionEnhancementsOnce(db: D1Database): Promise<void> {
   if (_collectionEnhancementsReady) return;
+  const sentinel = await schemaSentinelExists(db, ['collection_likes']);
+  if (sentinel === true) { _collectionEnhancementsReady = true; return; }
+  if (sentinel === null) return;
   await db
     .prepare('ALTER TABLE collections ADD COLUMN is_featured INTEGER NOT NULL DEFAULT 0')
     .run()

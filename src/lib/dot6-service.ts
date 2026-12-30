@@ -3,6 +3,7 @@ import { isAdminRole } from './auth';
 import { buildEpub3Binary } from './epub';
 import { canEditStory } from './social-service';
 import { hydrateChaptersContent } from './shard-service';
+import { schemaSentinelExists } from './d1-resilience';
 
 export const SITE_ORIGIN = 'https://thegioimoiomninovel.id.vn';
 export const SITEMAP_PAGE_SIZE = 1000;
@@ -13,6 +14,9 @@ const ensuredDbs = new WeakSet<object>();
 
 export async function ensureDot6Schema(db: D1Database): Promise<void> {
   if (ensuredDbs.has(db as unknown as object)) return;
+  const sentinel = await schemaSentinelExists(db, ['fts_resync_state', 'story_slug_history']);
+  if (sentinel === true) { ensuredDbs.add(db as unknown as object); return; }
+  if (sentinel === null) return;
   const statements = [
     `CREATE TABLE IF NOT EXISTS story_slug_history (old_slug TEXT PRIMARY KEY, story_id TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
     `CREATE TABLE IF NOT EXISTS personalization_settings (user_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, signals_cleared_at TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
