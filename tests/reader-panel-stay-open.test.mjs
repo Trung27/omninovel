@@ -24,10 +24,14 @@ test('panel closes only on tab/close button, clear outside tap, or Esc', () => {
   // A tap is short with almost no movement: swiping/scrolling past the
   // panel cannot close it.
   assert.match(pages, /if \(Date\.now\(\) - downAt > 500\) return;/);
-  assert.match(pages, /Math\.abs\(e\.clientX - downX\) > 10 \|\| Math\.abs\(e\.clientY - downY\) > 10/);
+  assert.match(pages, /Math\.abs\(x - downX\) > 10 \|\| Math\.abs\(y - downY\) > 10/);
   // Toolbar, TTS dock, chapter nav and drawers are not "outside", so
   // slider/select interaction inside the panel never closes it.
   assert.match(pages, /#reader-toolbar-wrap, #tts-floating-bar, \.reader-mobile-bar/);
+  // Follow-scroll can cancel the pointer stream mid-tap; touchend/click
+  // fallbacks still honour the same tap threshold.
+  assert.match(pages, /document\.addEventListener\('touchend'/);
+  assert.match(pages, /document\.addEventListener\('click'/);
   // Esc works even with a slider focused; native dropdowns/text keep Esc.
   assert.match(pages, /if \(e\.key !== 'Escape' \|\| !activeReaderPanel\) return;/);
   assert.match(pages, /t\.tagName === 'SELECT' \|\| t\.tagName === 'TEXTAREA'/);

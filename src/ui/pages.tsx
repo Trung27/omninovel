@@ -6382,19 +6382,34 @@ function toggleReaderToolPanel(panel) {
       '.toc-drawer, .toc-drawer-backdrop, .p-drawer, .admin-chat-dock'
     );
   }
+  function tryClose(x, y, target) {
+    if (!downOutside || !activeReaderPanel) return;
+    if (Date.now() - downAt > 500) return;
+    if (Math.abs(x - downX) > 10 || Math.abs(y - downY) > 10) return;
+    if (!isOutside(target)) return;
+    downOutside = false;
+    toggleReaderToolPanel(null);
+  }
   document.addEventListener('pointerdown', (e) => {
     downOutside = Boolean(activeReaderPanel) && isOutside(e.target);
     downX = e.clientX; downY = e.clientY; downAt = Date.now();
   }, { passive: true });
   document.addEventListener('pointerup', (e) => {
-    if (!downOutside || !activeReaderPanel) { downOutside = false; return; }
+    tryClose(e.clientX, e.clientY, e.target);
     downOutside = false;
-    if (Date.now() - downAt > 500) return;
-    if (Math.abs(e.clientX - downX) > 10 || Math.abs(e.clientY - downY) > 10) return;
-    if (!isOutside(e.target)) return;
-    toggleReaderToolPanel(null);
   }, { passive: true });
-  document.addEventListener('pointercancel', () => { downOutside = false; }, { passive: true });
+  // While the TTS follow-scroll is animating, the browser may cancel the
+  // pointer stream for a genuine tap; touchend/click still report it.
+  // A scroll swipe moves far past the tap threshold (and suppresses
+  // click), so these fallbacks cannot close the panel on scroll.
+  document.addEventListener('touchend', (e) => {
+    const t = e.changedTouches && e.changedTouches[0];
+    if (t) tryClose(t.clientX, t.clientY, e.target);
+  }, { passive: true });
+  document.addEventListener('click', (e) => {
+    tryClose(e.clientX, e.clientY, e.target);
+    downOutside = false;
+  }, { passive: true });
   // Esc closes the panel even when a slider/checkbox inside it has focus;
   // native dropdowns and text fields keep their own Esc behaviour.
   document.addEventListener('keydown', (e) => {
