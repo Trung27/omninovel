@@ -34,10 +34,11 @@ test('no other global middleware rebuilds a response from c.res.status', () => {
   // The only rebuilds from an upstream status allowed in src/index.tsx are
   // inside the guarded security-headers middleware and the guest edge
   // cache, which only stores/serves status-200 HTML on public paths
+  // (two c.res rebuilds there: stored copy headers + client headers)
   // (never /api/trollbox/ws).
   const rebuilds = [...indexSrc.matchAll(/new Response\([^)]*status:\s*([a-zA-Z0-9_.]+)\.status/g)]
     .map((m) => m[1]);
-  assert.deepEqual(rebuilds.sort(), ['c.res', 'cached']);
+  assert.deepEqual(rebuilds.sort(), ['c.res', 'c.res', 'cached']);
   assert.ok(indexSrc.includes('c.res.status === 200'), 'edge cache must stay 200-only');
 });
 

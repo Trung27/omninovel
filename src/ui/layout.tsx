@@ -3,6 +3,7 @@ import type { FC, PropsWithChildren } from 'hono/jsx';
 import type { SessionUser } from '../types';
 import { isAdminRole } from '../lib/auth';
 import { formatRoleVi } from '../lib/vi-labels';
+import { BUILD_VERSION } from '../lib/build-version';
 
 export const BrandMark: FC<{ size?: number; idPrefix?: string; className?: string }> = ({
   size = 38,
@@ -2854,6 +2855,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         <meta name="google-site-verification" content="Mb6xImgo7J-XObUp0IhCFU7E0OXA0JPS_VEU1I6H_a0" />
         <meta name="color-scheme" content="dark light" />
         <meta name="omni-rendered-at" content={String(Date.now())} />
+        <meta name="omni-build-version" content={BUILD_VERSION} />
         <title>{title} — Thế Giới Mới</title>
         {cleanDescription ? <meta name="description" content={cleanDescription} /> : null}
         <meta name="robots" content={effectiveNoIndex ? 'noindex,nofollow' : 'index,follow,max-image-preview:large'} />
@@ -3538,21 +3540,123 @@ function toggleOmniMobileDrawer() {
   updateDock();
 })();
 
-// Global Offline Service Worker + Reading View Queue Auto-Sync
+// Global Offline Service Worker + open-tab freshness check.
+// Safari can keep a homepage tab alive/restored for hours (private tabs
+// included, where SW/storage may not persist), so freshness must not depend
+// on the service worker alone: when the user returns to an old public page
+// we probe the tiny no-store /api/build-version endpoint and self-refresh
+// once if a newer build exists or this render was degraded.
+var omniSwRegistration = null;
+var omniFreshness = (function() {
+  var MAX_AGE_MS = 120000;
+  var GUARD_MS = 60000;
+  var PATHS = { '/': 1, '/browse': 1, '/ranking': 1 };
+  var hiddenAt = 0;
+  var checking = false;
+  var lastCheckAt = 0;
+  var formDirtyAt = 0;
+  var memoryGuard = { at: 0, target: '' };
+
+  function meta(name) {
+    var el = document.querySelector('meta[name="' + name + '"]');
+    return el ? (el.getAttribute('content') || '') : '';
+  }
+  function interacting() {
+    if (formDirtyAt && Date.now() - formDirtyAt < 60000) return true;
+    var el = document.activeElement;
+    if (!el) return false;
+    var tag = (el.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
+  }
+  function readGuard() {
+    try {
+      var raw = sessionStorage.getItem('omni_freshness_reload');
+      if (raw) { var parsed = JSON.parse(raw); if (parsed && parsed.at) return parsed; }
+    } catch (e) {}
+    return memoryGuard;
+  }
+  function writeGuard(target) {
+    memoryGuard = { at: Date.now(), target: target || '' };
+    try { sessionStorage.setItem('omni_freshness_reload', JSON.stringify(memoryGuard)); } catch (e) {}
+  }
+  function reloadOnce(target) {
+    var guard = readGuard();
+    if (guard.at && Date.now() - guard.at < GUARD_MS && guard.target === (target || '')) return;
+    writeGuard(target || '');
+    try {
+      var url = new URL(window.location.href);
+      url.searchParams.set('__home_refresh', String(Date.now()));
+      window.location.replace(url.pathname + url.search + url.hash);
+    } catch (e) { window.location.reload(); }
+  }
+  function check(reason) {
+    try {
+      if (!PATHS[window.location.pathname]) return;
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      var now = Date.now();
+      if (checking || now - lastCheckAt < 15000) return;
+      var renderedAt = Number(meta('omni-rendered-at') || 0);
+      var degraded = Boolean(document.querySelector('[data-home-degraded="1"]'));
+      var hiddenFor = hiddenAt ? now - hiddenAt : 0;
+      var stale = degraded || !renderedAt || now - renderedAt > MAX_AGE_MS || hiddenFor > MAX_AGE_MS;
+      if (!stale) return;
+      if (interacting()) return;
+      checking = true;
+      lastCheckAt = now;
+      if (omniSwRegistration && omniSwRegistration.update) {
+        omniSwRegistration.update().catch(function() {});
+      }
+      var pageVersion = meta('omni-build-version');
+      fetch('/api/build-version?t=' + now, { cache: 'no-store', credentials: 'omit' })
+        .then(function(res) { return res.ok ? res.json() : null; })
+        .then(function(data) {
+          checking = false;
+          if (interacting()) return;
+          var serverVersion = data && data.version ? String(data.version) : '';
+          if (degraded) { reloadOnce(serverVersion); return; }
+          if (serverVersion && serverVersion !== pageVersion) reloadOnce(serverVersion);
+        })
+        .catch(function() { checking = false; });
+    } catch (e) { checking = false; }
+  }
+  document.addEventListener('input', function(event) {
+    var el = event.target;
+    if (el && el.form) formDirtyAt = Date.now();
+  }, true);
+  document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+    check('visible');
+    hiddenAt = 0;
+  });
+  window.addEventListener('focus', function() { check('focus'); });
+  window.addEventListener('pageshow', function(event) {
+    try {
+      var params = new URLSearchParams(window.location.search);
+      if (params.has('__home_refresh')) {
+        params.delete('__home_refresh');
+        var clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
+        window.history.replaceState(null, '', clean);
+      }
+    } catch (e) {}
+    // Not only bfcache (event.persisted): Safari tab restore may fire a
+    // plain pageshow, and private-tab storage may not persist at all.
+    check(event && event.persisted ? 'bfcache' : 'pageshow');
+  });
+  return { check: check, reloadOnce: reloadOnce };
+})();
 if ('serviceWorker' in navigator) {
   var hadSwController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', function() {
-    // A new SW (v5+) purged the old runtime cache; if this page was served
-    // by the old worker, reload the homepage once to drop any stale HTML.
     if (!hadSwController || window.location.pathname !== '/') return;
     try {
       if (sessionStorage.getItem('omni_sw_reloaded_v5')) return;
       sessionStorage.setItem('omni_sw_reloaded_v5', '1');
-    } catch (e) { return; }
-    window.location.replace('/?__home_refresh=' + Date.now());
+    } catch (e) { /* private mode: fall through to guarded reload */ }
+    omniFreshness.reloadOnce('sw-controller');
   });
   window.addEventListener('load', function() {
     navigator.serviceWorker.register('/sw.js').then(function(reg) {
+      omniSwRegistration = reg;
       if (reg.waiting && navigator.serviceWorker.controller) {
         reg.waiting.postMessage({ type: 'SKIP_WAITING' });
       }
@@ -3566,32 +3670,12 @@ if ('serviceWorker' in navigator) {
         });
       });
       if (reg.update) reg.update().catch(function() {});
-    }).catch(function() {});
+      omniFreshness.check('load');
+    }).catch(function() { omniFreshness.check('load-no-sw'); });
   });
+} else {
+  window.addEventListener('load', function() { omniFreshness.check('load-no-sw'); });
 }
-// Safari bfcache can restore a homepage rendered long ago (old story counts,
-// placeholder covers). Refresh it once when it comes back stale/degraded.
-window.addEventListener('pageshow', function(event) {
-  try {
-    var params = new URLSearchParams(window.location.search);
-    if (params.has('__home_refresh')) {
-      params.delete('__home_refresh');
-      var clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
-      window.history.replaceState(null, '', clean);
-    }
-    if (!event.persisted || window.location.pathname !== '/') return;
-    var degraded = Boolean(document.querySelector('[data-home-degraded="1"]'));
-    var meta = document.querySelector('meta[name="omni-rendered-at"]');
-    var renderedAt = meta ? Number(meta.getAttribute('content') || 0) : 0;
-    var stale = !renderedAt || Date.now() - renderedAt > 120000;
-    if (!degraded && !stale) return;
-    var KEY = 'omni_home_bfcache_refresh_at';
-    var last = Number(sessionStorage.getItem(KEY) || 0);
-    if (Date.now() - last < 30000) return;
-    sessionStorage.setItem(KEY, String(Date.now()));
-    window.location.replace('/?__home_refresh=' + Date.now());
-  } catch (e) {}
-});
 try {
   var storyMatch = window.location.pathname.match(/^\\/story\\/([^/]+)/);
   if (storyMatch) {

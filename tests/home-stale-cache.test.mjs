@@ -130,7 +130,9 @@ test('client: SW update takeover + bfcache stale-home refresh, loop-guarded', ()
   assert.match(layout, /pageshow/);
   assert.match(layout, /event\.persisted/);
   assert.match(layout, /omni-rendered-at/);
-  assert.match(layout, /omni_home_bfcache_refresh_at/);
+  assert.match(layout, /omni_freshness_reload/);
+  assert.match(layout, /visibilitychange/);
+  assert.match(layout, /api\/build-version/);
   const pages = read('src/ui/pages.tsx');
   assert.match(pages, /data-home-degraded="1"/);
   assert.match(pages, /omni_home_degraded_refresh_at/);

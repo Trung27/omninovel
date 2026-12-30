@@ -5,6 +5,7 @@ import type { AppVariables, CategoryItem, CollectionRow, Env, SeriesRow, StoryRo
 import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole, verifyChapterUnlockValue } from './lib/auth';
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
 import { optionalD1, withD1Retry } from './lib/d1-resilience';
+import { BUILD_VERSION } from './lib/build-version';
 import { isCompleteHomeLatest, isCompleteHomeShared, isHomeDegraded } from './lib/home-health';
 import {
   ensureChallengeVotingSchemaOnce,
@@ -348,6 +349,18 @@ app.use('*', async (c, next) => {
   }
   await next();
 });
+
+// Lightweight build-version probe for open-tab freshness checks. Registered
+// before the session middleware so it never touches D1 or personal data;
+// long-lived Safari tabs poll it when they become visible again and
+// self-refresh once if a newer build was deployed meanwhile.
+app.get('/api/build-version', (c) =>
+  c.json(
+    { version: BUILD_VERSION, now: Date.now() },
+    200,
+    { 'Cache-Control': 'no-store, max-age=0', 'CDN-Cache-Control': 'no-store' }
+  )
+);
 
 // Attach current session user to all requests & ensure D1 partial indexes once per isolate
 app.use('*', async (c, next) => {
