@@ -6321,8 +6321,12 @@ async function submitParagraphComment(e) {
 }
 
 // --- COLLAPSIBLE READER TOOLBAR (FONT / TTS / BGM PANELS + MINI FLOATING PILL) ---
+// An open settings panel (font / TTS / BGM) stays open while the page
+// scrolls — manual scrolling and the TTS follow-scroll that jumps paragraph
+// to paragraph must never close it, or the reader cannot adjust rate,
+// volume or background music continuously. It closes only on an explicit
+// action: its tab/close button, a clear tap outside the toolbar, or Esc.
 let activeReaderPanel = null;
-let panelOpenedAtScrollY = 0;
 
 function renderReaderToolbarState(collapsed) {
   const tb = document.getElementById('reader-toolbar');
@@ -6344,7 +6348,15 @@ function setReaderToolbarCollapsed(collapsed) {
 function toggleReaderToolPanel(panel) {
   const next = (panel && activeReaderPanel !== panel) ? panel : null;
   activeReaderPanel = next;
-  if (next) panelOpenedAtScrollY = window.scrollY;
+  document.body.classList.toggle('reader-tool-panel-open', Boolean(next));
+  if (next) {
+    // While a settings panel is open the chapter nav bar must not
+    // auto-hide (and drag the TTS dock with it): bring it back now; the
+    // auto-hide scroll handler also pauses until the panel closes.
+    const navBar = document.querySelector('.reader-mobile-bar');
+    if (navBar) navBar.classList.remove('nav-auto-hidden');
+    document.body.classList.remove('reader-nav-auto-hidden');
+  }
   ['font', 'tts', 'bgm'].forEach((key) => {
     const pEl = document.getElementById('rt-panel-' + key);
     const tEl = document.getElementById('rt-tab-' + key);
@@ -6354,7 +6366,45 @@ function toggleReaderToolPanel(panel) {
     if (tEl) tEl.classList.toggle('active', isOpen);
     if (aEl) aEl.textContent = isOpen ? '▴' : '▾';
   });
+  if (typeof window.syncOmniReaderToolbarDock === 'function') window.syncOmniReaderToolbarDock();
 }
+
+// Close an open settings panel only on a clear tap outside it. A tap is a
+// short press with almost no movement, so scrolling/swiping past the panel
+// (manual or TTS follow-scroll) never closes it. Taps on the toolbar
+// itself, the TTS dock, the chapter nav bar and drawers are not "outside".
+(function bindReaderPanelOutsideTap() {
+  let downX = 0; let downY = 0; let downAt = 0; let downOutside = false;
+  function isOutside(target) {
+    if (!target || !target.closest) return true;
+    return !target.closest(
+      '#reader-toolbar-wrap, #tts-floating-bar, .reader-mobile-bar, ' +
+      '.toc-drawer, .toc-drawer-backdrop, .p-drawer, .admin-chat-dock'
+    );
+  }
+  document.addEventListener('pointerdown', (e) => {
+    downOutside = Boolean(activeReaderPanel) && isOutside(e.target);
+    downX = e.clientX; downY = e.clientY; downAt = Date.now();
+  }, { passive: true });
+  document.addEventListener('pointerup', (e) => {
+    if (!downOutside || !activeReaderPanel) { downOutside = false; return; }
+    downOutside = false;
+    if (Date.now() - downAt > 500) return;
+    if (Math.abs(e.clientX - downX) > 10 || Math.abs(e.clientY - downY) > 10) return;
+    if (!isOutside(e.target)) return;
+    toggleReaderToolPanel(null);
+  }, { passive: true });
+  document.addEventListener('pointercancel', () => { downOutside = false; }, { passive: true });
+  // Esc closes the panel even when a slider/checkbox inside it has focus;
+  // native dropdowns and text fields keep their own Esc behaviour.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !activeReaderPanel) return;
+    const t = e.target;
+    if (t && (t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (t && t.tagName === 'INPUT' && ['text', 'search', 'number', 'email', 'password'].indexOf(t.type) !== -1) return;
+    toggleReaderToolPanel(null);
+  });
+})();
 
 function stepReaderFontSize(delta) {
   const sizeEl = document.getElementById('r-size');
@@ -6406,9 +6456,9 @@ window.addEventListener('scroll', () => {
   if (bar) bar.style.width = pct + '%';
   const label = document.getElementById('read-progress-label');
   if (label) label.textContent = Math.round(pct) + '%';
-  if (activeReaderPanel && Math.abs(window.scrollY - panelOpenedAtScrollY) > 110) {
-    toggleReaderToolPanel(null);
-  }
+  // Deliberately no panel handling here: scrolling (manual, autoscroll or
+  // TTS follow-scroll between paragraphs) must not close an open settings
+  // panel. See bindReaderPanelOutsideTap for the explicit close paths.
 }, { passive: true });
 let readerPrefsSyncTimer = null;
 let readerPrefsHydratedFromServer = false;
@@ -7236,7 +7286,10 @@ function evaluateTtsFollowOnUserScroll() {
       // never let them toggle the bar.
       if (typeof ttsProgrammaticScrollUntil !== 'undefined' && Date.now() < ttsProgrammaticScrollUntil) return;
       if (typeof readerAutoscrollTimer !== 'undefined' && readerAutoscrollTimer) return;
-      if (tocOpen() || bar.contains(document.activeElement)) { show(); downAcc = 0; upAcc = 0; return; }
+      // An open settings panel pauses auto-hide entirely so the nav bar
+      // (and the TTS dock sliding with it) never moves under the reader
+      // while they adjust TTS/BGM settings; closing resumes it.
+      if (tocOpen() || activeReaderPanel || bar.contains(document.activeElement)) { show(); downAcc = 0; upAcc = 0; return; }
       if (y < 120 || (max > 0 && max - y < 240)) { show(); downAcc = 0; upAcc = 0; return; }
       if (dy > 0) { downAcc += dy; upAcc = 0; }
       else if (dy < 0) { upAcc += -dy; downAcc = 0; }
@@ -12357,7 +12410,6 @@ let offMaxScroll = 0;
 let offScrollEvents = 0;
 let offQueuedCurrent = false;
 let offFontPanelOpen = false;
-let offFontOpenedScrollY = 0;
 
 window.setOfflineToolbarCollapsed = function(collapsed) {
   const tb = document.getElementById('off-toolbar');
@@ -12371,7 +12423,6 @@ window.setOfflineToolbarCollapsed = function(collapsed) {
 
 window.toggleOfflineFontPanel = function(force) {
   offFontPanelOpen = typeof force === 'boolean' ? force : !offFontPanelOpen;
-  if (offFontPanelOpen) offFontOpenedScrollY = window.scrollY;
   const panel = document.getElementById('off-panel-font');
   const tab = document.getElementById('off-tab-font');
   const arrow = document.getElementById('off-arrow-font');
@@ -12635,9 +12686,8 @@ window.manualSyncOfflineQueue = async function() {
       offScrollEvents++;
       maybeRecordCurrentOfflineView();
     }
-    if (offFontPanelOpen && Math.abs(window.scrollY - offFontOpenedScrollY) > 110) {
-      window.toggleOfflineFontPanel(false);
-    }
+    // Scrolling must not close the offline font panel either; it closes
+    // only via its tab/close button or collapsing the toolbar.
   }, { passive: true });
 });
 

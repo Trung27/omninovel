@@ -2,7 +2,7 @@
 // Open tabs compare this against /api/build-version when the user returns to
 // them (pageshow / visibilitychange / focus) and self-refresh once when it
 // differs, so a long-lived Safari tab never stays on an old homepage.
-export const BUILD_VERSION = '20261230.8-tts-continue-next';
+export const BUILD_VERSION = '20261231.1-reader-panel-stay-open';
 
 export const PAGE_FRESHNESS_MAX_AGE_MS = 120_000;
 export const PAGE_FRESHNESS_RELOAD_GUARD_MS = 60_000;

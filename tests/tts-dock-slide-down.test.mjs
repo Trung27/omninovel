@@ -15,7 +15,7 @@ test('auto-hide logic mirrors state onto a shared body class', () => {
   assert.match(pages, /function show\(\) \{\s*bar\.classList\.remove\('nav-auto-hidden'\);\s*document\.body\.classList\.remove\('reader-nav-auto-hidden'\);/);
   assert.match(pages, /function hide\(\) \{\s*bar\.classList\.add\('nav-auto-hidden'\);\s*document\.body\.classList\.add\('reader-nav-auto-hidden'\);/);
   // TOC drawer open / focus inside bar still forces the nav (and dock) up.
-  assert.match(pages, /tocOpen\(\) \|\| bar\.contains\(document\.activeElement\)\) \{ show\(\);/);
+  assert.match(pages, /tocOpen\(\) \|\| activeReaderPanel \|\| bar\.contains\(document\.activeElement\)\) \{ show\(\);/);
 });
 
 test('TTS dock slides down to the nav spot, above the site bottom nav', () => {

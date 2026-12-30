@@ -1161,7 +1161,16 @@ form .grid-2, form .grid-3, form .grid-4 {
   flex-wrap: wrap; gap: 8px; align-items: center;
   padding-top: 8px; border-top: 1px solid var(--border);
 }
-.reader-tool-panel.open { display: flex; }
+.reader-tool-panel.open {
+  display: flex;
+  min-height: 0;
+  /* Long panels scroll inside themselves and stay clear of the TTS dock
+     and bottom bars instead of stretching past the safe area. */
+  max-height: max(120px, calc(100dvh - var(--topbar-h, 68px) - 190px - env(safe-area-inset-bottom, 0px)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 .reader-mini-pill {
   pointer-events: auto;
   display: none; align-items: center; gap: 6px;
@@ -2568,10 +2577,10 @@ input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; ma
     width: 100%; justify-content: center; margin-top: 6px;
   }
   .reader-tool-panel.open {
-    max-height: calc(100dvh - var(--topbar-h, 68px) - 236px - env(safe-area-inset-bottom, 0px));
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
+    /* Reserve room for the stacked bottom chrome (site nav + chapter nav
+       + expanded TTS dock) so the panel bottom never slides under them;
+       taller panels scroll internally. */
+    max-height: max(120px, calc(100dvh - var(--topbar-h, 68px) - 448px - env(safe-area-inset-bottom, 0px)));
   }
   .read-progress-label {
     top: auto; bottom: calc(144px + env(safe-area-inset-bottom, 0px));

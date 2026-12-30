@@ -27,7 +27,7 @@ test('scroll down hides, scroll up and tap on chapter text show the bar', () => 
 
 test('bar stays visible near top/bottom, with TOC open, and during TTS follow-scroll', () => {
   assert.match(pages, /if \(y < 120 \|\| \(max > 0 && max - y < 240\)\) \{ show\(\);/);
-  assert.match(pages, /tocOpen\(\) \|\| bar\.contains\(document\.activeElement\)/);
+  assert.match(pages, /tocOpen\(\) \|\| activeReaderPanel \|\| bar\.contains\(document\.activeElement\)/);
   assert.match(pages, /Date\.now\(\) < ttsProgrammaticScrollUntil\) return;/);
   assert.match(pages, /readerAutoscrollTimer\) return;/);
 });
