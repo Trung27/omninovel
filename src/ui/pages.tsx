@@ -6348,7 +6348,44 @@ function toggleReaderToolPanel(panel) {
     if (aEl) aEl.textContent = isOpen ? '▴' : '▾';
   });
   if (typeof window.syncOmniReaderToolbarDock === 'function') window.syncOmniReaderToolbarDock();
+  fitReaderToolPanelAboveDock();
 }
+
+// The CSS max-height assumes the toolbar is docked at the top; in flow it
+// can sit lower (tall chapter header), letting an open panel slide over
+// the TTS dock. Cap the panel against the dock's real position (and the
+// follow/sleep chips floating above it) so the dock always stays tappable;
+// the panel scrolls internally instead.
+function fitReaderToolPanelAboveDock() {
+  if (!activeReaderPanel) return;
+  const panel = document.getElementById('rt-panel-' + activeReaderPanel);
+  const dock = document.getElementById('tts-floating-bar');
+  if (!panel) return;
+  if (!dock || !dock.classList.contains('visible')) {
+    panel.style.maxHeight = '';
+    return;
+  }
+  let limitTop = dock.getBoundingClientRect().top;
+  ['tts-follow-btn', 'tts-dock-sleep'].forEach((id) => {
+    const chip = document.getElementById(id);
+    if (chip && getComputedStyle(chip).display !== 'none') {
+      limitTop = Math.min(limitTop, chip.getBoundingClientRect().top);
+    }
+  });
+  const panelTop = panel.getBoundingClientRect().top;
+  const available = Math.floor(limitTop - panelTop - 12);
+  panel.style.maxHeight = Math.max(56, available) + 'px';
+}
+let readerPanelFitRaf = 0;
+function scheduleReaderPanelFit() {
+  if (!activeReaderPanel || readerPanelFitRaf) return;
+  readerPanelFitRaf = requestAnimationFrame(() => {
+    readerPanelFitRaf = 0;
+    fitReaderToolPanelAboveDock();
+  });
+}
+window.addEventListener('resize', scheduleReaderPanelFit, { passive: true });
+window.addEventListener('scroll', scheduleReaderPanelFit, { passive: true });
 
 // Close an open settings panel only on a clear tap outside it. A tap is a
 // short press with almost no movement, so scrolling/swiping past the panel
@@ -7118,6 +7155,7 @@ function updateTtsButtons() {
     dockBar.classList.toggle('visible', active);
   }
   syncTtsDockCollapsed();
+  if (typeof fitReaderToolPanelAboveDock === 'function') fitReaderToolPanelAboveDock();
   updateTtsSegmentBadges();
   updateTtsSleepBadges();
   if (typeof syncTtsFollowButton === 'function') syncTtsFollowButton();
@@ -7173,6 +7211,7 @@ function syncTtsFollowButton() {
   if (!btn) return;
   const show = !ttsFollowReading && (ttsState === 'playing' || ttsState === 'paused');
   btn.style.display = show ? 'inline-flex' : 'none';
+  if (typeof fitReaderToolPanelAboveDock === 'function') fitReaderToolPanelAboveDock();
 }
 function setTtsFollowReading(on) {
   ttsFollowReading = Boolean(on);

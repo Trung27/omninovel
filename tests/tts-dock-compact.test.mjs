@@ -67,3 +67,12 @@ test('dock is one compact row with >=12px side margins, never edge-to-edge', () 
   assert.match(layout, /body\.reader-nav-auto-hidden \.tts-floating-bar \{\s*bottom: calc\(78px/);
   assert.match(layout, /body\.omni-keyboard-open \.tts-floating-bar/);
 });
+
+test('open panel is capped above the real dock position', () => {
+  assert.match(pages, /function fitReaderToolPanelAboveDock\(\)/);
+  assert.match(pages, /limitTop = Math\.min\(limitTop, chip\.getBoundingClientRect\(\)\.top\)/);
+  assert.match(pages, /panel\.style\.maxHeight = Math\.max\(56, available\) \+ 'px';/);
+  // Refit on panel toggle, playback state change, follow chip and resize/scroll.
+  assert.ok((pages.match(/fitReaderToolPanelAboveDock\(\);/g) || []).length >= 4);
+  assert.match(pages, /window\.addEventListener\('resize', scheduleReaderPanelFit/);
+});

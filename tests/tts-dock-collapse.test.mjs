@@ -105,5 +105,5 @@ test('toggle collapses/expands, persists choice, never touches audio', () => {
 });
 
 test('collapse state is re-applied whenever dock buttons refresh', () => {
-  assert.match(pages, /syncTtsDockCollapsed\(\);\n  updateTtsSegmentBadges\(\)/);
+  assert.match(pages, /syncTtsDockCollapsed\(\);[\s\S]{0,160}updateTtsSegmentBadges\(\)/);
 });
