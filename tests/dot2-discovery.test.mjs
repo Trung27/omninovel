@@ -80,9 +80,9 @@ test('header is one-row discovery with search, account menu and admin guard', ()
   assert.doesNotMatch(header, /omni-search-box">\s*<SearchIcon \/>/);
   assert.doesNotMatch(header, /⌕/);
   assert.match(layout, /\.omni-search-icon \{[^}]*width: 20px; height: 20px;/);
-  assert.match(layout, /\.omni-search-box \{[^}]*align-items: center;[^}]*height: 44px;/);
+  assert.match(layout, /\.omni-search-box \{[^}]*align-items: center;[^}]*height: 50px;/);
   assert.match(layout, /\.omni-search-input \{[^}]*height: 100%;[^}]*padding: 0;/);
-  assert.match(layout, /\.account-summary \{[^}]*height: 44px;/);
+  assert.match(layout, /\.account-summary \{[^}]*height: 50px;/);
   assert.match(layout, /\.omni-search \{[^}]*margin: 0;/);
 });
 

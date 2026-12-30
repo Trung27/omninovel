@@ -1727,24 +1727,24 @@ img.story-cover { display: block; }
   display: grid;
   grid-template-columns: max-content max-content minmax(170px, 1fr) max-content;
   align-items: center;
-  gap: 14px;
-  min-height: 64px;
+  gap: 16px;
+  min-height: 76px;
   flex-wrap: nowrap;
-  padding: 7px 20px;
+  padding: 9px 22px;
   width: 100%;
   max-width: 1440px;
 }
-.brand { font-size: 1.48rem; gap: 9px; min-width: max-content; flex-shrink: 0; }
-.brand-mark { width: 40px; height: 40px; border-radius: 11px; }
+.brand { font-size: 1.68rem; gap: 11px; min-width: max-content; flex-shrink: 0; }
+.brand-mark { width: 46px; height: 46px; border-radius: 13px; }
 .main-nav { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: max-content; }
-.nav-link { min-height: 44px; display: inline-flex; align-items: center; padding: 8px 9px; white-space: nowrap; }
-.header-search-desktop { max-width: 430px; }
+.nav-link { min-height: 50px; display: inline-flex; align-items: center; padding: 9px 11px; white-space: nowrap; font-size: 1rem; }
+.header-search-desktop { max-width: 470px; }
 .header-actions { display: flex; align-items: center; gap: 7px; justify-content: flex-end; flex-shrink: 0; }
 .header-icon-btn {
-  position: relative; width: 44px; height: 44px; border-radius: 11px;
+  position: relative; width: 50px; height: 50px; border-radius: 12px;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
-  cursor: pointer; font-size: 1.02rem; flex-shrink: 0;
+  cursor: pointer; font-size: 1.14rem; flex-shrink: 0;
 }
 .header-icon-btn:hover { border-color: var(--border-strong); }
 .notif-badge {
@@ -1754,7 +1754,7 @@ img.story-cover { display: block; }
 }
 .omni-search { position: relative; width: 100%; min-width: 0; margin: 0; }
 .omni-search-box {
-  display: flex; align-items: center; gap: 9px; height: 44px; padding: 0 4px 0 18px;
+  display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 4px 0 19px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2);
 }
 .omni-search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--glow); }
@@ -1764,13 +1764,13 @@ img.story-cover { display: block; }
 }
 .omni-search-input {
   flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; outline: 0; background: transparent;
-  color: var(--text); font: inherit; font-size: 0.9rem; line-height: 1.25;
+  color: var(--text); font: inherit; font-size: 1rem; line-height: 1.25;
   appearance: none; -webkit-appearance: none;
 }
 .omni-search-input::placeholder { color: var(--muted); opacity: 1; }
 .omni-search-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .omni-search-submit {
-  width: 36px; height: 36px; margin: 0; padding: 0; border: 0; border-radius: 999px; cursor: pointer; flex-shrink: 0;
+  width: 42px; height: 42px; margin: 0; padding: 0; border: 0; border-radius: 999px; cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: var(--accent-text);
   font: inherit; font-size: 1rem; font-weight: 800; line-height: 1;
@@ -1818,9 +1818,9 @@ img.story-cover { display: block; }
 .dropdown-link:hover { background: var(--surface-2); }
 .dropdown-sep { height: 1px; background: var(--border); margin: 7px 3px; }
 .account-summary {
-  height: 44px; max-width: 164px; padding: 0 12px; border-radius: 999px; line-height: 1.25;
+  height: 50px; max-width: 182px; padding: 0 14px; border-radius: 999px; line-height: 1.25;
   display: inline-flex; align-items: center; gap: 7px;
-  border: 1px solid var(--border); background: var(--surface-2); font-weight: 700; font-size: 0.86rem;
+  border: 1px solid var(--border); background: var(--surface-2); font-weight: 700; font-size: 0.95rem;
 }
 .account-summary-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .theme-menu-panel { width: min(300px, calc(100vw - 28px)); }
@@ -1828,28 +1828,30 @@ img.story-cover { display: block; }
 .theme-menu-panel .theme-btn { min-height: 44px; }
 .mobile-search-row { display: none; }
 @media (max-width: 1500px) {
-  .topbar-inner { gap: 12px; }
-  .brand { font-size: 1.36rem; }
-  .nav-link { padding-inline: 8px; font-size: 0.87rem; }
+  .topbar-inner { gap: 14px; }
+  .brand { font-size: 1.58rem; }
+  .nav-link { padding-inline: 10px; font-size: 0.98rem; }
 }
 @media (max-width: 1240px) {
-  .topbar-inner { gap: 10px; padding-inline: 16px; }
-  .brand { font-size: 1.3rem; }
-  .brand-mark { width: 38px; height: 38px; }
-  .nav-link { padding-inline: 7px; font-size: 0.85rem; }
-  .account-summary { max-width: 140px; }
+  .topbar-inner { gap: 11px; padding-inline: 18px; }
+  .brand { font-size: 1.5rem; }
+  .brand-mark { width: 44px; height: 44px; }
+  .nav-link { padding-inline: 8px; font-size: 0.95rem; }
+  .account-summary { max-width: 154px; }
 }
 @media (max-width: 1120px) {
-  .topbar-inner { grid-template-columns: max-content max-content minmax(140px, 1fr) max-content; gap: 9px; padding-inline: 14px; }
-  .brand { font-size: 1.24rem; gap: 8px; }
-  .brand-mark { width: 36px; height: 36px; }
-  .nav-link { padding-inline: 6px; font-size: 0.83rem; }
-  .account-summary { max-width: 122px; }
+  .topbar-inner { grid-template-columns: max-content max-content minmax(105px, 1fr) max-content; gap: 9px; padding-inline: 14px; }
+  .brand { font-size: 1.42rem; gap: 9px; }
+  .brand-mark { width: 42px; height: 42px; }
+  .nav-link { padding-inline: 6px; font-size: 0.92rem; }
+  .header-icon-btn { width: 48px; height: 48px; }
+  .omni-search-box { height: 48px; }
+  .account-summary { height: 48px; max-width: 132px; }
 }
 /* Small laptop / tablet portrait: keep Truyện Gốc + VIP visible in the
    bar, move the rest into the drawer, search via the toggle row. */
 @media (max-width: 980px) and (min-width: 821px) {
-  .topbar-inner { grid-template-columns: max-content max-content 1fr max-content; }
+  .topbar-inner { grid-template-columns: max-content max-content 1fr max-content; min-height: 72px; }
   .main-nav > a:not([href="/truyen-goc"]):not([href="/vip"]),
   .main-nav > details { display: none; }
   .header-search-desktop { display: none; }
@@ -1857,7 +1859,7 @@ img.story-cover { display: block; }
   .mobile-search-row { display: none; padding: 0 14px 10px; }
   .mobile-search-row.open { display: block; }
   .mobile-drawer { max-height: calc(100dvh - 64px); overflow-y: auto; }
-  .account-summary { max-width: 112px; }
+  .account-summary { max-width: 124px; }
 }
 @media (max-width: 820px) {
   .topbar-inner { display: flex; min-height: 58px; padding: 6px max(12px, env(safe-area-inset-right, 12px)) 6px max(12px, env(safe-area-inset-left, 12px)); }
@@ -1866,6 +1868,8 @@ img.story-cover { display: block; }
   .header-search-desktop, .main-nav, .header-actions .desktop-only { display: none !important; }
   .mobile-search-row { display: none; padding: 0 12px 10px; }
   .mobile-search-row.open { display: block; }
+  .omni-search-box { height: 44px; }
+  .omni-search-submit { width: 36px; height: 36px; }
   .mobile-drawer .btn, .mobile-drawer .theme-btn { min-height: 44px; }
   .mobile-bottom-nav a { min-height: 50px; }
   .genre-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3182,7 +3186,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                   </div>
                 </details>
               ) : (
-                <a href="/auth" class="btn btn-primary btn-sm desktop-only" style="min-height:44px;">Đăng nhập</a>
+                <a href="/auth" class="btn btn-primary btn-sm desktop-only" style="min-height:50px;padding-inline:18px;font-size:0.95rem;">Đăng nhập</a>
               )}
 
               <div class="mobile-toggle" style="align-items:center;gap:6px;">

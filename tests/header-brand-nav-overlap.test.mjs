@@ -19,7 +19,7 @@ test('header grid keeps brand and nav at max-content, search flexes', () => {
     'desktop header tracks: brand/nav max-content, search flexible');
   assert.ok(!layout.includes('grid-template-columns: auto auto'),
     'no shrinkable auto brand/nav tracks remain');
-  assert.ok(layout.includes('.brand { font-size: 1.48rem; gap: 9px; min-width: max-content; flex-shrink: 0; }'),
+  assert.ok(layout.includes('.brand { font-size: 1.68rem; gap: 11px; min-width: max-content; flex-shrink: 0; }'),
     'brand never compresses below its title');
   assert.ok(layout.includes('.main-nav { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: max-content; }'),
     'nav never compresses under the brand title');
@@ -41,4 +41,20 @@ test('small laptop keeps Truyện Gốc visible, rest moves to drawer', () => {
 test('mobile header rules still let the brand shrink', () => {
   assert.ok(layout.includes('.brand { flex: 1; min-width: 0; }'),
     'phone/landscape brand can still shrink with ellipsis');
+});
+
+// 2026-12-31 owner follow-up: PC header bar felt too small. Desktop
+// header scaled up ~15% (64px -> 76px bar, 40px -> 46px logo, nav
+// 0.87rem -> 0.98rem at laptop widths, 44px -> 50px search/buttons)
+// while brand/nav tracks stay max-content so nothing overlaps again.
+test('PC header is enlarged, mobile header unchanged', () => {
+  assert.ok(layout.includes('min-height: 76px'), 'desktop header bar 76px tall');
+  assert.ok(layout.includes('.brand-mark { width: 46px; height: 46px; border-radius: 13px; }'), 'desktop logo 46px');
+  assert.ok(layout.includes('.nav-link { min-height: 50px;'), 'nav links 50px tall');
+  assert.ok(layout.includes('font-size: 0.98rem'), 'laptop nav text enlarged');
+  assert.ok(layout.includes('height: 50px; padding: 0 4px 0 19px'), 'search box 50px tall');
+  assert.ok(layout.includes('width: 50px; height: 50px; border-radius: 12px'), 'header icon buttons 50px');
+  const mobile = layout.slice(layout.indexOf('@media (max-width: 820px)'));
+  assert.ok(mobile.includes('.omni-search-box { height: 44px; }'), 'mobile search keeps 44px');
+  assert.ok(mobile.includes('min-height: 58px'), 'mobile header height unchanged');
 });
