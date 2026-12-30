@@ -4274,33 +4274,15 @@ export const ReaderPage: FC<{
             </div>
 
             <div class="reader-tool-panel" id="rt-panel-tts">
+              {/* Settings only: playback transport lives solely in the
+                  floating TTS dock. The single start button shows only
+                  while idle (dock hidden), so nothing is duplicated. */}
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;width:100%;">
-                <button
-                  type="button"
-                  id="tts-prev-btn"
-                  class="btn btn-sm"
-                  onclick="stepTtsParagraph(-1)"
-                  title="Lùi về đoạn văn trước"
-                >
-                  ⏮ Đoạn trước
-                </button>
-                <button type="button" id="tts-btn" class="btn btn-primary btn-sm" onclick="toggleTTS()">
+                <button type="button" id="tts-btn" class="btn btn-primary btn-sm" onclick="toggleTTS()" style="min-height:44px;padding:8px 16px;">
                   🔊 Nghe đọc
                 </button>
-                <button
-                  type="button"
-                  id="tts-next-btn"
-                  class="btn btn-sm"
-                  onclick="stepTtsParagraph(1)"
-                  title="Chuyển sang đoạn văn tiếp theo"
-                >
-                  Đoạn tiếp ⏭
-                </button>
-                <button type="button" id="tts-stop-btn" class="btn btn-sm" onclick="stopTTS()" style="display:none;">
-                  ⏹ Dừng
-                </button>
-                <span class="pill" id="tts-seg-badge" style="font-size:0.75rem;">
-                  Đoạn 0/0
+                <span class="muted" id="tts-panel-transport-hint" style="display:none;font-size:0.78rem;">
+                  Điều khiển phát ở thanh nổi phía dưới màn hình.
                 </span>
                 <select
                   id="tts-sleep"
@@ -4768,44 +4750,43 @@ export const ReaderPage: FC<{
       <script dangerouslySetInnerHTML={{ __html: COMMENT_ACTIONS_SCRIPT }} />
 
       <div class="tts-floating-bar" id="tts-floating-bar" aria-label="Điều khiển nhanh trình nghe">
-        <button type="button" class="btn btn-sm" onclick="stepTtsParagraph(-1)" title="Đoạn trước" style="padding:5px 9px;">
-          ⏮ Trước
+        <button type="button" class="btn btn-sm tts-dock-btn" onclick="stepTtsParagraph(-1)" title="Đoạn trước" aria-label="Đoạn trước">
+          ⏮<span class="tts-dock-label">Trước</span>
         </button>
-        <button type="button" id="tts-dock-play-btn" class="btn btn-primary btn-sm" onclick="toggleTTS()" style="padding:5px 11px;">
-          ⏸ Dừng
+        <button type="button" id="tts-dock-play-btn" class="btn btn-primary btn-sm tts-dock-btn" onclick="toggleTTS()" aria-label="Tạm dừng nghe">
+          ⏸<span class="tts-dock-label">Tạm dừng</span>
         </button>
-        <button type="button" class="btn btn-sm" onclick="stepTtsParagraph(1)" title="Đoạn tiếp" style="padding:5px 9px;">
-          Tiếp ⏭
+        <button type="button" class="btn btn-sm tts-dock-btn" onclick="stepTtsParagraph(1)" title="Đoạn tiếp" aria-label="Đoạn tiếp">
+          <span class="tts-dock-label">Tiếp</span>⏭
         </button>
-        <span class="pill" id="tts-dock-seg" style="font-size:0.74rem;">Đoạn 1/1</span>
-        <button type="button" id="tts-follow-btn" class="btn btn-sm" onclick="returnToTtsReading()" title="Cuộn về đoạn đang đọc và bật lại theo dõi" style="display:none;padding:5px 10px;border-color:var(--accent);color:var(--accent);font-weight:600;">
+        <span class="pill" id="tts-dock-seg" aria-label="Đoạn 1/1"><span class="tts-seg-word">Đoạn</span><span class="tts-seg-num">1/1</span></span>
+        <button type="button" id="tts-follow-btn" class="btn btn-sm" onclick="returnToTtsReading()" title="Cuộn về đoạn đang đọc và bật lại theo dõi" style="display:none;">
           ◎ Về dòng đang đọc
         </button>
-        <span class="pill pill-fandom" id="tts-dock-sleep" style="display:none;font-size:0.74rem;" />
+        <span class="pill pill-fandom" id="tts-dock-sleep" style="display:none;" />
         <button
           type="button"
-          class="btn btn-sm"
+          class="btn btn-sm tts-dock-btn"
           onclick="setReaderToolbarCollapsed(false);toggleReaderToolPanel('tts');"
           title="Mở bảng cài đặt giọng đọc & hẹn giờ"
-          style="padding:5px 8px;"
+          aria-label="Cài đặt trình nghe"
         >
-          ⚙
+          ⚙<span class="tts-dock-label">Cài đặt</span>
         </button>
-        <button type="button" class="btn btn-sm" onclick="stopTTS()" title="Tắt trình nghe" style="padding:5px 8px;">
-          ⏹
+        <button type="button" class="btn btn-sm tts-dock-btn" onclick="stopTTS()" title="Tắt trình nghe" aria-label="Dừng trình nghe">
+          ⏹<span class="tts-dock-label">Dừng</span>
         </button>
         <button
           type="button"
           id="tts-collapse-btn"
-          class="btn btn-sm tts-collapse-btn"
+          class="btn btn-sm tts-dock-btn tts-collapse-btn"
           onclick="toggleTtsDockCollapsed()"
           title="Thu gọn trình nghe"
           aria-label="Thu gọn trình nghe"
           aria-expanded="true"
           aria-controls="tts-floating-bar"
-          style="padding:5px 10px;"
         >
-          ⌄ Thu gọn
+          ⌄<span class="tts-dock-label">Thu gọn</span>
         </button>
       </div>
 
@@ -7065,7 +7046,8 @@ function setTtsSleepTimer(val) {
 }
 
 function updateTtsSegmentBadges() {
-  const segBadge = document.getElementById('tts-seg-badge');
+  // Segment position lives only in the dock; the settings panel has no
+  // duplicate transport or segment badge.
   const dockSeg = document.getElementById('tts-dock-seg');
   let total = ttsTotalSegs;
   if (!total) {
@@ -7075,9 +7057,13 @@ function updateTtsSegmentBadges() {
   if (ttsQueue.length > 0 && ttsIndex >= 0 && ttsIndex < ttsQueue.length) {
     cur = Math.max(1, Number(ttsQueue[ttsIndex].displaySeg) || 1);
   }
-  const text = total > 0 ? ('Đoạn ' + cur + '/' + total) : 'Đoạn 0/0';
-  if (segBadge) segBadge.textContent = text;
-  if (dockSeg) dockSeg.textContent = text;
+  const num = total > 0 ? (cur + '/' + total) : '0/0';
+  if (dockSeg) {
+    // Stacked word/number keeps the one-row dock narrow on phones;
+    // CSS lays it out on one line on wide screens.
+    dockSeg.innerHTML = '<span class="tts-seg-word">Đoạn</span><span class="tts-seg-num">' + num + '</span>';
+    dockSeg.setAttribute('aria-label', 'Đoạn ' + num);
+  }
 }
 
 var TTS_DOCK_COLLAPSED_KEY = 'omni_tts_dock_collapsed';
@@ -7091,7 +7077,7 @@ function syncTtsDockCollapsed() {
   dockBar.classList.toggle('collapsed', collapsed);
   const collapseBtn = document.getElementById('tts-collapse-btn');
   if (collapseBtn) {
-    collapseBtn.textContent = collapsed ? '⌃ Mở' : '⌄ Thu gọn';
+    collapseBtn.innerHTML = collapsed ? '⌃ Mở' : '⌄<span class="tts-dock-label">Thu gọn</span>';
     collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     collapseBtn.setAttribute('aria-label', collapsed ? 'Mở trình nghe' : 'Thu gọn trình nghe');
     collapseBtn.title = collapsed ? 'Mở trình nghe' : 'Thu gọn trình nghe';
@@ -7099,9 +7085,12 @@ function syncTtsDockCollapsed() {
   const dockPlayBtn = document.getElementById('tts-dock-play-btn');
   if (dockPlayBtn) {
     // Collapsed pill keeps a quick play/pause; icon-only keeps it compact.
-    dockPlayBtn.textContent = collapsed
+    // Expanded dock shows the word label only on wide screens (CSS).
+    dockPlayBtn.innerHTML = collapsed
       ? (ttsState === 'playing' ? '⏸' : '▶')
-      : (ttsState === 'playing' ? '⏸ Tạm dừng' : '▶ Tiếp tục');
+      : (ttsState === 'playing'
+        ? '⏸<span class="tts-dock-label">Tạm dừng</span>'
+        : '▶<span class="tts-dock-label">Tiếp tục</span>');
     dockPlayBtn.setAttribute('aria-label', ttsState === 'playing' ? 'Tạm dừng nghe' : 'Tiếp tục nghe');
   }
 }
@@ -7113,27 +7102,20 @@ function toggleTtsDockCollapsed() {
 }
 
 function updateTtsButtons() {
+  // The panel start button exists only while idle (dock hidden). Once
+  // listening, the floating dock is the single transport control and the
+  // panel keeps settings plus a pointer to the dock.
   const btn = document.getElementById('tts-btn');
-  const stopBtn = document.getElementById('tts-stop-btn');
+  const hint = document.getElementById('tts-panel-transport-hint');
   const dockBar = document.getElementById('tts-floating-bar');
-  const dockPlayBtn = document.getElementById('tts-dock-play-btn');
+  const active = ttsState === 'playing' || ttsState === 'paused';
   if (btn) {
-    if (ttsState === 'playing') {
-      btn.textContent = ttsContinuousPreparing ? '⏳ Đang chuẩn bị nghe nền…' : '⏸ Tạm dừng';
-      if (stopBtn) stopBtn.style.display = 'inline-flex';
-    } else if (ttsState === 'paused') {
-      btn.textContent = '▶ Tiếp tục';
-      if (stopBtn) stopBtn.style.display = 'inline-flex';
-    } else {
-      btn.textContent = '🔊 Nghe đọc';
-      if (stopBtn) stopBtn.style.display = 'none';
-    }
+    btn.textContent = '🔊 Nghe đọc';
+    btn.style.display = active ? 'none' : 'inline-flex';
   }
+  if (hint) hint.style.display = active ? 'inline' : 'none';
   if (dockBar) {
-    dockBar.classList.toggle('visible', ttsState === 'playing' || ttsState === 'paused');
-  }
-  if (dockPlayBtn) {
-    dockPlayBtn.textContent = ttsState === 'playing' ? '⏸ Tạm dừng' : '▶ Tiếp tục';
+    dockBar.classList.toggle('visible', active);
   }
   syncTtsDockCollapsed();
   updateTtsSegmentBadges();

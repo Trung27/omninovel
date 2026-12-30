@@ -48,7 +48,7 @@ test('open panel pauses chapter-nav auto-hide and restores it on close', () => {
 test('long panels scroll internally and stay clear of bottom chrome', () => {
   assert.match(layout, /\.reader-tool-panel\.open \{\s*display: flex;/);
   assert.match(layout, /max-height: max\(120px, calc\(100dvh - var\(--topbar-h, 68px\) - 190px/);
-  assert.match(layout, /max-height: max\(120px, calc\(100dvh - var\(--topbar-h, 68px\) - 484px/);
+  assert.match(layout, /max-height: max\(120px, calc\(100dvh - var\(--topbar-h, 68px\) - 436px/);
   assert.match(layout, /overscroll-behavior: contain;/);
   assert.match(layout, /body\.reader-tool-panel-open \.reader-toolbar-wrap \{ z-index: 69; \}/);
 });

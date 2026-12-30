@@ -78,8 +78,8 @@ test('toggle collapses/expands, persists choice, never touches audio', () => {
   sandbox.syncTtsDockCollapsed();
   assert.equal(classes.has('collapsed'), false);
   assert.equal(els['tts-collapse-btn'].attrs['aria-expanded'], 'true');
-  assert.equal(els['tts-collapse-btn'].textContent, '⌄ Thu gọn');
-  assert.equal(els['tts-dock-play-btn'].textContent, '⏸ Tạm dừng');
+  assert.equal(els['tts-collapse-btn'].innerHTML, '⌄<span class="tts-dock-label">Thu gọn</span>');
+  assert.equal(els['tts-dock-play-btn'].innerHTML, '⏸<span class="tts-dock-label">Tạm dừng</span>');
 
   // Collapse: pill keeps icon play/pause, choice stored.
   sandbox.toggleTtsDockCollapsed();
@@ -87,21 +87,21 @@ test('toggle collapses/expands, persists choice, never touches audio', () => {
   assert.equal(store.get('omni_tts_dock_collapsed'), '1');
   assert.equal(els['tts-collapse-btn'].attrs['aria-expanded'], 'false');
   assert.equal(els['tts-collapse-btn'].attrs['aria-label'], 'Mở trình nghe');
-  assert.equal(els['tts-collapse-btn'].textContent, '⌃ Mở');
-  assert.equal(els['tts-dock-play-btn'].textContent, '⏸');
+  assert.equal(els['tts-collapse-btn'].innerHTML, '⌃ Mở');
+  assert.equal(els['tts-dock-play-btn'].innerHTML, '⏸');
   assert.equal(audioTouched(), false);
 
   // Paused state is visible on the collapsed pill.
   sandbox.ttsState = 'paused';
   sandbox.syncTtsDockCollapsed();
-  assert.equal(els['tts-dock-play-btn'].textContent, '▶');
+  assert.equal(els['tts-dock-play-btn'].innerHTML, '▶');
   assert.equal(els['tts-dock-play-btn'].attrs['aria-label'], 'Tiếp tục nghe');
 
   // Expand again and persist.
   sandbox.toggleTtsDockCollapsed();
   assert.equal(classes.has('collapsed'), false);
   assert.equal(store.get('omni_tts_dock_collapsed'), '0');
-  assert.equal(els['tts-dock-play-btn'].textContent, '▶ Tiếp tục');
+  assert.equal(els['tts-dock-play-btn'].innerHTML, '▶<span class="tts-dock-label">Tiếp tục</span>');
 });
 
 test('collapse state is re-applied whenever dock buttons refresh', () => {

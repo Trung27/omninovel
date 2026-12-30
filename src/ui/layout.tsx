@@ -1308,6 +1308,10 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
   padding-left: 10px;
   border-radius: 6px;
 }
+/* Single transport control: one compact row, content-sized and centred
+   with at least 12px clear on each side (never edge-to-edge). Word labels
+   appear only on wide screens; phones keep 44px icon targets plus the
+   stacked segment badge so the row fits a 360px viewport in one line. */
 .tts-floating-bar {
   position: fixed;
   left: 50%;
@@ -1316,43 +1320,82 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
   z-index: 68;
   display: none;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
+  gap: 2px;
+  flex-wrap: nowrap;
   justify-content: center;
+  width: max-content;
   max-width: min(680px, calc(100vw - 24px));
-  padding: 8px 12px;
+  padding: 4px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--surface-solid) 92%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-strong);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .tts-floating-bar.visible { display: flex; }
 .tts-floating-bar { transition: width 0.25s ease, padding 0.25s ease, border-radius 0.25s ease, bottom 0.28s ease; }
+.tts-floating-bar .tts-dock-btn {
+  /* !important beats the mobile .btn-primary 48px floor so the primary
+     play button does not make the whole dock taller than one 44px row. */
+  min-width: 44px; min-height: 44px !important; height: 44px;
+  padding: 0 7px; border-radius: 999px;
+  font-size: 0.84rem; white-space: nowrap; flex: 0 0 auto;
+}
 .tts-floating-bar .tts-collapse-btn { min-width: 44px; min-height: 44px; }
+.tts-dock-label { display: none; }
+#tts-dock-seg {
+  display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0; line-height: 1.1; white-space: nowrap; flex: 0 0 auto;
+  min-width: 42px; min-height: 44px; padding: 2px 4px; border-radius: 14px;
+  font-size: 0.66rem; font-variant-numeric: tabular-nums;
+}
+#tts-dock-seg .tts-seg-word { opacity: 0.72; font-size: 0.6rem; font-weight: 600; }
+#tts-dock-seg .tts-seg-num { font-weight: 800; color: var(--text); }
+/* Return-to-reading and the sleep countdown float as chips above the
+   dock instead of widening it, so appearing never pushes it to an edge. */
+#tts-follow-btn {
+  position: absolute; right: 0; bottom: calc(100% + 6px);
+  min-height: 44px; padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  border-color: var(--accent); color: var(--accent); font-weight: 700;
+  background: color-mix(in srgb, var(--surface-solid) 94%, transparent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+#tts-dock-sleep {
+  position: absolute; left: 0; bottom: calc(100% + 6px);
+  min-height: 32px; align-items: center; white-space: nowrap;
+  background: color-mix(in srgb, var(--surface-solid) 94%, transparent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
 .tts-floating-bar.collapsed {
   width: auto;
   max-width: calc(100vw - 24px);
   flex-wrap: nowrap;
   border-radius: 999px;
-  padding: 6px 8px;
+  padding: 4px;
+  gap: 2px;
 }
 .tts-floating-bar.collapsed > *:not(#tts-dock-play-btn):not(#tts-dock-seg):not(#tts-collapse-btn) {
   display: none !important;
 }
 .tts-floating-bar.collapsed #tts-dock-play-btn { min-width: 44px; min-height: 44px; }
 .tts-floating-bar.collapsed #tts-dock-seg { white-space: nowrap; }
+.tts-floating-bar.collapsed #tts-collapse-btn { padding: 0 12px; font-weight: 700; }
+@media (min-width: 700px) {
+  .tts-dock-label { display: inline; }
+  .tts-floating-bar .tts-dock-btn { padding: 0 12px; }
+  #tts-dock-seg {
+    flex-direction: row; gap: 4px; padding: 2px 10px; font-size: 0.78rem; border-radius: 999px;
+  }
+  #tts-dock-seg .tts-seg-word { opacity: 1; font-size: 0.78rem; }
+}
 @media (prefers-reduced-motion: reduce) {
   .tts-floating-bar { transition: none; }
 }
 @media (max-width: 820px) {
   .tts-floating-bar {
     bottom: calc(138px + env(safe-area-inset-bottom, 0px));
-    border-radius: 16px;
-    padding: 7px 10px;
-    gap: 5px;
-    width: calc(100vw - 20px);
   }
   body.reader-focus-mode .tts-floating-bar {
     bottom: calc(78px + env(safe-area-inset-bottom, 0px));
@@ -2583,22 +2626,22 @@ input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; ma
     /* Reserve room for the stacked bottom chrome (site nav + chapter nav
        + expanded TTS dock) so the panel bottom never slides under them;
        taller panels scroll internally. */
-    max-height: max(120px, calc(100dvh - var(--topbar-h, 68px) - 484px - env(safe-area-inset-bottom, 0px)));
+    max-height: max(120px, calc(100dvh - var(--topbar-h, 68px) - 436px - env(safe-area-inset-bottom, 0px)));
   }
   .read-progress-label {
     top: auto; bottom: calc(144px + env(safe-area-inset-bottom, 0px));
   }
   body:has(.tts-floating-bar.visible) .read-progress-label {
-    bottom: calc(256px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(202px + env(safe-area-inset-bottom, 0px));
   }
   body:has(.tts-floating-bar.visible.collapsed) .read-progress-label {
-    bottom: calc(204px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(200px + env(safe-area-inset-bottom, 0px));
   }
   body.reader-nav-auto-hidden:has(.tts-floating-bar.visible) .read-progress-label {
-    bottom: calc(196px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(142px + env(safe-area-inset-bottom, 0px));
   }
   body.reader-nav-auto-hidden:has(.tts-floating-bar.visible.collapsed) .read-progress-label {
-    bottom: calc(144px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
   }
   /* Paragraph comment button gets its own gutter, never over text. */
   .reader-content p { padding-right: 52px; }
