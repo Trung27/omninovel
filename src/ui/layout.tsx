@@ -1113,6 +1113,9 @@ form .grid-2, form .grid-3, form .grid-4 {
   z-index: 46;
   margin-bottom: 0;
 }
+/* An open settings panel sits above the TTS dock/chapter nav so no part
+   of it is covered before the toolbar docks to the top while scrolling. */
+body.reader-tool-panel-open .reader-toolbar-wrap { z-index: 69; }
 .reader-toolbar {
   pointer-events: auto;
   width: 100%;
