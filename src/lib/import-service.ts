@@ -896,9 +896,25 @@ export async function commitImportJob(
           overrideTexts: overrides,
           purgePlainAfterPack: true,
         });
-        if (built.shardId === 0) {
-          for (const [chapterId, content] of overrides) {
-            await env.DB.prepare('UPDATE chapters SET content_md = ? WHERE id = ?').bind(content, chapterId).run();
+        for (const [chapterId, content] of overrides) {
+          const packedRow = await env.DB.prepare(
+            'SELECT COALESCE(pack_shard, 0) AS pack_shard, COALESCE(content_shard, 0) AS content_shard, content_md FROM chapters WHERE id = ? LIMIT 1'
+          )
+            .bind(chapterId)
+            .first<{ pack_shard: number; content_shard: number; content_md: string }>()
+            .catch(() => null);
+          if (
+            built.shardId === 0 ||
+            (packedRow &&
+              packedRow.pack_shard === 0 &&
+              packedRow.content_shard === 0 &&
+              !packedRow.content_md)
+          ) {
+            await env.DB.prepare(
+              'UPDATE chapters SET content_md = ?, pack_shard = 0, content_shard = 0 WHERE id = ?'
+            )
+              .bind(content, chapterId)
+              .run();
           }
         }
       }

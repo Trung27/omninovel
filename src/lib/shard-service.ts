@@ -1,6 +1,12 @@
 import type { ChapterRow, Env } from '../types';
 import { renderChapterMarkdown } from './markdown';
 import { r2PackObjectKey, r2PrivateChapterKey, r2TocObjectKey } from './r2';
+import {
+  ensureCoinSchema,
+  evaluateChapterAccess,
+  getCoinSettings,
+  getStoryCoinConfig,
+} from './coin-service';
 
 export const TOTAL_CONTENT_SHARDS = 9;
 export const CHAPTER_PACK_SIZE = 50; // 50 chapters per Gzip binary pack on Cloudflare R2 CDN
@@ -120,7 +126,7 @@ export async function syncStoryTocToR2(env: Env, storyId: string, storySlug?: st
       httpMetadata: {
         contentType: 'application/json; charset=utf-8',
         contentEncoding: 'gzip',
-        cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
+        cacheControl: 'public, max-age=300, s-maxage=300',
       },
     });
   } catch {}
@@ -249,6 +255,47 @@ export async function pickBestWriteShard(env: Env): Promise<number> {
 }
 
 /**
+ * Chapter ids a guest may not read because an exclusive original is inside
+ * its VIP early-access window or coin-locked. Such prose must never enter
+ * the public R2 pack: the pack URL is directly fetchable from the CDN, so
+ * the chapter-pack API gate alone cannot protect it.
+ */
+async function guestLockedChapterIds(
+  env: Env,
+  storyId: string,
+  rows: ChapterRow[]
+): Promise<Set<string>> {
+  const story = await env.DB.prepare(
+    'SELECT work_type, is_exclusive_original FROM stories WHERE id = ? LIMIT 1'
+  )
+    .bind(storyId)
+    .first<{ work_type: string; is_exclusive_original: number }>()
+    .catch(() => null);
+  if (!story || story.work_type !== 'original' || Number(story.is_exclusive_original) !== 1) {
+    return new Set();
+  }
+  const [config, settings] = await Promise.all([
+    getStoryCoinConfig(env.DB, storyId),
+    getCoinSettings(env.DB),
+  ]);
+  const locked = new Set<string>();
+  for (const ch of rows) {
+    const access = evaluateChapterAccess({
+      story: story as never,
+      chapterNumber: ch.chapter_number,
+      publishedAt: ch.published_at,
+      config,
+      settings,
+      isVipActive: false,
+      hasUnlocked: false,
+      isOwnerOrAdmin: false,
+    });
+    if (!access.allowed) locked.add(ch.id);
+  }
+  return locked;
+}
+
+/**
  * Rebuilds (or deletes if empty) a 10-chapter Gzip binary BLOB pack for (storyId, packIndex).
  * Public unlocked chapters go into the shared Gzip BLOB pack; VIP/password/draft chapters
  * remain isolated so locked content never leaks inside a public pack.
@@ -341,14 +388,23 @@ export async function rebuildChapterPack(
     .all<ChapterRow>();
 
   const allInWindow = rowsRes.results || [];
-  // Only pack published, non-VIP, non-password chapters into public 10-chapter Gzip BLOB
+  const guestLockedIds = await guestLockedChapterIds(env, storyId, allInWindow);
+  // Only pack chapters a guest may read freely into the public pack. VIP,
+  // password, draft and exclusive-original early-access/coin-locked chapters
+  // stay out: the R2 pack is directly fetchable from the public CDN.
   const packable = allInWindow.filter(
-    (ch) => ch.is_published === 1 && !ch.is_vip && !ch.password_hash
+    (ch) =>
+      ch.is_published === 1 && !ch.is_vip && !ch.password_hash && !guestLockedIds.has(ch.id)
   );
+  const packableIds = new Set(packable.map((ch) => ch.id));
+  // Chapters kept out of the pack whose only prose copy may live in the pack
+  // being replaced. Their text is restored to D1 before the pack is
+  // overwritten/deleted so locking a chapter never destroys it.
+  const protectedChapters = allInWindow.filter((ch) => !packableIds.has(ch.id));
 
   // Hydrate texts from overrides -> existing R2 pack -> R2 private chapter -> legacy D1 pack/plain shard
   const needShardHydrate: ChapterRow[] = [];
-  for (const ch of packable) {
+  for (const ch of [...packable, ...protectedChapters]) {
     const override = options?.overrideTexts?.get(ch.id);
     if (typeof override === 'string') {
       ch.content_md = override;
@@ -360,6 +416,22 @@ export async function rebuildChapterPack(
   }
   if (needShardHydrate.length > 0) {
     await hydrateChaptersContent(env, needShardHydrate);
+  }
+
+  for (const ch of protectedChapters) {
+    const wasPacked = Number(ch.pack_shard || 0) >= 1;
+    if (!wasPacked && !guestLockedIds.has(ch.id)) continue;
+    if (ch.content_md) {
+      await env.DB.prepare(
+        'UPDATE chapters SET content_md = ?, content_shard = 0, pack_shard = 0 WHERE id = ?'
+      )
+        .bind(ch.content_md, ch.id)
+        .run();
+    } else if (wasPacked && Number(ch.content_shard || 0) < 1) {
+      // The old pack is the only known copy and it could not be read back.
+      // Abort rather than overwrite/delete it and lose the chapter.
+      return { shardId: 0, packedChapters: 0, rawBytes: 0, compressedBytes: 0 };
+    }
   }
 
   if (packable.length === 0) {
@@ -429,7 +501,7 @@ export async function rebuildChapterPack(
       httpMetadata: {
         contentType: 'application/json; charset=utf-8',
         contentEncoding: 'gzip',
-        cacheControl: 'public, max-age=31536000, s-maxage=31536000, immutable',
+        cacheControl: 'public, max-age=300, s-maxage=300',
       },
       customMetadata: {
         storyId,
@@ -1094,17 +1166,35 @@ export async function migrateLegacyChaptersToShards(
   if (boundIds.length === 0) {
     return { migrated: 0, packsBuilt: 0, remaining: 0, bytesMoved: 0, compressedBytes: 0 };
   }
+  await ensureCoinSchema(env.DB);
+  // Exclusive-original chapters inside the VIP early-access window or
+  // coin-locked are not packable and must not count as "remaining" either,
+  // otherwise every admin pack run would rebuild their pack forever.
+  const guestLockedSql = `(
+    s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1 AND (
+      (cfg.lock_from_chapter > 0 AND c.chapter_number >= cfg.lock_from_chapter)
+      OR (
+        c.published_at > cs.early_access_from
+        AND c.published_at > datetime('now', '-' || cs.early_access_days || ' days')
+      )
+    )
+  )`;
+  const packableFrom = `FROM chapters c
+     JOIN stories s ON s.id = c.story_id
+     LEFT JOIN story_coin_config cfg ON cfg.story_id = c.story_id
+     JOIN coin_settings cs ON cs.id = 1
+     WHERE c.pack_shard = 0
+       AND c.is_published = 1
+       AND c.is_vip = 0
+       AND c.password_hash IS NULL
+       AND NOT ${guestLockedSql}`;
 
   // Find distinct (story_id, pack_index) groups that have public unlocked chapters not yet packed (`pack_shard = 0`)
   const groupsRes = await env.DB.prepare(
-    `SELECT story_id, CAST((chapter_number - 1) / ${CHAPTER_PACK_SIZE} AS INTEGER) AS p_idx
-     FROM chapters
-     WHERE pack_shard = 0
-       AND is_published = 1
-       AND is_vip = 0
-       AND password_hash IS NULL
-     GROUP BY story_id, p_idx
-     ORDER BY story_id ASC, p_idx ASC
+    `SELECT c.story_id, CAST((c.chapter_number - 1) / ${CHAPTER_PACK_SIZE} AS INTEGER) AS p_idx
+     ${packableFrom}
+     GROUP BY c.story_id, p_idx
+     ORDER BY c.story_id ASC, p_idx ASC
      LIMIT ?`
   )
     .bind(Math.min(Math.max(maxPacks, 1), 60))
@@ -1131,9 +1221,13 @@ export async function migrateLegacyChaptersToShards(
   // Also offload any private/VIP/draft chapters still sitting on primary DB (`content_shard = 0`)
   if (groups.length === 0) {
     const privRowsRes = await env.DB.prepare(
-      `SELECT id, story_id, content_md
-       FROM chapters
-       WHERE pack_shard = 0 AND content_shard = 0 AND content_md != ''
+      `SELECT c.id, c.story_id, c.content_md
+       FROM chapters c
+       JOIN stories s ON s.id = c.story_id
+       LEFT JOIN story_coin_config cfg ON cfg.story_id = c.story_id
+       JOIN coin_settings cs ON cs.id = 1
+       WHERE c.pack_shard = 0 AND c.content_shard = 0 AND c.content_md != ''
+         AND NOT ${guestLockedSql}
        LIMIT 100`
     ).all<{ id: string; story_id: string; content_md: string }>();
     for (const row of privRowsRes.results || []) {
@@ -1158,11 +1252,7 @@ export async function migrateLegacyChaptersToShards(
 
   const remRow = await env.DB.prepare(
     `SELECT COUNT(*) AS cnt
-     FROM chapters
-     WHERE pack_shard = 0
-       AND is_published = 1
-       AND is_vip = 0
-       AND password_hash IS NULL`
+     ${packableFrom}`
   )
     .first<{ cnt: number }>()
     .catch(() => ({ cnt: 0 }));

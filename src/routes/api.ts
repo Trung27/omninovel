@@ -183,6 +183,32 @@ import {
 } from '../lib/nomination-service';
 
 export const apiRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+/**
+ * After a story becomes exclusive or coin-locked, rebuild every pack that
+ * contains a now-locked chapter so its prose leaves the public R2 pack
+ * immediately (rebuildChapterPack restores locked text to D1).
+ */
+async function rebuildPacksForLockedChapters(
+  env: Env,
+  storyId: string,
+  fromChapter: number
+): Promise<void> {
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT CAST((chapter_number - 1) / 50 AS INTEGER) AS p_idx
+     FROM chapters
+     WHERE story_id = ? AND is_published = 1 AND chapter_number >= ?
+     ORDER BY p_idx ASC`
+  )
+    .bind(storyId, Math.max(1, Math.round(fromChapter) || 1))
+    .all<{ p_idx: number }>()
+    .catch(() => ({ results: [] as { p_idx: number }[] }));
+  for (const row of rows.results || []) {
+    await rebuildChapterPack(env, storyId, row.p_idx, { purgePlainAfterPack: true }).catch(
+      () => {}
+    );
+  }
+}
 apiRoutes.route('/', socialApiRoutes);
 apiRoutes.route('/', phase3ApiRoutes);
 apiRoutes.route('/', adminApiRoutes);
@@ -2366,6 +2392,9 @@ apiRoutes.post('/admin/stories/coin-config', async (c) => {
     updatedBy: user.email,
   });
   if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#coin-vip');
+  if (Number(form.lock_from_chapter || 0) > 0) {
+    await rebuildPacksForLockedChapters(c.env, storyId, Number(form.lock_from_chapter || 0));
+  }
   await writeAuditLog(
     c.env.DB, user.email, 'story_coin_config', storyId,
     `Khóa xu từ chương ${Number(form.lock_from_chapter || 0)}, giá ${res.priceCoins} xu/chương`
@@ -2486,6 +2515,11 @@ apiRoutes.post('/admin/stories/exclusive', async (c) => {
   const res = await setStoryExclusiveOriginal(c.env.DB, storyId, exclusive);
   if (!res.ok) {
     return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#vip-payment');
+  }
+  if (exclusive) {
+    // Recent chapters just entered the VIP early-access window; pull them
+    // out of any public pack that already contains them.
+    await rebuildPacksForLockedChapters(c.env, storyId, 1);
   }
   await writeAuditLog(
     c.env.DB,

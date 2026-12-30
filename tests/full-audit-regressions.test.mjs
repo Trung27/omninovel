@@ -427,6 +427,95 @@ test('Studio/Admin bulk hiding a packed chapter preserves its text and removes i
   assert.match(restoredCh2.md, /Nội dung chương hai cực kỳ quan trọng/);
 });
 
+
+test('Exclusive-original early-access chapter never enters public pack, even via admin pack run', async () => {
+  const { default: worker } = await workerPromise;
+  const { env, sqlite } = createTestEnv();
+  const loginRes = await worker.fetch(
+    new Request('http://127.0.0.1:8788/api/auth/dev-gmail', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'http://127.0.0.1:8788' },
+      body: new URLSearchParams({ email: 'admin@audit.test' }),
+    }),
+    env,
+    ctx
+  );
+  const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+  const sf = new FormData();
+  sf.set('title', 'Truyện Gốc Độc Quyền Đọc Sớm');
+  sf.set('summary', 'Kiểm tra chương đọc sớm không rò qua pack công khai.');
+  sf.set('work_type', 'original');
+  await worker.fetch(
+    new Request('http://127.0.0.1:8788/api/stories', {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: 'http://127.0.0.1:8788' },
+      body: sf,
+    }),
+    env,
+    ctx
+  );
+  const story = await env.DB.prepare('SELECT id, slug FROM stories WHERE title = ? LIMIT 1')
+    .bind('Truyện Gốc Độc Quyền Đọc Sớm')
+    .first();
+  assert.ok(story);
+  sqlite.prepare('UPDATE stories SET is_exclusive_original = 1 WHERE id = ?').run(story.id);
+  sqlite.exec(
+    "INSERT OR REPLACE INTO coin_settings (id, author_share_percent, vip_pool_share_percent, default_price_coins, early_access_days, early_access_from) VALUES (1, 60, 50, 3, 3, datetime('now', '-1 day'))"
+  );
+
+  const secret = 'Chính văn đọc sớm tuyệt đối không được nằm trong pack CDN công khai.';
+  await worker.fetch(
+    new Request('http://127.0.0.1:8788/api/chapters', {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: 'http://127.0.0.1:8788', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ story_id: story.id, title: 'Chương 1', content_md: secret }),
+    }),
+    env,
+    ctx
+  );
+
+  const rowAfterPublish = await env.DB.prepare(
+    'SELECT pack_shard, content_shard, content_md FROM chapters WHERE story_id = ? AND chapter_number = 1'
+  ).bind(story.id).first();
+  assert.equal(Number(rowAfterPublish.pack_shard), 0, 'early-access chapter must stay unpacked');
+  assert.equal(rowAfterPublish.content_md, secret, 'early-access prose must be preserved in D1');
+  assert.equal(env.MEDIA_BUCKET.store.has(`packs/${story.id}/p50-0.json.gz`), false, 'no public pack for a locked-only window');
+
+  const guest = await worker.fetch(new Request(`http://127.0.0.1:8788/story/${story.slug}/chapter/1`), env, ctx);
+  assert.equal(guest.status, 402);
+  assert.doesNotMatch(await guest.text(), /Chính văn đọc sớm tuyệt đối/);
+
+  // The exact trigger of the 2026-12-30 leak: admin "pack legacy chapters" run.
+  const packRun = await worker.fetch(
+    new Request('http://127.0.0.1:8788/api/admin/shards/migrate-legacy', {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: 'http://127.0.0.1:8788' },
+    }),
+    env,
+    ctx
+  );
+  assert.equal(packRun.status, 302);
+  const rowAfterPackRun = await env.DB.prepare(
+    'SELECT pack_shard, content_md FROM chapters WHERE story_id = ? AND chapter_number = 1'
+  ).bind(story.id).first();
+  assert.equal(Number(rowAfterPackRun.pack_shard), 0, 'admin pack run must not pack early-access chapter');
+  assert.equal(rowAfterPackRun.content_md, secret);
+  assert.equal(env.MEDIA_BUCKET.store.has(`packs/${story.id}/p50-0.json.gz`), false);
+
+  // After the early-access window expires the chapter packs normally.
+  sqlite.prepare("UPDATE chapters SET published_at = datetime('now', '-4 days') WHERE story_id = ?").run(story.id);
+  const packRes = await worker.fetch(
+    new Request(`http://127.0.0.1:8788/api/stories/${story.id}/chapter-pack/0`),
+    env,
+    ctx
+  );
+  assert.equal(packRes.status, 200);
+  const raw = Buffer.from(await packRes.arrayBuffer());
+  const text = packRes.headers.get('content-encoding') === 'gzip' ? zlib.gunzipSync(raw).toString('utf8') : raw.toString('utf8');
+  const packJson = JSON.parse(text);
+  assert.equal(packJson.chapters.some((c) => c.n === 1 && c.md === secret), true);
+});
+
 test('Web, iOS, and Android UI/CSS invariants (anti-copy editable inputs, non-overlapping fixed bars, reader paper contrast)', () => {
   const layout = fs.readFileSync(path.join(root, 'src/ui/layout.tsx'), 'utf8');
   const pages = fs.readFileSync(path.join(root, 'src/ui/pages.tsx'), 'utf8');

@@ -499,9 +499,24 @@ export async function publishChapter(
       overrideTexts: overrides,
       purgePlainAfterPack: true,
     });
-    // Fallback to plain shard or primary DB if no shard is bound in local dev
-    if (built.shardId === 0) {
-      await db.prepare('UPDATE chapters SET content_md = ? WHERE id = ?').bind(input.contentMd, id).run();
+    // Fallback to primary DB when the chapter was not packed — no shard in
+    // local dev, or an exclusive-original chapter kept out of the public
+    // pack by the VIP early-access / coin lock. Its prose lives in D1.
+    const packedRow = await db
+      .prepare(
+        'SELECT COALESCE(pack_shard, 0) AS pack_shard, COALESCE(content_shard, 0) AS content_shard, content_md FROM chapters WHERE id = ? LIMIT 1'
+      )
+      .bind(id)
+      .first<{ pack_shard: number; content_shard: number; content_md: string }>()
+      .catch(() => null);
+    if (
+      built.shardId === 0 ||
+      (packedRow && packedRow.pack_shard === 0 && packedRow.content_shard === 0 && !packedRow.content_md)
+    ) {
+      await db
+        .prepare('UPDATE chapters SET content_md = ?, pack_shard = 0, content_shard = 0 WHERE id = ?')
+        .bind(input.contentMd, id)
+        .run();
     }
   }
 
@@ -1717,8 +1732,23 @@ export async function updateChapterDetails(
     overrideTexts: overrides,
     purgePlainAfterPack: true,
   });
-  if (!isPrivateChapter && builtNew.shardId === 0) {
-    await env.DB.prepare('UPDATE chapters SET content_md = ? WHERE id = ?').bind(input.contentMd, chapterId).run();
+  if (!isPrivateChapter) {
+    const packedRow = await env.DB.prepare(
+      'SELECT COALESCE(pack_shard, 0) AS pack_shard, COALESCE(content_shard, 0) AS content_shard, content_md FROM chapters WHERE id = ? LIMIT 1'
+    )
+      .bind(chapterId)
+      .first<{ pack_shard: number; content_shard: number; content_md: string }>()
+      .catch(() => null);
+    if (
+      builtNew.shardId === 0 ||
+      (packedRow && packedRow.pack_shard === 0 && packedRow.content_shard === 0 && !packedRow.content_md)
+    ) {
+      await env.DB.prepare(
+        'UPDATE chapters SET content_md = ?, pack_shard = 0, content_shard = 0 WHERE id = ?'
+      )
+        .bind(input.contentMd, chapterId)
+        .run();
+    }
   }
   if (oldPackIdx !== newPackIdx) {
     await rebuildChapterPack(env, existing.story_id, oldPackIdx, { purgePlainAfterPack: true });
