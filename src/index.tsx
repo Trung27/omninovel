@@ -716,8 +716,8 @@ app.get('/manifest.webmanifest', (c) => c.json({
   scope: '/',
   display: 'standalone',
   display_override: ['standalone', 'minimal-ui'],
-  background_color: '#071014',
-  theme_color: '#071014',
+  background_color: '#050814',
+  theme_color: '#050814',
   prefer_related_applications: false,
   categories: ['books', 'entertainment'],
   icons: [

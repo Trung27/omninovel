@@ -99,35 +99,7 @@ interface LayoutProps {
 }
 
 const STYLES = `
-:root, [data-theme="xianxia"] {
-  --bg: #071014;
-  --bg-2: #0b181d;
-  --surface: rgba(14, 28, 34, 0.86);
-  --surface-solid: #0f1e24;
-  --surface-2: rgba(21, 41, 49, 0.88);
-  --border: rgba(229, 184, 105, 0.24);
-  --border-strong: rgba(229, 184, 105, 0.55);
-  --text: #f3ecdc;
-  --muted: #9eb3b8;
-  --accent: #e5b869;
-  --accent-2: #2dd4bf;
-  --accent-text: #14110a;
-  --glow: rgba(229, 184, 105, 0.22);
-  --glow-2: rgba(45, 212, 191, 0.16);
-  --success: #34d399;
-  --warn: #f59e0b;
-  --danger: #f43f5e;
-  --radius: 14px;
-  --font-display: "Noto Serif", Georgia, serif;
-  --font-body: "Be Vietnam Pro", Roboto, "Noto Sans", system-ui, Inter, sans-serif;
-  --bg-pattern:
-    radial-gradient(ellipse 80% 50% at 15% 0%, rgba(45, 212, 191, 0.14), transparent 60%),
-    radial-gradient(ellipse 70% 50% at 88% 8%, rgba(229, 184, 105, 0.16), transparent 55%),
-    radial-gradient(circle at 50% 100%, rgba(20, 83, 95, 0.22), transparent 60%);
-  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 240, 200, 0.08);
-}
-
-[data-theme="scifi"] {
+:root, [data-theme="scifi"] {
   --bg: #050814;
   --bg-2: #0a1024;
   --surface: rgba(11, 18, 38, 0.84);
@@ -154,6 +126,34 @@ const STYLES = `
     radial-gradient(ellipse 75% 45% at 85% 0%, rgba(168, 85, 247, 0.22), transparent 60%),
     radial-gradient(ellipse 65% 45% at 12% 10%, rgba(0, 229, 255, 0.18), transparent 55%);
   --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 18px rgba(0, 229, 255, 0.06);
+}
+
+[data-theme="xianxia"] {
+  --bg: #071014;
+  --bg-2: #0b181d;
+  --surface: rgba(14, 28, 34, 0.86);
+  --surface-solid: #0f1e24;
+  --surface-2: rgba(21, 41, 49, 0.88);
+  --border: rgba(229, 184, 105, 0.24);
+  --border-strong: rgba(229, 184, 105, 0.55);
+  --text: #f3ecdc;
+  --muted: #9eb3b8;
+  --accent: #e5b869;
+  --accent-2: #2dd4bf;
+  --accent-text: #14110a;
+  --glow: rgba(229, 184, 105, 0.22);
+  --glow-2: rgba(45, 212, 191, 0.16);
+  --success: #34d399;
+  --warn: #f59e0b;
+  --danger: #f43f5e;
+  --radius: 14px;
+  --font-display: "Noto Serif", Georgia, serif;
+  --font-body: "Be Vietnam Pro", Roboto, "Noto Sans", system-ui, Inter, sans-serif;
+  --bg-pattern:
+    radial-gradient(ellipse 80% 50% at 15% 0%, rgba(45, 212, 191, 0.14), transparent 60%),
+    radial-gradient(ellipse 70% 50% at 88% 8%, rgba(229, 184, 105, 0.16), transparent 55%),
+    radial-gradient(circle at 50% 100%, rgba(20, 83, 95, 0.22), transparent 60%);
+  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 240, 200, 0.08);
 }
 
 [data-theme="paper"], [data-theme="sepia"] {
@@ -2848,7 +2848,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
   const cleanDescription = description ? description.replace(/\s+/g, ' ').trim().slice(0, 320) : '';
   const jsonLdText = jsonLd ? JSON.stringify(jsonLd).replace(/</g, '\\u003c') : '';
   return (
-    <html lang="vi" data-theme="xianxia">
+    <html lang="vi" data-theme="scifi">
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
@@ -2874,7 +2874,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         {ogImage ? <meta name="twitter:image" content={ogImage} /> : null}
         {jsonLdText ? <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLdText }} /> : null}
         <link rel="manifest" href="/manifest.webmanifest" />
-        <meta name="theme-color" content="#071014" />
+        <meta name="theme-color" content="#050814" />
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -2897,7 +2897,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         <style dangerouslySetInnerHTML={{ __html: STYLES }} />
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem('omni_theme')||'xianxia';if(t==='dark'||t==='night')t='xianxia';if(t==='sepia')t='paper';document.documentElement.setAttribute('data-theme',t);var c={xianxia:'#071014',scifi:'#050814',paper:'#f4ecdc',light:'#f3f6fb'}[t];var m=document.querySelector('meta[name="theme-color"]');if(m&&c)m.setAttribute('content',c);}catch(e){}})();`,
+            __html: `(function(){try{var t=localStorage.getItem('omni_theme')||'scifi';if(t==='dark'||t==='night')t='xianxia';if(t==='sepia')t='paper';document.documentElement.setAttribute('data-theme',t);var c={xianxia:'#071014',scifi:'#050814',paper:'#f4ecdc',light:'#f3f6fb'}[t];var m=document.querySelector('meta[name="theme-color"]');if(m&&c)m.setAttribute('content',c);}catch(e){}})();`,
           }}
         />
       </head>
@@ -3178,7 +3178,7 @@ function switchOmniTheme(theme) {
   }
 }
 (function(){
-  var cur = document.documentElement.getAttribute('data-theme') || 'xianxia';
+  var cur = document.documentElement.getAttribute('data-theme') || 'scifi';
   syncThemeButtons(cur);
 })();
 
@@ -3884,7 +3884,7 @@ if (navigator.onLine) {
         path: window.location.pathname + window.location.search,
         title: document.title || '',
         referrer: document.referrer || '',
-        theme: document.documentElement.getAttribute('data-theme') || 'xianxia',
+        theme: document.documentElement.getAttribute('data-theme') || 'scifi',
         screenWidth: window.innerWidth || 0,
         screenHeight: window.innerHeight || 0,
         properties: Object.assign(parseStoryContext(), (function() {
