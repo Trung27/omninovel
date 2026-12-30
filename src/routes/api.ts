@@ -16,6 +16,7 @@ import { deletePrivateAttachmentFromR2, r2TocObjectKey, uploadImageToR2, uploadP
 import {
   createStory,
   deleteStoryAndAssets,
+  getChapterPageCore,
   getStoryChaptersPage,
   invalidateStoryEpubCache,
   publishChapter,
@@ -154,10 +155,12 @@ import { getStudioHrefByWorkType, normalizeAudience, normalizeWorkType } from '.
 import {
   computePackRange,
   gunzipToUtf8,
+  hydrateChapterContent,
   migrateLegacyChaptersToShards,
   readRawChapterPackGzipBlob,
   rebuildChapterPack,
 } from '../lib/shard-service';
+import { ensureChapterTtsAudio, parseByteRange } from '../lib/tts-chapter-service';
 import { purgeR2EpubCache } from '../lib/r2';
 import {
   createFeedbackTicket,
@@ -3414,4 +3417,163 @@ apiRoutes.get('/tts', async (c) => {
   } catch {
     return c.json({ error: 'Lỗi kết nối dịch vụ giọng đọc.' }, 502);
   }
+});
+
+// --- CONTINUOUS CHAPTER TTS (lock-screen / background listening) ---
+// One merged MP3 per chapter so the OS keeps a single <audio> element
+// playing with the screen off. Authorization mirrors the chapter page
+// exactly and fails closed: age gate, VIP chapter, password, coin lock /
+// VIP early access, draft/hidden story. Audio is cached in R2 under a
+// private prefix and only served here after the same checks.
+async function authorizeChapterTts(c: Context<{ Bindings: Env; Variables: AppVariables }>) {
+  const slug = c.req.param('slug');
+  const num = Number(c.req.param('num'));
+  if (!slug || !Number.isInteger(num) || num < 1) return { error: 'Số chương không hợp lệ.', status: 404 as const };
+  const user = c.get('user');
+  let core: Awaited<ReturnType<typeof getChapterPageCore>>;
+  try {
+    core = await getChapterPageCore(c.env.DB, slug, num);
+  } catch {
+    return { error: 'Máy chủ đang bận, vui lòng thử lại.', status: 503 as const };
+  }
+  const story = core.story;
+  const chapter = core.chapter;
+  if (!story || !chapter) return { error: 'Không tìm thấy chương này.', status: 404 as const };
+  const canManage = user
+    ? user.id === story.author_id || isAdminRole(user.role)
+      ? true
+      : await canEditStory(c.env.DB, story.id, user.id, false).catch(() => false)
+    : false;
+  const isOwnerOrAdmin = Boolean(canManage || (user && (user.id === story.author_id || isAdminRole(user.role))));
+  if (!story.is_published && !canManage) return { error: 'Tác phẩm này đang tạm ẩn.', status: 404 as const };
+  if (!chapter.is_published && !canManage) return { error: 'Không tìm thấy chương này.', status: 404 as const };
+  if (!isOwnerOrAdmin) {
+    if ((story.rating === 'E' || story.rating === 'M') && getCookie(c, 'omninovel_age_ok') !== '1') {
+      return { error: 'Cần xác nhận độ tuổi để nghe chương này.', status: 403 as const };
+    }
+    if (chapter.is_vip && !user) return { error: 'Chương VIP cần đăng nhập.', status: 403 as const };
+    if (
+      chapter.password_hash &&
+      !(await verifyChapterUnlockValue(c.env, chapter.id, getCookie(c, `omninovel_unlock_${chapter.id}`)))
+    ) {
+      return { error: 'Chương có mật khẩu.', status: 403 as const };
+    }
+    if (story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && chapter.is_published) {
+      const [entitlement, unlocked] = await Promise.all([
+        getVipEntitlement(c.env.DB, user?.id).catch(() => null),
+        hasUnlockedChapter(c.env.DB, user?.id, chapter.id).catch(() => false),
+      ]);
+      const access = evaluateChapterAccess({
+        story,
+        chapterNumber: chapter.chapter_number,
+        publishedAt: chapter.published_at,
+        config: core.coinConfig,
+        settings: core.coinSettings || (await getCoinSettings(c.env.DB)),
+        isVipActive: Boolean(entitlement?.active),
+        hasUnlocked: unlocked,
+        isOwnerOrAdmin,
+      });
+      if (!access.allowed) {
+        return {
+          error:
+            access.reason === 'early_access'
+              ? 'Chương đang trong thời gian đọc sớm VIP.'
+              : 'Chương đang khóa xu.',
+          status: 402 as const,
+        };
+      }
+    }
+  }
+  await hydrateChapterContent(c.env, chapter);
+  if (!chapter.content_md) return { error: 'Chương chưa có nội dung để đọc.', status: 404 as const };
+  return { story, chapter, user };
+}
+
+async function chapterTtsRateLimit(c: Context<{ Bindings: Env; Variables: AppVariables }>, userId?: string) {
+  const entitlement = userId ? await getVipEntitlement(c.env.DB, userId).catch(() => null) : null;
+  const isVip = Boolean(entitlement?.active);
+  return checkUpstashRateLimit(c.env, {
+    scope: isVip ? 'tts_chapter_vip' : 'tts_chapter',
+    actor: userId ? `u:${userId}` : c.req.header('cf-connecting-ip') || 'anon',
+    limit: isVip ? 240 : 60,
+    windowSeconds: 600,
+  });
+}
+
+apiRoutes.get('/tts/chapter/:slug/:num/meta', async (c) => {
+  const auth = await authorizeChapterTts(c);
+  if ('error' in auth) return c.json({ error: auth.error }, auth.status);
+  const rl = await chapterTtsRateLimit(c, auth.user?.id);
+  if (!rl.allowed) return c.json({ error: 'Bạn nghe đọc quá nhanh, vui lòng đợi ít phút.' }, 429);
+  try {
+    const audio = await ensureChapterTtsAudio(
+      c.env,
+      auth.story.id,
+      auth.chapter.id,
+      auth.chapter.title || `Chương ${auth.chapter.chapter_number}`,
+      auth.chapter.content_md
+    );
+    return c.json(
+      {
+        audioUrl: `/api/tts/chapter/${encodeURIComponent(auth.story.slug)}/${auth.chapter.chapter_number}/audio`,
+        durationSeconds: audio.durationSeconds,
+        bytes: audio.bytes,
+        cached: audio.cached,
+        prepareMs: audio.prepareMs,
+        timings: audio.timings,
+      },
+      200,
+      { 'Cache-Control': 'private, no-store' }
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể chuẩn bị audio chương.';
+    const status = message.includes('quá dài') || message.includes('chưa có nội dung') ? 422 : 502;
+    return c.json({ error: message }, status);
+  }
+});
+
+apiRoutes.get('/tts/chapter/:slug/:num/audio', async (c) => {
+  const auth = await authorizeChapterTts(c);
+  if ('error' in auth) return c.json({ error: auth.error }, auth.status);
+  const rl = await chapterTtsRateLimit(c, auth.user?.id);
+  if (!rl.allowed) return c.json({ error: 'Bạn nghe đọc quá nhanh, vui lòng đợi ít phút.' }, 429);
+  if (!c.env.MEDIA_BUCKET) return c.json({ error: 'Kho audio chưa sẵn sàng.' }, 503);
+  let audio;
+  try {
+    audio = await ensureChapterTtsAudio(
+      c.env,
+      auth.story.id,
+      auth.chapter.id,
+      auth.chapter.title || `Chương ${auth.chapter.chapter_number}`,
+      auth.chapter.content_md
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Không thể chuẩn bị audio chương.';
+    return c.json({ error: message }, 502);
+  }
+  const range = parseByteRange(c.req.header('range'), audio.bytes);
+  if (range === 'invalid') {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${audio.bytes}`, 'Cache-Control': 'private, no-store' },
+    });
+  }
+  const object = await c.env.MEDIA_BUCKET.get(
+    audio.key,
+    range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined
+  ).catch(() => null);
+  if (!object) return c.json({ error: 'Không tìm thấy audio chương.' }, 404);
+  const headers = new Headers({
+    'Content-Type': 'audio/mpeg',
+    'Cache-Control': 'private, no-store',
+    'Accept-Ranges': 'bytes',
+    ETag: object.httpEtag,
+  });
+  if (range) {
+    headers.set('Content-Range', `bytes ${range.start}-${range.end}/${audio.bytes}`);
+    headers.set('Content-Length', String(range.end - range.start + 1));
+    return new Response(object.body, { status: 206, headers });
+  }
+  headers.set('Content-Length', String(audio.bytes));
+  return new Response(object.body, { status: 200, headers });
 });

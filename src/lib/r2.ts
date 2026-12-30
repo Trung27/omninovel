@@ -166,7 +166,11 @@ export async function deletePrivateAttachmentFromR2(env: Env, key: string): Prom
 
 export async function serveMediaFromR2(env: Env, key: string): Promise<Response> {
   const cleanKey = key.replace(/^\/+/, '');
-  if (cleanKey.startsWith('private-chapters/') || cleanKey.startsWith('private-attachments/')) {
+  if (
+    cleanKey.startsWith('private-chapters/') ||
+    cleanKey.startsWith('private-attachments/') ||
+    cleanKey.startsWith('private-tts/')
+  ) {
     return new Response('Forbidden', { status: 403 });
   }
   if (env.R2_CDN_URL) {

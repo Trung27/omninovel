@@ -4327,7 +4327,7 @@ export const ReaderPage: FC<{
                   onchange="onTtsPrefChange(true)"
                   title="Chọn giọng đọc Tiếng Việt"
                 >
-                  <option value="online-vi">🇻🇳 Giọng Việt chuẩn (Trực tuyến)</option>
+                  <option value="online-vi">🇻🇳 Giọng Việt trực tuyến · nghe nền tắt màn hình</option>
                 </select>
                 <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:4px;" title="Tốc độ đọc">
                   ⚡ <span id="tts-rate-label" style="min-width:30px;">1.0x</span>
@@ -4363,7 +4363,7 @@ export const ReaderPage: FC<{
                   Nghe tiếp chương sau
                 </label>
                 <span class="muted" id="tts-status" style="font-size:0.75rem;">
-                  💡 Bấm đoạn văn để nghe từ đó; vị trí nghe được lưu theo đoạn.
+                  🌙 Giọng Việt trực tuyến nghe nền được khi tắt màn hình. Bấm đoạn văn để nghe từ đó; vị trí nghe được lưu theo đoạn.
                 </span>
                 <button
                   type="button"
@@ -4438,7 +4438,7 @@ export const ReaderPage: FC<{
         </div>
         </div>
         <audio id="bgm-audio" loop preload="none" crossorigin="anonymous" style="display:none;"></audio>
-        <audio id="tts-audio" preload="auto" crossorigin="anonymous" style="display:none;"></audio>
+        <audio id="tts-audio" preload="auto" playsinline crossorigin="anonymous" style="display:none;"></audio>
 
         <div
           id="tts-autoplay-prompt"
@@ -4901,6 +4901,7 @@ const CHAPTER_META = ${JSON.stringify({
   chapterNumber: chapter.chapter_number,
   chapterTitle: chapter.title,
   wordCount: chapter.word_count,
+  coverUrl: story.cover_url || '',
 }).replace(/</g, '\\u003c')};
 let VIEW_TOKEN = ${JSON.stringify(viewToken).replace(/</g, '\\u003c')};
 const VIEW_CFG = ${JSON.stringify(viewConfig).replace(/</g, '\\u003c')};
@@ -4912,8 +4913,8 @@ let activePExcerpt = '';
 
 // iOS Safari ignores HTMLAudioElement.volume (hardware buttons only), so
 // route media elements through a WebAudio GainNode for real volume control.
-// Keep 100% TTS on the native <audio> pipeline on iOS until lowered below 99%
-// so lock-screen / background listening keeps playing without WebAudio suspension.
+// TTS stays on the native <audio> pipeline at every volume so lock-screen /
+// background listening keeps playing without WebAudio suspension.
 let omniAudioCtx = null;
 const omniGainNodes = {};
 const omniIsIOSWebKit =
@@ -4924,9 +4925,12 @@ function omniEnsureAudioGraph(elId, vol) {
     const el = document.getElementById(elId);
     if (!el) return null;
     const v = Math.max(0, Math.min(1, Number(vol)));
+    // TTS never goes through a GainNode: iOS suspends AudioContext when the
+    // screen locks, which would mute background listening. Native element
+    // volume applies on desktop/Android; iOS uses the hardware buttons.
+    if (elId === 'tts-audio') return null;
     if (!omniGainNodes[elId]) {
       if (!omniIsIOSWebKit) return null;
-      if (elId === 'tts-audio' && v >= 0.99) return null;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
@@ -6619,6 +6623,10 @@ let ttsSleepMode = '0'; // '0' | '15' | '30' | '45' | '60' | '90' | 'end'
 let ttsSleepDeadlineMs = 0;
 let ttsSleepInterval = null;
 let ttsAutoplayPending = false;
+let ttsContinuous = null; // { audioUrl, timings, durationSeconds, chapterNumber }
+let ttsContinuousPreparing = false;
+let ttsNextChapterPreparedFor = 0;
+let ttsLastTimingIdx = -1;
 
 let ttsPrefSaveTimer = null;
 let ttsPositionSaveTimer = null;
@@ -6726,17 +6734,29 @@ function restoreListeningPosition() {
 function updateMediaSession() {
   if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
   try {
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: CHAPTER_META.chapterTitle,
+    const meta = {
+      title: (CHAPTER_META.chapterTitle || ('Chương ' + CHAPTER_META.chapterNumber)),
       artist: CHAPTER_META.storyTitle,
       album: 'OmniNovel · Chương ' + CHAPTER_META.chapterNumber,
-    });
+    };
+    if (CHAPTER_META.coverUrl) {
+      meta.artwork = [{ src: CHAPTER_META.coverUrl, sizes: '512x512', type: 'image/webp' }];
+    }
+    navigator.mediaSession.metadata = new MediaMetadata(meta);
     navigator.mediaSession.playbackState = ttsState === 'playing' ? 'playing' : ttsState === 'paused' ? 'paused' : 'none';
     navigator.mediaSession.setActionHandler('play', () => { if (ttsState !== 'playing') toggleTTS(); });
     navigator.mediaSession.setActionHandler('pause', () => { if (ttsState === 'playing') toggleTTS(); });
     navigator.mediaSession.setActionHandler('stop', () => stopTTS());
     navigator.mediaSession.setActionHandler('previoustrack', () => stepTtsParagraph(-1));
     navigator.mediaSession.setActionHandler('nexttrack', () => stepTtsParagraph(1));
+    try {
+      navigator.mediaSession.setActionHandler('seekbackward', (d) => seekTtsContinuousBy(-((d && d.seekOffset) || 15)));
+      navigator.mediaSession.setActionHandler('seekforward', (d) => seekTtsContinuousBy((d && d.seekOffset) || 15));
+      navigator.mediaSession.setActionHandler('seekto', (d) => {
+        const audio = document.getElementById('tts-audio');
+        if (audio && ttsContinuous && d && typeof d.seekTime === 'number') audio.currentTime = d.seekTime;
+      });
+    } catch(e2) {}
   } catch(e) {}
 }
 
@@ -6748,7 +6768,7 @@ function populateTtsVoices() {
   sel.innerHTML = '';
   const online = document.createElement('option');
   online.value = 'online-vi';
-  online.textContent = '🇻🇳 Giọng Việt trực tuyến';
+  online.textContent = '🇻🇳 Giọng Việt trực tuyến · nghe nền tắt màn hình';
   sel.appendChild(online);
   if (!('speechSynthesis' in window)) {
     setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống; vẫn có thể dùng giọng Việt trực tuyến.');
@@ -6923,7 +6943,7 @@ function updateTtsButtons() {
   const dockPlayBtn = document.getElementById('tts-dock-play-btn');
   if (btn) {
     if (ttsState === 'playing') {
-      btn.textContent = '⏸ Tạm dừng';
+      btn.textContent = ttsContinuousPreparing ? '⏳ Đang chuẩn bị nghe nền…' : '⏸ Tạm dừng';
       if (stopBtn) stopBtn.style.display = 'inline-flex';
     } else if (ttsState === 'paused') {
       btn.textContent = '▶ Tiếp tục';
@@ -7195,10 +7215,14 @@ function resumeAutoplayPromptTts() {
 
 function stopCurrentPlaybackOnly() {
   ttsRunId++;
+  ttsContinuous = null;
+  ttsContinuousPreparing = false;
+  ttsLastTimingIdx = -1;
   const audio = document.getElementById('tts-audio');
   if (audio) {
     audio.onended = null;
     audio.onerror = null;
+    audio.ontimeupdate = null;
     audio.pause();
     audio.removeAttribute('src');
   }
@@ -7237,6 +7261,204 @@ function handleTtsChapterFinished() {
   stopTTS();
 }
 
+
+// --- CONTINUOUS BACKGROUND TTS (one merged MP3 per chapter) ---
+// Per-chunk playback dies when the screen locks because JS timers/fetch
+// freeze (iOS Safari and Android Chrome alike; speechSynthesis is frozen
+// by both). The server merges the whole chapter into a single MP3; one
+// native <audio> element + Media Session keeps playing on the lock screen
+// (iOS) and in the media notification (Android Chrome).
+function ttsChapterMetaUrl(chapterNumber) {
+  return '/api/tts/chapter/' + encodeURIComponent(CHAPTER_META.storySlug) + '/' + chapterNumber + '/meta';
+}
+function timingIndexForQueueIndex(queueIdx) {
+  if (!ttsContinuous || !Array.isArray(ttsContinuous.timings)) return -1;
+  const item = ttsQueue[queueIdx];
+  if (!item) return 0;
+  const pIdx = item.el ? Number(item.el.getAttribute('data-p-index')) : -1;
+  let occurrence = 0;
+  for (let i = 0; i < queueIdx; i++) {
+    const q = ttsQueue[i];
+    const qp = q.el ? Number(q.el.getAttribute('data-p-index')) : -1;
+    if (qp === pIdx && q.displaySeg === item.displaySeg) occurrence++;
+  }
+  let seen = 0;
+  for (let i = 0; i < ttsContinuous.timings.length; i++) {
+    const t = ttsContinuous.timings[i];
+    if (t.paragraphIndex === pIdx && t.displaySeg === item.displaySeg) {
+      if (seen === occurrence) return i;
+      seen++;
+    }
+  }
+  const first = ttsContinuous.timings.findIndex((t) => t.paragraphIndex === pIdx);
+  return first >= 0 ? first : 0;
+}
+function queueIndexForTimingIndex(timingIdx) {
+  if (!ttsContinuous || !ttsContinuous.timings[timingIdx]) return ttsIndex;
+  const t = ttsContinuous.timings[timingIdx];
+  let occurrence = 0;
+  for (let i = 0; i < timingIdx; i++) {
+    const x = ttsContinuous.timings[i];
+    if (x.paragraphIndex === t.paragraphIndex && x.displaySeg === t.displaySeg) occurrence++;
+  }
+  let seen = 0;
+  for (let i = 0; i < ttsQueue.length; i++) {
+    const q = ttsQueue[i];
+    const qp = q.el ? Number(q.el.getAttribute('data-p-index')) : -1;
+    if (qp === t.paragraphIndex && q.displaySeg === t.displaySeg) {
+      if (seen === occurrence) return i;
+      seen++;
+    }
+  }
+  const first = ttsQueue.findIndex((q) => (q.el ? Number(q.el.getAttribute('data-p-index')) : -1) === t.paragraphIndex);
+  return first >= 0 ? first : Math.min(timingIdx, Math.max(0, ttsQueue.length - 1));
+}
+function syncTtsFromContinuousTime() {
+  const audio = document.getElementById('tts-audio');
+  if (!audio || !ttsContinuous) return;
+  const now = audio.currentTime || 0;
+  // Sleep timer must also fire from playback time: setInterval is frozen
+  // while the screen is locked, timeupdate is not.
+  if (ttsSleepDeadlineMs && Date.now() >= ttsSleepDeadlineMs && ttsState === 'playing') {
+    clearTtsSleepTimer();
+    stopTTS();
+    if (typeof bgmPlaying !== 'undefined' && bgmPlaying && typeof toggleBGM === 'function') toggleBGM();
+    return;
+  }
+  const timings = ttsContinuous.timings;
+  let idx = ttsLastTimingIdx;
+  if (idx < 0 || !timings[idx] || now < timings[idx].start || now >= timings[idx].end) {
+    idx = timings.findIndex((t) => now >= t.start && now < t.end);
+    if (idx < 0) idx = now <= 0 ? 0 : timings.length - 1;
+  }
+  if (idx !== ttsLastTimingIdx) {
+    ttsLastTimingIdx = idx;
+    ttsIndex = queueIndexForTimingIndex(idx);
+    const item = ttsQueue[ttsIndex];
+    if (item) {
+      highlightParagraph(item.el);
+      updateTtsSegmentBadges();
+      saveListeningPosition();
+    }
+  }
+  updateMediaSessionPosition();
+  // Warm the next chapter's merged audio near the end so continuing after
+  // this chapter is instant when the OS lets the ended handler run.
+  const remain = (ttsContinuous.durationSeconds || audio.duration || 0) - now;
+  if (remain > 0 && remain < 75 && getTtsContinueNext() && ttsSleepMode !== 'end') {
+    const nextNum = CHAPTER_META.chapterNumber + 1;
+    if (nextNum <= TOTAL_CHAPTERS && ttsNextChapterPreparedFor !== nextNum) {
+      ttsNextChapterPreparedFor = nextNum;
+      fetch(ttsChapterMetaUrl(nextNum), { credentials: 'same-origin' }).catch(() => {});
+    }
+  }
+}
+function updateMediaSessionPosition() {
+  try {
+    const audio = document.getElementById('tts-audio');
+    if (!audio || !('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
+    const duration = ttsContinuous ? ttsContinuous.durationSeconds : audio.duration;
+    if (!duration || !Number.isFinite(duration) || duration <= 0) return;
+    navigator.mediaSession.setPositionState({
+      duration: duration,
+      playbackRate: audio.playbackRate || 1,
+      position: Math.min(audio.currentTime || 0, duration),
+    });
+  } catch(e) {}
+}
+function seekTtsContinuousBy(deltaSeconds) {
+  const audio = document.getElementById('tts-audio');
+  if (!audio || !ttsContinuous) return;
+  const dur = ttsContinuous.durationSeconds || audio.duration || 0;
+  audio.currentTime = Math.max(0, Math.min(dur || Infinity, (audio.currentTime || 0) + deltaSeconds));
+  syncTtsFromContinuousTime();
+}
+async function startContinuousTts(runId, fromAutoplayQuery) {
+  const audio = document.getElementById('tts-audio');
+  if (!audio) { playTtsStepChunk(runId, fromAutoplayQuery); return; }
+  ttsContinuousPreparing = true;
+  setTtsStatus('⏳ Đang chuẩn bị audio nghe nền cả chương… xong là tắt màn hình vẫn nghe tiếp (iPhone & Android).');
+  updateTtsButtons();
+  let data = null;
+  try {
+    const res = await fetch(ttsChapterMetaUrl(CHAPTER_META.chapterNumber), { credentials: 'same-origin' });
+    if (!res.ok) throw new Error('meta ' + res.status);
+    data = await res.json();
+    if (!data || !data.audioUrl || !Array.isArray(data.timings) || !data.timings.length) throw new Error('meta empty');
+  } catch (e) {
+    ttsContinuousPreparing = false;
+    if (runId !== ttsRunId || ttsState !== 'playing') return;
+    setTtsStatus('⚠ Chưa chuẩn bị được audio nghe nền, đang đọc từng đoạn như cũ (tắt màn hình có thể dừng).');
+    playTtsStepChunk(runId, fromAutoplayQuery);
+    return;
+  }
+  ttsContinuousPreparing = false;
+  if (runId !== ttsRunId || ttsState !== 'playing') return;
+  ttsContinuous = {
+    audioUrl: data.audioUrl,
+    timings: data.timings,
+    durationSeconds: data.durationSeconds || 0,
+    chapterNumber: CHAPTER_META.chapterNumber,
+  };
+  ttsNextChapterPreparedFor = 0;
+  const timingIdx = timingIndexForQueueIndex(ttsIndex);
+  ttsLastTimingIdx = timingIdx;
+  const startAt = timingIdx > 0 && data.timings[timingIdx] ? data.timings[timingIdx].start : 0;
+  audio.onended = () => {
+    if (runId !== ttsRunId || ttsState !== 'playing') return;
+    ttsIndex = ttsQueue.length;
+    handleTtsChapterFinished();
+  };
+  audio.onerror = () => {
+    if (runId !== ttsRunId || ttsState !== 'playing') return;
+    ttsContinuous = null;
+    setTtsStatus('⚠ Audio nghe nền lỗi, chuyển sang đọc từng đoạn.');
+    playTtsStepChunk(runId, false);
+  };
+  audio.ontimeupdate = syncTtsFromContinuousTime;
+  audio.onplay = () => { updateMediaSession(); updateMediaSessionPosition(); };
+  audio.onpause = () => { updateMediaSession(); };
+  const begin = () => {
+    if (runId !== ttsRunId || ttsState !== 'playing') return;
+    if (startAt > 0.25) { try { audio.currentTime = startAt; } catch(e) {} }
+    audio.playbackRate = getTtsRate();
+    omniSetElementVolume('tts-audio', getTtsVol());
+    audio.play().then(() => {
+      hideAutoplayPromptBanner();
+      const item = ttsQueue[ttsIndex];
+      if (item) highlightParagraph(item.el);
+      updateTtsSegmentBadges();
+      saveListeningPosition();
+      setTtsStatus('🌙 Đang nghe nền cả chương — tắt màn hình vẫn đọc tiếp. Điều khiển trên màn hình khóa / thông báo phát nhạc.');
+      updateMediaSession();
+      updateMediaSessionPosition();
+    }).catch((err) => {
+      if (runId !== ttsRunId) return;
+      if (fromAutoplayQuery && err && (err.name === 'NotAllowedError' || String(err).indexOf('NotAllowed') !== -1)) {
+        ttsState = 'paused';
+        updateTtsButtons();
+        showAutoplayPromptBanner();
+        return;
+      }
+      ttsContinuous = null;
+      playTtsStepChunk(runId, false);
+    });
+  };
+  if (audio.getAttribute('src') !== data.audioUrl) {
+    audio.src = data.audioUrl;
+    audio.preload = 'auto';
+    let begun = false;
+    const once = () => { if (!begun) { begun = true; begin(); } };
+    audio.addEventListener('loadedmetadata', once, { once: true });
+    audio.addEventListener('canplay', once, { once: true });
+    setTimeout(once, 2500);
+    audio.load();
+  } else {
+    begin();
+  }
+  updateTtsButtons();
+}
+
 function preloadNextTtsChunk(nextIdx) {
   if (getTtsVoiceMode() !== 'online-vi') return;
   if (nextIdx >= ttsQueue.length) return;
@@ -7247,6 +7469,12 @@ function preloadNextTtsChunk(nextIdx) {
 }
 
 function playTtsStep(runId, fromAutoplayQuery) {
+  if (runId !== ttsRunId || ttsState !== 'playing') return;
+  if (ttsIndex >= ttsQueue.length) { handleTtsChapterFinished(); return; }
+  if (getTtsVoiceMode() === 'online-vi') { startContinuousTts(runId, fromAutoplayQuery); return; }
+  playTtsStepChunk(runId, fromAutoplayQuery);
+}
+function playTtsStepChunk(runId, fromAutoplayQuery) {
   if (runId !== ttsRunId || ttsState !== 'playing') return;
   if (ttsIndex >= ttsQueue.length) {
     handleTtsChapterFinished();
@@ -7271,7 +7499,7 @@ function playTtsStep(runId, fromAutoplayQuery) {
     audio.onended = () => {
       if (runId !== ttsRunId || ttsState !== 'playing') return;
       ttsIndex++;
-      playTtsStep(runId, false);
+      playTtsStepChunk(runId, false);
     };
     audio.onerror = () => {
       if (runId !== ttsRunId || ttsState !== 'playing') return;
@@ -7279,7 +7507,7 @@ function playTtsStep(runId, fromAutoplayQuery) {
         speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId);
       } else {
         ttsIndex++;
-        playTtsStep(runId, false);
+        playTtsStepChunk(runId, false);
       }
     };
     audio.play().then(() => {
@@ -7323,6 +7551,24 @@ function stepTtsParagraph(delta) {
   const targetSeg = Math.max(0, Math.min(maxSeg, curSeg + delta));
   const nextQueueIdx = ttsQueue.findIndex((q) => q.segIdx === targetSeg);
   if (nextQueueIdx === -1) return;
+  if (ttsContinuous && ttsContinuous.chapterNumber === CHAPTER_META.chapterNumber && getTtsVoiceMode() === 'online-vi') {
+    ttsIndex = nextQueueIdx;
+    const tIdx = timingIndexForQueueIndex(ttsIndex);
+    const audio = document.getElementById('tts-audio');
+    if (audio && ttsContinuous.timings[tIdx]) {
+      ttsLastTimingIdx = tIdx;
+      audio.currentTime = ttsContinuous.timings[tIdx].start;
+      ttsState = 'playing';
+      if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+      const item = ttsQueue[ttsIndex];
+      if (item) highlightParagraph(item.el);
+      updateTtsSegmentBadges();
+      saveListeningPosition();
+      audio.play().catch(() => {});
+      updateTtsButtons();
+      return;
+    }
+  }
   stopCurrentPlaybackOnly();
   ttsIndex = nextQueueIdx;
   ttsState = 'playing';
@@ -7343,6 +7589,23 @@ function playTtsFromParagraphEl(pEl) {
     targetIdx = ttsQueue.findIndex((q) => q.el === pEl);
   }
   if (targetIdx === -1) return;
+  if (ttsContinuous && ttsContinuous.chapterNumber === CHAPTER_META.chapterNumber && getTtsVoiceMode() === 'online-vi') {
+    ttsIndex = targetIdx;
+    const tIdx2 = timingIndexForQueueIndex(ttsIndex);
+    const audio2 = document.getElementById('tts-audio');
+    if (audio2 && ttsContinuous.timings[tIdx2]) {
+      ttsLastTimingIdx = tIdx2;
+      audio2.currentTime = ttsContinuous.timings[tIdx2].start;
+      ttsState = 'playing';
+      if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+      highlightParagraph(pEl);
+      updateTtsSegmentBadges();
+      saveListeningPosition();
+      audio2.play().catch(() => {});
+      updateTtsButtons();
+      return;
+    }
+  }
   stopCurrentPlaybackOnly();
   ttsIndex = targetIdx;
   ttsState = 'playing';
@@ -7495,8 +7758,10 @@ function onTtsPrefChange(voiceChanged) {
   if (pitchLbl) pitchLbl.textContent = getTtsPitch().toFixed(1);
   const volLbl = document.getElementById('tts-vol-label');
   if (volLbl) volLbl.textContent = volPct + '%';
-  if (getTtsVoiceMode() !== 'online-vi' && /iPhone|iPad|iPod/.test(navigator.userAgent || '')) {
-    setTtsStatus('Giọng hệ thống trên iOS theo nút âm lượng máy; thanh trượt áp dụng đầy đủ cho giọng Việt trực tuyến.');
+  if (getTtsVoiceMode() !== 'online-vi') {
+    setTtsStatus('⚠ Giọng hệ thống không nghe nền được khi tắt màn hình (iPhone & Android đều đóng băng). Chọn Giọng Việt trực tuyến để tắt màn hình vẫn nghe tiếp.');
+  } else if (omniIsIOSWebKit) {
+    setTtsStatus('🌙 Giọng Việt trực tuyến nghe nền khi tắt màn hình; âm lượng theo nút cứng của iPhone.');
   }
   saveTtsPrefs({ voice: getTtsVoiceMode(), rate, pitch: getTtsPitch(), vol: volPct, continueNext: getTtsContinueNext() });
 

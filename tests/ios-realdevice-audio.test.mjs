@@ -31,12 +31,14 @@ test('chat pill sits above bottom nav and reader bar on mobile', () => {
   assert.match(support, /bottom: calc\(150px \+ env\(safe-area-inset-bottom/);
 });
 
-test('TTS and BGM volume route through WebAudio GainNode for iOS', () => {
+test('BGM volume routes through WebAudio GainNode; TTS stays native for lock-screen playback', () => {
   assert.match(pages, /createMediaElementSource\(el\)/);
-  assert.match(pages, /omniSetElementVolume\('tts-audio', vol\)/);
+  // TTS must NOT be routed through GainNode: iOS suspends AudioContext on
+  // lock and Android Chrome freezes it in background, muting TTS.
+  assert.match(pages, /if \(elId === 'tts-audio'\) return null;/);
   assert.match(pages, /omniSetElementVolume\('bgm-audio', vol\)/);
   assert.match(pages, /omniSetElementVolume\('bgm-audio', val \/ 100\)/);
   assert.match(pages, /id="tts-vol-label"/);
   assert.match(pages, /id="bgm-vol-label"/);
-  assert.match(pages, /Giọng hệ thống trên iOS theo nút âm lượng máy/);
+  assert.match(pages, /âm lượng theo nút cứng của iPhone/);
 });
