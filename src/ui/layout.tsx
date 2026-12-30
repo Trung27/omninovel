@@ -10,8 +10,12 @@ export const BrandMark: FC<{ size?: number; idPrefix?: string; className?: strin
   idPrefix = 'brand',
   className = 'brand-mark',
 }) => {
-  const gBg = `${idPrefix}-bg`;
+  const gFace = `${idPrefix}-face`;
+  const gRim = `${idPrefix}-rim`;
   const gGold = `${idPrefix}-gold`;
+  const gJade = `${idPrefix}-jade`;
+  const gGloss = `${idPrefix}-gloss`;
+  const clip = `${idPrefix}-clip`;
   return (
     <svg
       class={className}
@@ -22,30 +26,69 @@ export const BrandMark: FC<{ size?: number; idPrefix?: string; className?: strin
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={gBg} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#0C2029" />
+        <linearGradient id={gFace} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#163845" />
+          <stop offset="45%" stop-color="#0C222C" />
           <stop offset="100%" stop-color="#071014" />
         </linearGradient>
-        <linearGradient id={gGold} x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={gRim} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="#F7D98C" />
+          <stop offset="55%" stop-color="#D99E3F" />
+          <stop offset="100%" stop-color="#2DD4BF" />
+        </linearGradient>
+        <linearGradient id={gGold} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#F9E2A6" />
           <stop offset="100%" stop-color="#D99E3F" />
         </linearGradient>
+        <linearGradient id={gJade} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#5EEAD4" />
+          <stop offset="100%" stop-color="#14B8A6" />
+        </linearGradient>
+        <linearGradient id={gGloss} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20" />
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+        </linearGradient>
+        <clipPath id={clip}>
+          <circle cx="256" cy="256" r="248" />
+        </clipPath>
       </defs>
-      <rect width="512" height="512" rx="112" fill={`url(#${gBg})`} />
-      {/* Large jade four-point star */}
-      <path fill="#2DD4BF" d="M256 62 L278 124 L340 146 L278 168 L256 230 L234 168 L172 146 L234 124 Z" />
-      {/* Open book: gold cover silhouette */}
-      <path
-        fill={`url(#${gGold})`}
-        d="M256 258 C212 228 152 218 94 232 V392 C152 378 212 388 256 418 C300 388 360 378 418 392 V232 C360 218 300 228 256 258 Z"
-      />
-      {/* Cream pages inset */}
-      <path
-        fill="#FFF3D6"
-        d="M256 282 C218 256 166 248 122 258 V368 C166 358 218 366 256 392 C294 366 346 358 390 368 V258 C346 248 294 256 256 282 Z"
-      />
-      {/* Spine */}
-      <path fill="#071014" d="M247 282 H265 L261 388 H251 Z" />
+      {/* Round button face with gold-to-jade rim (approved variant B round) */}
+      <circle cx="256" cy="256" r="248" fill={`url(#${gFace})`} />
+      <g clip-path={`url(#${clip})`}>
+        <ellipse cx="256" cy="66" rx="250" ry="150" fill={`url(#${gGloss})`} />
+        <ellipse cx="256" cy="512" rx="270" ry="130" fill="#000000" opacity="0.28" />
+      </g>
+      <circle cx="256" cy="256" r="243" fill="none" stroke={`url(#${gRim})`} stroke-width="10" />
+      <circle cx="256" cy="256" r="229" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="3" />
+      <g transform="translate(256 256) scale(0.92) translate(-256 -256)">
+        {/* Jade four-point star with curved, softened points */}
+        <path
+          fill={`url(#${gJade})`}
+          stroke="#14B8A6"
+          stroke-width="12"
+          stroke-linejoin="round"
+          d="M256 78 Q267 130 332 152 Q267 174 256 226 Q245 174 180 152 Q245 130 256 78 Z"
+        />
+        <ellipse cx="256" cy="428" rx="138" ry="16" fill="#000000" opacity="0.35" />
+        {/* Open book: gold cover, rounded corners */}
+        <path
+          fill={`url(#${gGold})`}
+          stroke="#D99E3F"
+          stroke-width="10"
+          stroke-linejoin="round"
+          d="M256 274 C221 249 171 239 128 246 Q106 250 106 272 V380 Q106 403 129 398 C174 389 221 399 256 424 C291 399 338 389 383 398 Q406 403 406 380 V272 Q406 250 384 246 C341 239 291 249 256 274 Z"
+        />
+        {/* Cream pages inset */}
+        <path
+          fill="#FFF3D6"
+          stroke="#FFF3D6"
+          stroke-width="8"
+          stroke-linejoin="round"
+          d="M256 298 C226 277 184 269 150 274 Q134 277 134 293 V366 Q134 382 151 379 C187 373 226 381 256 402 C286 381 325 373 361 379 Q378 382 378 366 V293 Q378 277 362 274 C328 269 286 277 256 298 Z"
+        />
+        {/* Rounded spine */}
+        <path fill="#0A1E28" opacity="0.88" d="M247 300 Q256 293 265 300 L263 390 Q256 397 249 390 Z" />
+      </g>
     </svg>
   );
 };
