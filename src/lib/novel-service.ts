@@ -554,6 +554,8 @@ export interface BrowseFilters {
   page?: number;
   limit?: number;
   viewerUserId?: string | null;
+  /** Homepage health tracking: surface D1 failures instead of []. */
+  throwOnError?: boolean;
 }
 
 export type RankingBoardType = 'views' | 'nominations' | 'rating' | 'bookmarks' | 'kudos';
@@ -1152,7 +1154,8 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
       .bind(...binds, limit, offset)
       .all<StoryRow>();
     return res.results || [];
-  } catch {
+  } catch (err) {
+    if (filters.throwOnError && !filters.q) throw err;
     // Fallback if FTS5 query syntax has special chars
     if (filters.q) {
       const like = `%${filters.q.trim()}%`;

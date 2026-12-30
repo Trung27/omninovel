@@ -214,7 +214,7 @@ export async function ensureMonetizationSchema(db: D1Database): Promise<void> {
 
 export async function listOriginalStories(
   db: D1Database,
-  opts: { limit?: number; page?: number; exclusiveOnly?: boolean } = {}
+  opts: { limit?: number; page?: number; exclusiveOnly?: boolean; throwOnError?: boolean } = {}
 ): Promise<{ stories: StoryRow[]; total: number; page: number; totalPages: number }> {
   await ensureMonetizationSchema(db);
   const limit = Math.min(Math.max(opts.limit || 24, 1), 60);
@@ -227,7 +227,10 @@ export async function listOriginalStories(
     db
       .prepare(`SELECT COUNT(*) AS cnt FROM stories s WHERE ${where}`)
       .first<{ cnt: number }>()
-      .catch(() => null),
+      .catch((err) => {
+        if (opts.throwOnError) throw err;
+        return null;
+      }),
     db
       .prepare(
         `SELECT s.*,
@@ -246,7 +249,10 @@ export async function listOriginalStories(
       )
       .bind(limit, offset)
       .all<StoryRow>()
-      .catch(() => ({ results: [] as StoryRow[] })),
+      .catch((err) => {
+        if (opts.throwOnError) throw err;
+        return { results: [] as StoryRow[] };
+      }),
   ]);
 
   const total = Number(countRes?.cnt || 0);

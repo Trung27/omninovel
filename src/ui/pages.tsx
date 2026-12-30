@@ -292,6 +292,7 @@ export const HomePage: FC<{
   recommendations?: RecommendationItem[];
   personalizationEnabled?: boolean;
   abVariant?: 'A' | 'B';
+  degraded?: boolean;
 }> = ({
   user,
   featured,
@@ -317,6 +318,7 @@ export const HomePage: FC<{
   recommendations = [],
   personalizationEnabled = true,
   abVariant = 'A',
+  degraded = false,
 }) => {
   const homeTasteChips: string[] = [];
   const seenHomeTastes = new Set<string>();
@@ -424,6 +426,27 @@ window.hideOmniRecommendation = async function(storyId, btn) {
     preloadImage={featured[0]?.cover_url || null}
     jsonLd={[itemListJsonLd(undefined, 'Truyện đề cử', featured, '/'), breadcrumbJsonLd(undefined, [{ name: 'Trang chủ', path: '/' }])]}
   >
+    {degraded ? (
+      <>
+        <div data-home-degraded="1" hidden></div>
+        <script dangerouslySetInnerHTML={{ __html: `
+(function(){
+  // Degraded home render (a block failed server-side): refresh once with a
+  // cache-busting URL so the reader never has to reload by hand. Guarded
+  // to at most one auto-refresh per minute to avoid any reload loop.
+  try {
+    var KEY = 'omni_home_degraded_refresh_at';
+    var last = Number(sessionStorage.getItem(KEY) || 0);
+    if (Date.now() - last < 60000) return;
+    sessionStorage.setItem(KEY, String(Date.now()));
+    setTimeout(function(){
+      window.location.replace('/?__home_refresh=' + Date.now());
+    }, 1200);
+  } catch (e) {}
+})();
+` }} />
+      </>
+    ) : null}
     <HomeAnnouncementBanner
       announcement={announcement}
       isAdmin={Boolean(user && isAdminRole(user.role))}

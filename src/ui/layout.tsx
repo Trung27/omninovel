@@ -2853,6 +2853,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
         <meta name="google-site-verification" content="Mb6xImgo7J-XObUp0IhCFU7E0OXA0JPS_VEU1I6H_a0" />
         <meta name="color-scheme" content="dark light" />
+        <meta name="omni-rendered-at" content={String(Date.now())} />
         <title>{title} — Thế Giới Mới</title>
         {cleanDescription ? <meta name="description" content={cleanDescription} /> : null}
         <meta name="robots" content={effectiveNoIndex ? 'noindex,nofollow' : 'index,follow,max-image-preview:large'} />
@@ -3539,8 +3540,22 @@ function toggleOmniMobileDrawer() {
 
 // Global Offline Service Worker + Reading View Queue Auto-Sync
 if ('serviceWorker' in navigator) {
+  var hadSwController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', function() {
+    // A new SW (v5+) purged the old runtime cache; if this page was served
+    // by the old worker, reload the homepage once to drop any stale HTML.
+    if (!hadSwController || window.location.pathname !== '/') return;
+    try {
+      if (sessionStorage.getItem('omni_sw_reloaded_v5')) return;
+      sessionStorage.setItem('omni_sw_reloaded_v5', '1');
+    } catch (e) { return; }
+    window.location.replace('/?__home_refresh=' + Date.now());
+  });
   window.addEventListener('load', function() {
     navigator.serviceWorker.register('/sw.js').then(function(reg) {
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
       reg.addEventListener('updatefound', function() {
         var worker = reg.installing;
         if (!worker) return;
@@ -3550,9 +3565,33 @@ if ('serviceWorker' in navigator) {
           }
         });
       });
+      if (reg.update) reg.update().catch(function() {});
     }).catch(function() {});
   });
 }
+// Safari bfcache can restore a homepage rendered long ago (old story counts,
+// placeholder covers). Refresh it once when it comes back stale/degraded.
+window.addEventListener('pageshow', function(event) {
+  try {
+    var params = new URLSearchParams(window.location.search);
+    if (params.has('__home_refresh')) {
+      params.delete('__home_refresh');
+      var clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
+      window.history.replaceState(null, '', clean);
+    }
+    if (!event.persisted || window.location.pathname !== '/') return;
+    var degraded = Boolean(document.querySelector('[data-home-degraded="1"]'));
+    var meta = document.querySelector('meta[name="omni-rendered-at"]');
+    var renderedAt = meta ? Number(meta.getAttribute('content') || 0) : 0;
+    var stale = !renderedAt || Date.now() - renderedAt > 120000;
+    if (!degraded && !stale) return;
+    var KEY = 'omni_home_bfcache_refresh_at';
+    var last = Number(sessionStorage.getItem(KEY) || 0);
+    if (Date.now() - last < 30000) return;
+    sessionStorage.setItem(KEY, String(Date.now()));
+    window.location.replace('/?__home_refresh=' + Date.now());
+  } catch (e) {}
+});
 try {
   var storyMatch = window.location.pathname.match(/^\\/story\\/([^/]+)/);
   if (storyMatch) {

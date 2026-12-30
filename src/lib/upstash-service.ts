@@ -40,8 +40,8 @@ interface UpstashPipelineItem<T = unknown> {
 }
 
 export const OMNI_REDIS_CACHE_KEYS = {
-  HOME_SHARED: 'omni:cache:home:shared:v9',
-  HOME_GUEST_LATEST: 'omni:cache:home:guest_latest:v5',
+  HOME_SHARED: 'omni:cache:home:shared:v10',
+  HOME_GUEST_LATEST: 'omni:cache:home:guest_latest:v6',
   CATEGORIES: 'omni:cache:categories:v2',
   TROLLBOX: 'omni:cache:trollbox:v1',
 } as const;
@@ -298,12 +298,24 @@ export async function getOrSetOmniCache<T>(
   cacheKey: string,
   ttlSeconds: number,
   loader: () => Promise<T>,
-  l1TtlMs = 4000
+  l1TtlMs = 4000,
+  opts: { shouldCache?: (value: T) => boolean } = {}
 ): Promise<T> {
+  // Degraded payloads (e.g. a homepage block that fell back to empty during
+  // a D1 hiccup) must never be stored or served from cache: shouldCache
+  // rejects them on both the read and write side.
+  const cacheable = (value: T): boolean => {
+    try {
+      return !opts.shouldCache || opts.shouldCache(value);
+    } catch {
+      return false;
+    }
+  };
   const nowMs = Date.now();
   const l1Hit = _l1JsonCache.get(cacheKey);
   if (l1Hit && l1Hit.expiresAt > nowMs) {
-    return l1Hit.data as T;
+    if (cacheable(l1Hit.data as T)) return l1Hit.data as T;
+    _l1JsonCache.delete(cacheKey);
   }
 
   const cfg = await getUpstashConfig(env);
@@ -312,13 +324,16 @@ export async function getOrSetOmniCache<T>(
     if (hit.ok && typeof hit.result === 'string' && hit.result.length > 0) {
       try {
         const parsed = JSON.parse(hit.result) as T;
-        _l1JsonCache.set(cacheKey, { expiresAt: nowMs + l1TtlMs, data: parsed });
-        return parsed;
+        if (cacheable(parsed)) {
+          _l1JsonCache.set(cacheKey, { expiresAt: nowMs + l1TtlMs, data: parsed });
+          return parsed;
+        }
       } catch {}
     }
   }
 
   const fresh = await loader();
+  if (!cacheable(fresh)) return fresh;
   if (_l1JsonCache.size > 200) _l1JsonCache.clear();
   _l1JsonCache.set(cacheKey, { expiresAt: Date.now() + l1TtlMs, data: fresh });
 

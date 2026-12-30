@@ -77,7 +77,7 @@ test('routes, ready-gate, footer policy links and VIP coming-soon state exist', 
     assert.ok(index.includes(`app.get('${route}'`), `route ${route}`);
   }
   // Ready-gate: homepage + original area only surface admin-marked originals.
-  assert.match(index, /listOriginalStories\(c\.env\.DB, \{ limit: 4, exclusiveOnly: true \}\)/);
+  assert.match(index, /listOriginalStories\(c\.env\.DB, \{ limit: 4, exclusiveOnly: true, throwOnError: true \}\)/);
   assert.match(index, /const exclusiveOnly = true;/);
 
   const layout = read('src/ui/layout.tsx');

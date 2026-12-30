@@ -607,8 +607,8 @@ socialApiRoutes.post('/admin/collections/:id/toggle-featured', async (c) => {
     if (cache) {
       const origin = new URL(c.req.url).origin;
       await Promise.all([
-        cache.delete(new Request(`${origin}/?__guest_edge_v8=0`, { method: 'GET' })),
-        cache.delete(new Request(`${origin}/?__guest_edge_v8=1`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v9=0`, { method: 'GET' })),
+        cache.delete(new Request(`${origin}/?__guest_edge_v9=1`, { method: 'GET' })),
       ]);
     }
   } catch {}

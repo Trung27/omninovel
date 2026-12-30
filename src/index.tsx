@@ -5,6 +5,7 @@ import type { AppVariables, CategoryItem, CollectionRow, Env, SeriesRow, StoryRo
 import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole, verifyChapterUnlockValue } from './lib/auth';
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
 import { optionalD1, withD1Retry } from './lib/d1-resilience';
+import { isCompleteHomeLatest, isCompleteHomeShared, isHomeDegraded } from './lib/home-health';
 import {
   ensureChallengeVotingSchemaOnce,
   getActiveChallengeSpotlight,
@@ -280,6 +281,7 @@ app.use('*', async (c, next) => {
       isPublicCacheablePath &&
       !getCookie(c, 'omninovel_session') &&
       !getCookie(c, '__session') &&
+      !c.req.query('__home_refresh') &&
       !c.req.query('msg') &&
       !c.req.query('err') &&
       !c.req.query('gate_err')
@@ -288,10 +290,15 @@ app.use('*', async (c, next) => {
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
-        urlObj.searchParams.set('__guest_edge_v8', ageOk);
+        urlObj.searchParams.set('__guest_edge_v9', ageOk);
         const cacheKey = new Request(urlObj.toString(), { method: 'GET' });
 
-        const cached = await cache.match(cacheKey).catch(() => undefined);
+        let cached = await cache.match(cacheKey).catch(() => undefined);
+        // A degraded render must never be replayed from the edge cache.
+        if (cached && cached.headers.get('x-omni-home-degraded') === '1') {
+          await cache.delete(cacheKey).catch(() => false);
+          cached = undefined;
+        }
         if (cached) {
           const headers = new Headers(cached.headers);
           headers.set('X-Omni-Edge-Cache', 'HIT');
@@ -306,15 +313,19 @@ app.use('*', async (c, next) => {
 
         await next();
 
+        const resCacheControl = (c.res?.headers.get('Cache-Control') || '').toLowerCase();
         if (
           c.res &&
           c.res.status === 200 &&
-          (c.res.headers.get('Content-Type') || '').includes('text/html')
+          (c.res.headers.get('Content-Type') || '').includes('text/html') &&
+          c.res.headers.get('x-omni-home-degraded') !== '1' &&
+          !resCacheControl.includes('no-store') &&
+          !resCacheControl.includes('private')
         ) {
           const clone = c.res.clone();
           const cacheHeaders = new Headers(clone.headers);
           cacheHeaders.delete('Set-Cookie');
-          cacheHeaders.set('Cache-Control', 'public, max-age=30, s-maxage=180, stale-while-revalidate=300');
+          cacheHeaders.set('Cache-Control', 'public, max-age=0, must-revalidate, s-maxage=180, stale-while-revalidate=300');
           const toStore = new Response(clone.body, { status: 200, headers: cacheHeaders });
           try {
             c.executionCtx.waitUntil(cache.put(cacheKey, toStore).catch(() => {}));
@@ -473,14 +484,23 @@ app.get('/favicon.svg', () =>
 // /favicon.ico và /favicon-{48,96,192}.png là file thật trong public/ (assets binding phục vụ).
 
 const OFFLINE_SW_JS = `
-const SHELL_CACHE = 'omninovel-shell-v4';
-const RUNTIME_CACHE = 'omninovel-runtime-v4';
-const PERSONAL_CACHE = 'omninovel-personal-v4';
+// v5 (2026-12-30): iPhone showed an old 2-story homepage until manual
+// reload. The v4 runtime cache kept navigation HTML forever and replayed
+// it on any transient fetch failure. v5 is network-first with one retry,
+// stores navigation HTML only as a short-lived offline fallback, never
+// stores degraded/no-store renders, and purges every older cache.
+const SHELL_CACHE = 'omninovel-shell-v5';
+const RUNTIME_CACHE = 'omninovel-runtime-v5';
+const PERSONAL_CACHE = 'omninovel-personal-v5';
+const NAV_FALLBACK_MAX_AGE_MS = 60 * 60 * 1000;
 const SHELL_URLS = ['/offline', '/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 const PRIVATE_PREFIXES = ['/api/', '/admin', '/settings', '/studio', '/convert-studio', '/library', '/notifications', '/profile', '/auth', '/feedback/tickets'];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {}));
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {})
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -527,6 +547,35 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(clients.openWindow(url));
 });
 
+function isStorableNavigation(res, url) {
+  if (!res.ok) return false;
+  if (/^\/story\/[^/]+\/chapter\//.test(url.pathname)) return false;
+  if (res.headers.get('x-omni-home-degraded') === '1') return false;
+  const cc = (res.headers.get('cache-control') || '').toLowerCase();
+  if (!cc.includes('public') || cc.includes('no-store') || cc.includes('private')) return false;
+  return true;
+}
+
+async function storeNavigationFallback(req, res) {
+  const headers = new Headers(res.headers);
+  headers.set('x-omni-sw-cached-at', String(Date.now()));
+  const stored = new Response(res.clone().body, { status: res.status, statusText: res.statusText, headers });
+  const cache = await caches.open(RUNTIME_CACHE);
+  await cache.put(req, stored);
+}
+
+async function freshNavigationFallback(req) {
+  const cache = await caches.open(RUNTIME_CACHE);
+  const cached = await cache.match(req);
+  if (!cached) return null;
+  const cachedAt = Number(cached.headers.get('x-omni-sw-cached-at') || 0);
+  if (!cachedAt || Date.now() - cachedAt > NAV_FALLBACK_MAX_AGE_MS) {
+    await cache.delete(req).catch(() => false);
+    return null;
+  }
+  return cached;
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -535,32 +584,45 @@ self.addEventListener('fetch', (event) => {
   if (PRIVATE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return;
 
   if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req).then((res) => {
-        const cacheable = res.ok && (res.headers.get('cache-control') || '').includes('public');
-        if (cacheable && !/^\/story\/[^/]+\/chapter\//.test(url.pathname)) {
-          const clone = res.clone();
-          caches.open(RUNTIME_CACHE).then((c) => c.put(req, clone)).catch(() => {});
+    event.respondWith((async () => {
+      // Network-first, bypassing the HTTP cache so a stale HTML copy can
+      // never win over the live page; one retry absorbs transient failures
+      // instead of replaying an old cached homepage.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          // Second attempt drops the cache-mode override in case an older
+          // Safari rejects it; HTML is max-age=0/must-revalidate anyway.
+          const res = attempt === 0 ? await fetch(req, { cache: 'no-store' }) : await fetch(req);
+          if (isStorableNavigation(res, url)) {
+            event.waitUntil(storeNavigationFallback(req, res).catch(() => {}));
+          }
+          if (res.ok && res.headers.get('x-omni-offline-cacheable') === '1') {
+            const clone = res.clone();
+            event.waitUntil(caches.open(PERSONAL_CACHE).then((c) => c.put(req, clone)).catch(() => {}));
+          }
+          return res;
+        } catch (e) {
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 300));
         }
-        if (res.ok && res.headers.get('x-omni-offline-cacheable') === '1') {
-          const clone = res.clone();
-          caches.open(PERSONAL_CACHE).then((c) => c.put(req, clone)).catch(() => {});
-        }
-        return res;
-      }).catch(async () => (await caches.match(req)) || (await caches.match('/offline')))
-    );
+      }
+      return (await freshNavigationFallback(req)) || (await caches.match('/offline')) ||
+        new Response('Ngoại tuyến', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    })());
     return;
   }
 
   if (['style', 'script', 'image', 'font'].includes(req.destination) || url.pathname.startsWith('/icons/')) {
+    // Stale-while-revalidate: instant from cache, refreshed in background
+    // so covers/icons never stay stale forever.
     event.respondWith(
-      caches.match(req).then((cached) => cached || fetch(req).then((res) => {
-        if (res.ok) {
-          const clone = res.clone();
-          caches.open(RUNTIME_CACHE).then((c) => c.put(req, clone)).catch(() => {});
-        }
-        return res;
-      }))
+      caches.open(RUNTIME_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        const network = fetch(req).then((res) => {
+          if (res.ok) event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
+          return res;
+        }).catch(() => cached);
+        return cached || network;
+      })
     );
   }
 });
@@ -690,8 +752,19 @@ app.get('/', async (c) => {
     enabled: false, messages: [], latestSeq: 0, onlineCount: 0,
     transportMode: 'light_poll' as const, doBound: false, recommendWs: false, doThreshold: 0,
   } as any;
+  // Track home block failures: a degraded render (empty fallback after a
+  // D1 hiccup) is served no-store and never enters L1/Redis/edge/SW caches.
+  const homeHealth = { queryFailed: false };
+  const tracked = async <T,>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await fn();
+    } catch {
+      homeHealth.queryFailed = true;
+      return fallback;
+    }
+  };
   const [homeShared, trollBox, latest, newest, hotStories, unread, originalHome] = await Promise.all([
-    optionalD1(() => getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_SHARED, 60, async () => {
+    tracked(() => getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_SHARED, 60, async () => {
       const [featuredRes, topRankedRes, completedRes, recentCommentsRes, announcementRes, supportAdminsRes, categoriesRes, tagsRes, featuredCollectionsRes, challengeSpotlightRes, topNominatedRes, topRatedRes, topBookmarkedRes] = await Promise.all([
         c.env.DB.prepare(
           `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, c.name AS category_name, c.slug AS category_slug,
@@ -704,7 +777,7 @@ app.get('/', async (c) => {
            ORDER BY s.last_chapter_at DESC LIMIT 10`
         ).all<StoryRow>(),
         getRankedStories(c.env.DB, { period: 'day', workType: 'all', limit: 10 }),
-        browseStories(c.env.DB, { status: 'completed', sort: 'updated', limit: 6 }),
+        browseStories(c.env.DB, { status: 'completed', sort: 'updated', limit: 6, throwOnError: true }),
         listRecentPublicComments(c.env.DB, 8),
         getSiteAnnouncement(c.env.DB),
         getSupportAdminProfiles(c.env.DB),
@@ -735,24 +808,44 @@ app.get('/', async (c) => {
         topRated: topRatedRes,
         topBookmarked: topBookmarkedRes,
       };
-    }, 60_000), emptyHomeShared),
+    }, 60_000, { shouldCache: isCompleteHomeShared }), emptyHomeShared),
     optionalD1(() => getTrollBoxSnapshot(c.env), emptyTrollBox),
-    optionalD1(
+    tracked(
       () =>
         user
-          ? browseStories(c.env.DB, { sort: 'updated', limit: 6, viewerUserId: user.id })
+          ? browseStories(c.env.DB, { sort: 'updated', limit: 6, viewerUserId: user.id, throwOnError: true })
           : getOrSetOmniCache(c.env, OMNI_REDIS_CACHE_KEYS.HOME_GUEST_LATEST, 45, () =>
-              browseStories(c.env.DB, { sort: 'updated', limit: 6 })
-            , 45_000),
+              browseStories(c.env.DB, { sort: 'updated', limit: 6, throwOnError: true })
+            , 45_000, { shouldCache: isCompleteHomeLatest }),
       [] as StoryRow[]
     ),
-    optionalD1(() => browseStories(c.env.DB, { sort: 'newest', limit: 6, viewerUserId: user?.id }), [] as StoryRow[]),
+    tracked(() => browseStories(c.env.DB, { sort: 'newest', limit: 6, viewerUserId: user?.id, throwOnError: true }), [] as StoryRow[]),
     hotPeriod === 'day'
       ? Promise.resolve(null)
-      : getRankedStories(c.env.DB, { period: hotPeriod, workType: 'all', limit: 10 }),
+      : tracked(() => getRankedStories(c.env.DB, { period: hotPeriod, workType: 'all', limit: 10 }), null),
     optionalD1(() => getUnreadNotificationCount(c.env.DB, user?.id), 0),
-    listOriginalStories(c.env.DB, { limit: 4, exclusiveOnly: true }).catch(() => ({ stories: [], total: 0, page: 1, totalPages: 1 })),
+    tracked(
+      () => listOriginalStories(c.env.DB, { limit: 4, exclusiveOnly: true, throwOnError: true }),
+      { stories: [] as StoryRow[], total: 0, page: 1, totalPages: 1 }
+    ),
   ]);
+
+  const homeDegraded = isHomeDegraded({
+    queryFailed: homeHealth.queryFailed,
+    shared: homeShared,
+    latest,
+    newest,
+  });
+  if (homeDegraded) {
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Omni-Home-Degraded', '1');
+  } else if (user) {
+    c.header('Cache-Control', 'private, no-store');
+  } else {
+    // Browser revalidates every visit; only the shared edge copy may SWR.
+    c.header('Cache-Control', 'public, max-age=0, must-revalidate, s-maxage=180, stale-while-revalidate=300');
+    c.header('Vary', 'Cookie');
+  }
 
   const [recommendations, personalizationEnabled] = user
     ? await Promise.all([
@@ -786,6 +879,7 @@ app.get('/', async (c) => {
       featuredCollections={homeShared.featuredCollections || []}
       challengeSpotlight={homeShared.challengeSpotlight || null}
       unreadNotifications={unread}
+      degraded={homeDegraded}
     />
   );
 });
