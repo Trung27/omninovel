@@ -2580,7 +2580,7 @@ input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; ma
     /* Reserve room for the stacked bottom chrome (site nav + chapter nav
        + expanded TTS dock) so the panel bottom never slides under them;
        taller panels scroll internally. */
-    max-height: max(120px, calc(100dvh - var(--topbar-h, 68px) - 448px - env(safe-area-inset-bottom, 0px)));
+    max-height: max(120px, calc(100dvh - var(--topbar-h, 68px) - 484px - env(safe-area-inset-bottom, 0px)));
   }
   .read-progress-label {
     top: auto; bottom: calc(144px + env(safe-area-inset-bottom, 0px));
