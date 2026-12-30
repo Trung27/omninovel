@@ -4794,6 +4794,19 @@ export const ReaderPage: FC<{
         <button type="button" class="btn btn-sm" onclick="stopTTS()" title="Tắt trình nghe" style="padding:5px 8px;">
           ⏹
         </button>
+        <button
+          type="button"
+          id="tts-collapse-btn"
+          class="btn btn-sm tts-collapse-btn"
+          onclick="toggleTtsDockCollapsed()"
+          title="Thu gọn trình nghe"
+          aria-label="Thu gọn trình nghe"
+          aria-expanded="true"
+          aria-controls="tts-floating-bar"
+          style="padding:5px 10px;"
+        >
+          ⌄ Thu gọn
+        </button>
       </div>
 
       <div class="toc-drawer-backdrop" id="reader-toc-backdrop" onclick="closeReaderTocDrawer()" />
@@ -6936,6 +6949,38 @@ function updateTtsSegmentBadges() {
   if (dockSeg) dockSeg.textContent = text;
 }
 
+var TTS_DOCK_COLLAPSED_KEY = 'omni_tts_dock_collapsed';
+function isTtsDockCollapsed() {
+  try { return localStorage.getItem(TTS_DOCK_COLLAPSED_KEY) === '1'; } catch (e) { return false; }
+}
+function syncTtsDockCollapsed() {
+  const dockBar = document.getElementById('tts-floating-bar');
+  if (!dockBar) return;
+  const collapsed = isTtsDockCollapsed();
+  dockBar.classList.toggle('collapsed', collapsed);
+  const collapseBtn = document.getElementById('tts-collapse-btn');
+  if (collapseBtn) {
+    collapseBtn.textContent = collapsed ? '⌃ Mở' : '⌄ Thu gọn';
+    collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    collapseBtn.setAttribute('aria-label', collapsed ? 'Mở trình nghe' : 'Thu gọn trình nghe');
+    collapseBtn.title = collapsed ? 'Mở trình nghe' : 'Thu gọn trình nghe';
+  }
+  const dockPlayBtn = document.getElementById('tts-dock-play-btn');
+  if (dockPlayBtn) {
+    // Collapsed pill keeps a quick play/pause; icon-only keeps it compact.
+    dockPlayBtn.textContent = collapsed
+      ? (ttsState === 'playing' ? '⏸' : '▶')
+      : (ttsState === 'playing' ? '⏸ Tạm dừng' : '▶ Tiếp tục');
+    dockPlayBtn.setAttribute('aria-label', ttsState === 'playing' ? 'Tạm dừng nghe' : 'Tiếp tục nghe');
+  }
+}
+function toggleTtsDockCollapsed() {
+  // Collapsing only shrinks the dock; audio, highlight and background
+  // playback keep running untouched.
+  try { localStorage.setItem(TTS_DOCK_COLLAPSED_KEY, isTtsDockCollapsed() ? '0' : '1'); } catch (e) {}
+  syncTtsDockCollapsed();
+}
+
 function updateTtsButtons() {
   const btn = document.getElementById('tts-btn');
   const stopBtn = document.getElementById('tts-stop-btn');
@@ -6959,6 +7004,7 @@ function updateTtsButtons() {
   if (dockPlayBtn) {
     dockPlayBtn.textContent = ttsState === 'playing' ? '⏸ Tạm dừng' : '▶ Tiếp tục';
   }
+  syncTtsDockCollapsed();
   updateTtsSegmentBadges();
   updateTtsSleepBadges();
   if (typeof syncTtsFollowButton === 'function') syncTtsFollowButton();

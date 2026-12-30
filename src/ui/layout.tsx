@@ -1282,6 +1282,23 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 .tts-floating-bar.visible { display: flex; }
+.tts-floating-bar { transition: width 0.25s ease, padding 0.25s ease, border-radius 0.25s ease; }
+.tts-floating-bar .tts-collapse-btn { min-width: 44px; min-height: 44px; }
+.tts-floating-bar.collapsed {
+  width: auto;
+  max-width: calc(100vw - 24px);
+  flex-wrap: nowrap;
+  border-radius: 999px;
+  padding: 6px 8px;
+}
+.tts-floating-bar.collapsed > *:not(#tts-dock-play-btn):not(#tts-dock-seg):not(#tts-collapse-btn) {
+  display: none !important;
+}
+.tts-floating-bar.collapsed #tts-dock-play-btn { min-width: 44px; min-height: 44px; }
+.tts-floating-bar.collapsed #tts-dock-seg { white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .tts-floating-bar { transition: none; }
+}
 @media (max-width: 820px) {
   .tts-floating-bar {
     bottom: calc(138px + env(safe-area-inset-bottom, 0px));
@@ -2516,6 +2533,9 @@ input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; ma
   }
   body:has(.tts-floating-bar.visible) .read-progress-label {
     bottom: calc(256px + env(safe-area-inset-bottom, 0px));
+  }
+  body:has(.tts-floating-bar.visible.collapsed) .read-progress-label {
+    bottom: calc(204px + env(safe-area-inset-bottom, 0px));
   }
   /* Paragraph comment button gets its own gutter, never over text. */
   .reader-content p { padding-right: 52px; }
