@@ -1256,6 +1256,16 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
     color: var(--text); font: inherit; font-size: 0.8rem; font-weight: 700; cursor: pointer;
   }
   .reader-mobile-bar .is-disabled { opacity: 0.45; }
+  /* Auto-hide while reading: slides down out of the way on scroll down,
+     returns on scroll up or a tap on the chapter text. */
+  .reader-mobile-bar { transition: transform 0.28s ease, opacity 0.28s ease; will-change: transform; }
+  .reader-mobile-bar.nav-auto-hidden {
+    transform: translateY(calc(100% + 88px)); opacity: 0; pointer-events: none;
+  }
+  body.reader-focus-mode .reader-mobile-bar.nav-auto-hidden { transform: translateY(calc(100% + 28px)); }
+  @media (prefers-reduced-motion: reduce) {
+    .reader-mobile-bar { transition: none; }
+  }
   body.reader-focus-mode .reader-mobile-bar { bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
   body.reader-focus-mode .reader-focus-exit {
     top: calc(12px + env(safe-area-inset-top, 0px));

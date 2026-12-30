@@ -7157,6 +7157,70 @@ function evaluateTtsFollowOnUserScroll() {
   }, { passive: true });
 })();
 
+(function initReaderMobileBarAutoHide() {
+  // Chapter nav bar (Prev / TOC / Next / Settings) on phones: hide while
+  // scrolling down to read, show again on scroll up or a single tap on the
+  // chapter text. Only this bar; the TTS dock and site bottom nav stay put.
+  const bar = document.querySelector('.reader-mobile-bar');
+  if (!bar) return;
+  let lastY = window.scrollY || 0;
+  let downAcc = 0;
+  let upAcc = 0;
+  let raf = 0;
+  function show() { bar.classList.remove('nav-auto-hidden'); }
+  function hide() { bar.classList.add('nav-auto-hidden'); }
+  function tocOpen() {
+    const d = document.getElementById('reader-toc-drawer');
+    return Boolean(d && d.classList.contains('open'));
+  }
+  function onScroll() {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const y = window.scrollY || 0;
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const dy = y - lastY;
+      lastY = y;
+      // TTS follow-scroll and autoscroll move the page for the reader;
+      // never let them toggle the bar.
+      if (typeof ttsProgrammaticScrollUntil !== 'undefined' && Date.now() < ttsProgrammaticScrollUntil) return;
+      if (typeof readerAutoscrollTimer !== 'undefined' && readerAutoscrollTimer) return;
+      if (tocOpen() || bar.contains(document.activeElement)) { show(); downAcc = 0; upAcc = 0; return; }
+      if (y < 120 || (max > 0 && max - y < 240)) { show(); downAcc = 0; upAcc = 0; return; }
+      if (dy > 0) { downAcc += dy; upAcc = 0; }
+      else if (dy < 0) { upAcc += -dy; downAcc = 0; }
+      if (downAcc > 28 && y > 180) { hide(); downAcc = 0; }
+      else if (upAcc > 14) { show(); upAcc = 0; }
+    });
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  // Single tap on the reading area brings the bar back. A tap is a short
+  // press with almost no movement, so scrolling/swiping and text selection
+  // never trigger it, and interactive elements keep their own behaviour.
+  const content = document.getElementById('reader-content');
+  if (content) {
+    let tapX = 0; let tapY = 0; let tapAt = 0;
+    content.addEventListener('pointerdown', (e) => {
+      tapX = e.clientX; tapY = e.clientY; tapAt = Date.now();
+    }, { passive: true });
+    content.addEventListener('pointerup', (e) => {
+      if (!tapAt) return;
+      const dt = Date.now() - tapAt;
+      tapAt = 0;
+      if (dt > 400) return;
+      if (Math.abs(e.clientX - tapX) > 10 || Math.abs(e.clientY - tapY) > 10) return;
+      const t = e.target;
+      if (t && t.closest && t.closest('a, button, input, select, textarea, label, [contenteditable="true"]')) return;
+      const sel = window.getSelection && window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      show();
+      downAcc = 0; upAcc = 0;
+    }, { passive: true });
+  }
+  bar.addEventListener('focusin', show);
+  bar.addEventListener('pointerdown', show, { passive: true });
+})();
+
 function highlightParagraph(el) {
   clearTtsHighlight();
   if (!el) return;
