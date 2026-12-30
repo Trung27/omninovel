@@ -4444,10 +4444,10 @@ export const ReaderPage: FC<{
           id="tts-autoplay-prompt"
           style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:12px;border:1px solid var(--accent);background:color-mix(in srgb, var(--accent) 14%, var(--surface));align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"
         >
-          <span style="font-size:0.88rem;font-weight:600;">
+          <span id="tts-autoplay-prompt-text" style="font-size:0.88rem;font-weight:600;">
             🔊 Trình nghe đã sẵn sàng — chạm một lần để bắt đầu phát âm thanh chương này
           </span>
-          <button type="button" class="btn btn-primary btn-sm" onclick="resumeAutoplayPromptTts()">
+          <button type="button" id="tts-autoplay-prompt-btn" class="btn btn-primary btn-sm" onclick="resumeAutoplayPromptTts()">
             ▶ Phát ngay
           </button>
         </div>
@@ -5772,6 +5772,35 @@ window.loadCurrentChapterComments = function() {
   loadChapterCommentsOnDemand(CHAPTER_ID);
 };
 
+
+async function fetchChapterItemFromSsr(targetHref, num) {
+  try {
+    const res = await fetch(targetHref, { credentials: 'same-origin', headers: { 'X-Omni-Reader-Swap': '1' } });
+    if (!res.ok) return null;
+    const htmlText = await res.text();
+    const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    const content = doc.getElementById('reader-content');
+    if (!content || !content.querySelector('.reader-paragraph')) return null;
+    const titleEl = doc.getElementById('reader-ch-title');
+    const idMatch = htmlText.match(/CHAPTER_ID = "([^"]+)"/);
+    const noteTop = doc.getElementById('reader-note-top-body');
+    const noteBot = doc.getElementById('reader-note-bottom-body');
+    const words = (content.textContent || '').trim().split(/\s+/).filter(Boolean).length;
+    return {
+      id: idMatch ? idMatch[1] : CHAPTER_ID,
+      n: num,
+      title: titleEl ? titleEl.textContent.trim() : ('Chương ' + num),
+      words: words,
+      views: 0,
+      html: content.innerHTML,
+      noteTop: noteTop ? noteTop.textContent.trim() : '',
+      noteBottom: noteBot ? noteBot.textContent.trim() : '',
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
 async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, navOpts) {
   const opts = navOpts || {};
   const keepTtsPlaying = Boolean(opts.continueTts);
@@ -5806,9 +5835,17 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
 
   const pIdx = getPackIndexForChapter(num);
   const pack = await ensureReaderPackLoaded(pIdx);
-  const chItem = pack && pack.data && Array.isArray(pack.data.chapters)
+  let chItem = pack && pack.data && Array.isArray(pack.data.chapters)
     ? pack.data.chapters.find((c) => c.n === num)
     : null;
+
+  // No chapter pack (new/exclusive stories, chapter beyond the pack): while
+  // TTS is continuing, a full navigation would kill the adopted audio and
+  // land on the autoplay prompt — the reported "new chapter, no reading".
+  // Fetch the SSR chapter and swap the DOM in place instead.
+  if (!chItem && keepTtsPlaying) {
+    chItem = await fetchChapterItemFromSsr(targetHref, num);
+  }
 
   // Fallback to full SSR page if chapter is VIP, password-gated, draft, or pack unavailable
   if (!chItem) {
@@ -5823,7 +5860,7 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   CHAPTER_META.chapterNumber = chItem.n;
   CHAPTER_META.chapterTitle = chItem.title;
   CHAPTER_META.wordCount = chItem.words;
-  if (pack.token) VIEW_TOKEN = pack.token;
+  if (pack && pack.token) VIEW_TOKEN = pack.token;
   P_COUNTS = {};
 
   document.title = chItem.title + ' — ' + CHAPTER_META.storyTitle;
@@ -5927,7 +5964,7 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
     ttsQueue = buildTtsQueue();
     ttsIndex = 0;
     ttsLastTimingIdx = -1;
-    if (ttsState !== 'paused') ttsState = 'playing';
+    if (ttsState !== 'paused' && !(typeof ttsNextPlayBlocked !== 'undefined' && ttsNextPlayBlocked)) ttsState = 'playing';
     updateTtsButtons();
     updateTtsSegmentBadges();
     saveListeningPosition();
@@ -5936,6 +5973,9 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
     updateMediaSessionPosition();
     if (ttsState === 'playing') {
       setTtsStatus('🌙 Đang nghe nền cả chương — tắt màn hình vẫn đọc tiếp. Điều khiển trên màn hình khóa / thông báo phát nhạc.');
+    } else if (typeof ttsNextPlayBlocked !== 'undefined' && ttsNextPlayBlocked) {
+      showAutoplayPromptBanner(chItem.n);
+      setTtsStatus('Chương ' + chItem.n + ' đã sẵn sàng. Bấm để nghe tiếp chương ' + chItem.n + '.');
     }
   } else if (keepTtsPlaying) {
     ttsQueue = buildTtsQueue();
@@ -6662,6 +6702,9 @@ let ttsContinuous = null; // { audioUrl, timings, durationSeconds, chapterNumber
 let ttsContinuousPreparing = false;
 let ttsNextChapterPreparedFor = 0;
 let ttsNextPrepared = null; // { chapterNumber, data } meta of next chapter, fetched before this one ends
+let ttsNextPreparePromise = null; // in-flight next-chapter meta fetch
+let ttsNextLocked = null; // { chapterNumber, status } next chapter is VIP/coin/password gated
+let ttsNextPlayBlocked = false; // adopted next-chapter play() was rejected by the browser
 let ttsLastTimingIdx = -1;
 
 let ttsPrefSaveTimer = null;
@@ -7335,17 +7378,35 @@ function buildTtsQueue() {
 function hideAutoplayPromptBanner() {
   ttsAutoplayPending = false;
   const banner = document.getElementById('tts-autoplay-prompt');
-  if (banner) banner.style.display = 'none';
+  if (banner) { banner.style.display = 'none'; delete banner.dataset.lockedHref; }
 }
 
-function showAutoplayPromptBanner() {
+function showAutoplayPromptBanner(chapterNumber, lockedHref) {
   ttsAutoplayPending = true;
   const banner = document.getElementById('tts-autoplay-prompt');
-  if (banner) banner.style.display = 'flex';
+  if (!banner) return;
+  const text = document.getElementById('tts-autoplay-prompt-text');
+  const btn = document.getElementById('tts-autoplay-prompt-btn');
+  if (lockedHref) {
+    banner.dataset.lockedHref = lockedHref;
+    if (text) text.textContent = '🔒 Chương ' + chapterNumber + ' đang trong thời gian đọc sớm VIP / khóa xu. Mở chương để xem lựa chọn mở khóa.';
+    if (btn) btn.textContent = 'Mở chương ' + chapterNumber;
+  } else {
+    delete banner.dataset.lockedHref;
+    if (text) text.textContent = chapterNumber
+      ? '🔊 Bấm để nghe tiếp chương ' + chapterNumber
+      : '🔊 Trình nghe đã sẵn sàng — chạm một lần để bắt đầu phát âm thanh chương này';
+    if (btn) btn.textContent = '▶ Phát ngay';
+  }
+  banner.style.display = 'flex';
 }
 
 function resumeAutoplayPromptTts() {
+  const bannerEl = document.getElementById('tts-autoplay-prompt');
+  const lockedHref = bannerEl && bannerEl.dataset ? bannerEl.dataset.lockedHref : '';
   hideAutoplayPromptBanner();
+  if (lockedHref) { window.location.href = lockedHref; return; }
+  ttsNextPlayBlocked = false;
   // Adopted next-chapter audio is already loaded on the element: just play
   // it, do not restart preparation from paragraph one.
   const audio = document.getElementById('tts-audio');
@@ -7372,12 +7433,29 @@ function resumeAutoplayPromptTts() {
   playTtsStep(ttsRunId);
 }
 
+// One tap anywhere on the TTS dock resumes a browser-blocked chapter
+// transition, not only the banner button.
+(function bindDockTapResume() {
+  const dock = document.getElementById('tts-floating-bar');
+  if (!dock) return;
+  dock.addEventListener('click', (e) => {
+    if (!ttsAutoplayPending) return;
+    const bannerEl = document.getElementById('tts-autoplay-prompt');
+    if (bannerEl && bannerEl.dataset && bannerEl.dataset.lockedHref) return;
+    if (e.target && e.target.closest && e.target.closest('button')) return;
+    resumeAutoplayPromptTts();
+  });
+})();
+
 function stopCurrentPlaybackOnly() {
   ttsRunId++;
   ttsContinuous = null;
   ttsContinuousPreparing = false;
   ttsNextPrepared = null;
   ttsNextChapterPreparedFor = 0;
+  ttsNextPreparePromise = null;
+  ttsNextLocked = null;
+  ttsNextPlayBlocked = false;
   ttsLastTimingIdx = -1;
   const audio = document.getElementById('tts-audio');
   if (audio) {
@@ -7404,7 +7482,100 @@ function stopTTS() {
   updateTtsButtons();
 }
 
-function handleTtsChapterFinished() {
+// Prepare the NEXT chapter's continuous audio as early as possible (right
+// when listening starts, in parallel with the current chapter). Preparing
+// only in the last 150s lost the race whenever the listener seeked straight
+// to the end, the server merge was slow, or the next chapter was gated:
+// 'ended' fell back to navigate-then-fetch-then-play, which iOS/Android
+// reject as autoplay, so the new chapter opened silent.
+function prepareNextChapterTts(nextNum) {
+  if (getTtsVoiceMode() !== 'online-vi' || !getTtsContinueNext() || ttsSleepMode === 'end') return null;
+  if (!nextNum || nextNum > TOTAL_CHAPTERS) return null;
+  if (ttsNextPrepared && ttsNextPrepared.chapterNumber === nextNum) return Promise.resolve(ttsNextPrepared);
+  if (ttsNextLocked && ttsNextLocked.chapterNumber === nextNum) return Promise.resolve(null);
+  if (ttsNextPreparePromise && ttsNextChapterPreparedFor === nextNum) return ttsNextPreparePromise;
+  ttsNextChapterPreparedFor = nextNum;
+  ttsNextPreparePromise = fetch(ttsChapterMetaUrl(nextNum), { credentials: 'same-origin' })
+    .then(async (res) => {
+      if (ttsNextChapterPreparedFor !== nextNum) return null;
+      if (res.status === 401 || res.status === 402 || res.status === 403) {
+        ttsNextLocked = { chapterNumber: nextNum, status: res.status };
+        return null;
+      }
+      if (!res.ok) throw new Error('meta ' + res.status);
+      const data = await res.json();
+      if (!data || !data.audioUrl || !Array.isArray(data.timings) || !data.timings.length) throw new Error('meta empty');
+      if (ttsNextChapterPreparedFor !== nextNum) return null;
+      ttsNextPrepared = { chapterNumber: nextNum, data: data };
+      try {
+        ttsPreloadAudio = new Audio(data.audioUrl);
+        ttsPreloadAudio.preload = 'auto';
+        ttsPreloadAudio.load();
+      } catch (e) {}
+      if (typeof ensureReaderPackLoaded === 'function' && typeof getPackIndexForChapter === 'function') {
+        ensureReaderPackLoaded(getPackIndexForChapter(nextNum)).catch(() => {});
+      }
+      return ttsNextPrepared;
+    })
+    .catch(() => {
+      // Transient failure: allow a later retry instead of never preparing.
+      if (ttsNextChapterPreparedFor === nextNum) ttsNextChapterPreparedFor = 0;
+      return null;
+    })
+    .finally(() => {
+      if (ttsNextChapterPreparedFor === nextNum || ttsNextPrepared || ttsNextLocked) ttsNextPreparePromise = null;
+    });
+  return ttsNextPreparePromise;
+}
+
+function adoptNextChapterAudio(nextNum, nextHref) {
+  const audio = document.getElementById('tts-audio');
+  if (!audio || !ttsNextPrepared || ttsNextPrepared.chapterNumber !== nextNum) return false;
+  const data = ttsNextPrepared.data;
+  ttsNextPrepared = null;
+  ttsNextChapterPreparedFor = 0;
+  ttsNextPreparePromise = null;
+  ttsNextLocked = null;
+  ttsNextPlayBlocked = false;
+  ttsContinuous = {
+    audioUrl: data.audioUrl,
+    timings: data.timings,
+    durationSeconds: data.durationSeconds || 0,
+    chapterNumber: nextNum,
+  };
+  ttsLastTimingIdx = -1;
+  ttsRunId++;
+  const runId = ttsRunId;
+  bindContinuousHandlers(audio, runId);
+  // Swap the SAME audio element and play() synchronously: navigating or
+  // fetching first loses the media-engagement allowance on iOS/Android.
+  audio.src = data.audioUrl;
+  audio.preload = 'auto';
+  audio.load();
+  audio.playbackRate = getTtsRate();
+  omniSetElementVolume('tts-audio', getTtsVol());
+  const playPromise = audio.play();
+  if (playPromise && playPromise.catch) {
+    playPromise.then(() => {
+      hideAutoplayPromptBanner();
+      updateMediaSession();
+      updateMediaSessionPosition();
+    }).catch((err) => {
+      if (runId !== ttsRunId) return;
+      // Browser still blocked it: never stay silent — pause with a
+      // prominent one-tap prompt naming the new chapter.
+      ttsNextPlayBlocked = true;
+      ttsState = 'paused';
+      updateTtsButtons();
+      showAutoplayPromptBanner(nextNum);
+      setTtsStatus('Chương ' + nextNum + ' đã sẵn sàng. Bấm để nghe tiếp chương ' + nextNum + '.');
+    });
+  }
+  navigateReaderChapterInstant(nextNum, nextHref, true, { continueTts: true, ttsAudioAdopted: true });
+  return true;
+}
+
+async function handleTtsChapterFinished() {
   if (ttsSleepMode === 'end') {
     clearTtsSleepTimer();
     stopTTS();
@@ -7416,55 +7587,33 @@ function handleTtsChapterFinished() {
   if (getTtsContinueNext() && CHAPTER_META.chapterNumber < TOTAL_CHAPTERS) {
     const nextNum = CHAPTER_META.chapterNumber + 1;
     const nextHref = '/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '/chapter/' + nextNum;
-    // Seamless path: next chapter meta was prepared before this one ended.
-    // Swap the SAME audio element and play() synchronously inside the
-    // 'ended' handler, then swap the chapter DOM in parallel. Navigating /
-    // fetching first and playing afterwards is rejected as autoplay on
-    // iOS/Android, which left the new chapter silent.
-    const audio = document.getElementById('tts-audio');
-    if (audio && getTtsVoiceMode() === 'online-vi' && ttsNextPrepared && ttsNextPrepared.chapterNumber === nextNum) {
-      const data = ttsNextPrepared.data;
-      ttsNextPrepared = null;
-      ttsNextChapterPreparedFor = 0;
-      ttsContinuous = {
-        audioUrl: data.audioUrl,
-        timings: data.timings,
-        durationSeconds: data.durationSeconds || 0,
-        chapterNumber: nextNum,
-      };
-      ttsLastTimingIdx = -1;
-      ttsRunId++;
+    if (getTtsVoiceMode() === 'online-vi') {
+      if (adoptNextChapterAudio(nextNum, nextHref)) return;
+      // Preparation still in flight (listener seeked straight to the end)
+      // or not started yet: wait for it on the same element instead of
+      // navigating first and losing the right to play.
       const runId = ttsRunId;
-      bindContinuousHandlers(audio, runId);
-      audio.src = data.audioUrl;
-      audio.preload = 'auto';
-      audio.playbackRate = getTtsRate();
-      omniSetElementVolume('tts-audio', getTtsVol());
-      const playPromise = audio.play();
-      if (playPromise && playPromise.catch) {
-        playPromise.then(() => {
-          hideAutoplayPromptBanner();
-          updateMediaSession();
-          updateMediaSessionPosition();
-        }).catch((err) => {
-          if (runId !== ttsRunId) return;
-          // Browser still blocked it: never stay silent — pause with a
-          // prominent play prompt on the new chapter.
-          ttsState = 'paused';
-          updateTtsButtons();
-          showAutoplayPromptBanner();
-          setTtsStatus('Chương mới đã sẵn sàng. Bấm nút phát để nghe tiếp.');
-        });
+      setTtsStatus('⏳ Đang chuẩn bị audio chương ' + nextNum + ' để nghe tiếp…');
+      const pending = prepareNextChapterTts(nextNum);
+      if (pending) await pending;
+      if (runId !== ttsRunId || ttsState !== 'playing') return;
+      if (adoptNextChapterAudio(nextNum, nextHref)) return;
+      if (ttsNextLocked && ttsNextLocked.chapterNumber === nextNum) {
+        // Gated next chapter: stop at the gate with a clear notice and a
+        // button into the gate page, never silent.
+        ttsState = 'paused';
+        updateTtsButtons();
+        showAutoplayPromptBanner(nextNum, nextHref);
+        setTtsStatus('🔒 Chương ' + nextNum + ' đang trong thời gian đọc sớm VIP / khóa xu. Mở chương để xem lựa chọn mở khóa.');
+        updateMediaSession();
+        return;
       }
-      navigateReaderChapterInstant(nextNum, nextHref, true, { continueTts: true, ttsAudioAdopted: true });
-      return;
     }
     navigateReaderChapterInstant(nextNum, nextHref, true, { continueTts: true });
     return;
   }
   stopTTS();
 }
-
 
 // --- CONTINUOUS BACKGROUND TTS (one merged MP3 per chapter) ---
 // Per-chunk playback dies when the screen locks because JS timers/fetch
@@ -7539,7 +7688,7 @@ function syncTtsFromContinuousTime() {
   let idx = ttsLastTimingIdx;
   if (idx < 0 || !timings[idx] || now < timings[idx].start || now >= timings[idx].end) {
     idx = timings.findIndex((t) => now >= t.start && now < t.end);
-    if (idx < 0) idx = now <= 0 ? 0 : timings.length - 1;
+    if (idx < 0) idx = (!timings.length || now < timings[0].start) ? 0 : timings.length - 1;
   }
   if (idx !== ttsLastTimingIdx) {
     ttsLastTimingIdx = idx;
@@ -7552,33 +7701,10 @@ function syncTtsFromContinuousTime() {
     }
   }
   updateMediaSessionPosition();
-  // Prepare the next chapter BEFORE this one ends and KEEP the meta: on
-  // 'ended' we swap the same <audio> element straight to the next chapter
-  // and call play() synchronously. Waiting until after 'ended' to fetch /
-  // navigate first loses the media-engagement allowance and iOS/Android
-  // reject play() with NotAllowedError (chapter changes, silence).
+  // Keep the next chapter prepared (also started at listen time); retry
+  // here if an earlier attempt failed transiently.
   const remain = (ttsContinuous.durationSeconds || audio.duration || 0) - now;
-  if (remain > 0 && remain < 150 && getTtsContinueNext() && ttsSleepMode !== 'end') {
-    const nextNum = CHAPTER_META.chapterNumber + 1;
-    if (nextNum <= TOTAL_CHAPTERS && ttsNextChapterPreparedFor !== nextNum) {
-      ttsNextChapterPreparedFor = nextNum;
-      fetch(ttsChapterMetaUrl(nextNum), { credentials: 'same-origin' })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (!data || !data.audioUrl || !Array.isArray(data.timings) || !data.timings.length) return;
-          if (ttsNextChapterPreparedFor !== nextNum) return;
-          ttsNextPrepared = { chapterNumber: nextNum, data: data };
-          try {
-            ttsPreloadAudio = new Audio(data.audioUrl);
-            ttsPreloadAudio.preload = 'auto';
-          } catch (e) {}
-          if (typeof ensureReaderPackLoaded === 'function' && typeof getPackIndexForChapter === 'function') {
-            ensureReaderPackLoaded(getPackIndexForChapter(nextNum)).catch(() => {});
-          }
-        })
-        .catch(() => {});
-    }
-  }
+  if (remain > 0 && remain < 150) prepareNextChapterTts(CHAPTER_META.chapterNumber + 1);
 }
 function updateMediaSessionPosition() {
   try {
@@ -7620,6 +7746,9 @@ async function startContinuousTts(runId, fromAutoplayQuery) {
   const audio = document.getElementById('tts-audio');
   if (!audio) { playTtsStepChunk(runId, fromAutoplayQuery); return; }
   ttsContinuousPreparing = true;
+  // Prepare the next chapter in parallel from the very start so 'ended'
+  // can swap + play synchronously even after a seek straight to the end.
+  prepareNextChapterTts(CHAPTER_META.chapterNumber + 1);
   setTtsStatus('⏳ Đang chuẩn bị audio nghe nền cả chương… xong là tắt màn hình vẫn nghe tiếp (iPhone & Android).');
   updateTtsButtons();
   let data = null;
@@ -7643,8 +7772,8 @@ async function startContinuousTts(runId, fromAutoplayQuery) {
     durationSeconds: data.durationSeconds || 0,
     chapterNumber: CHAPTER_META.chapterNumber,
   };
-  ttsNextChapterPreparedFor = 0;
-  ttsNextPrepared = null;
+  if (ttsNextPrepared && ttsNextPrepared.chapterNumber <= CHAPTER_META.chapterNumber) ttsNextPrepared = null;
+  if (ttsNextLocked && ttsNextLocked.chapterNumber <= CHAPTER_META.chapterNumber) ttsNextLocked = null;
   const timingIdx = timingIndexForQueueIndex(ttsIndex);
   ttsLastTimingIdx = timingIdx;
   const startAt = timingIdx > 0 && data.timings[timingIdx] ? data.timings[timingIdx].start : 0;
