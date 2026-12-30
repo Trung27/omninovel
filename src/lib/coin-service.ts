@@ -55,6 +55,7 @@ export interface CoinPackage {
 }
 
 export const COIN_PACKAGES: CoinPackage[] = [
+  { id: 'coin20', priceVnd: 20000, coins: 200, bonusCoins: 0, label: 'Gói 20.000đ' },
   { id: 'coin50', priceVnd: 50000, coins: 500, bonusCoins: 25, label: 'Gói 50.000đ' },
   { id: 'coin100', priceVnd: 100000, coins: 1000, bonusCoins: 100, label: 'Gói 100.000đ' },
   { id: 'coin200', priceVnd: 200000, coins: 2000, bonusCoins: 300, label: 'Gói 200.000đ' },

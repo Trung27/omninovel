@@ -496,7 +496,7 @@ export const CoinPage: FC<{
       )}
     </section>
 
-    <div class="grid grid-3" style="align-items:stretch;">
+    <div class="grid grid-4" style="align-items:stretch;">
       {COIN_PACKAGES.map((pkg) => (
         <article class="card" style="display:flex;flex-direction:column;gap:10px;padding:22px;text-align:center;">
           <h2 style="margin:0;font-size:1.15rem;">{pkg.label}</h2>
@@ -504,7 +504,9 @@ export const CoinPage: FC<{
             <span style="font-size:1.7rem;font-weight:800;color:var(--accent);">🪙 {(pkg.coins + pkg.bonusCoins).toLocaleString('vi-VN')} xu</span>
           </div>
           <p class="muted" style="margin:0;line-height:1.65;">
-            {pkg.coins.toLocaleString('vi-VN')} xu + thưởng {pkg.bonusCoins.toLocaleString('vi-VN')} xu
+            {pkg.bonusCoins > 0
+              ? `${pkg.coins.toLocaleString('vi-VN')} xu + thưởng ${pkg.bonusCoins.toLocaleString('vi-VN')} xu`
+              : `${pkg.coins.toLocaleString('vi-VN')} xu · không cộng xu thưởng`}
           </p>
           {payosConfigured ? (
             user ? (

@@ -36,6 +36,11 @@ test('coin packages: 1 xu = 100đ with top-up bonus', () => {
   assert.equal(svc.COIN_VALUE_VND, 100);
   const byId = Object.fromEntries(svc.COIN_PACKAGES.map((p) => [p.id, p]));
   assert.deepEqual(
+    [byId.coin20.priceVnd, byId.coin20.coins + byId.coin20.bonusCoins],
+    [20000, 200]
+  );
+  assert.equal(byId.coin20.bonusCoins, 0);
+  assert.deepEqual(
     [byId.coin50.priceVnd, byId.coin50.coins + byId.coin50.bonusCoins],
     [50000, 525]
   );
