@@ -10,6 +10,7 @@ function makeStrictD1(sqlite) {
   const prepare = (sql) => {
     let binds = [];
     const stmt = {
+      sql,
       bind(...values) {
         if (values.length > 100) {
           throw new Error(`D1_ERROR: too many SQL variables (${values.length} > 100) in: ${sql.slice(0, 120)}`);
@@ -44,8 +45,11 @@ function makeStrictD1(sqlite) {
       return { count: 1, duration: 0 };
     },
     async batch(stmts) {
+      // Real D1 batch returns result rows for SELECT statements.
       const out = [];
-      for (const stmt of stmts) out.push(await stmt.run());
+      for (const stmt of stmts) {
+        out.push(/^\s*(SELECT|PRAGMA|WITH)\b/i.test(stmt.sql || '') ? await stmt.all() : await stmt.run());
+      }
       return out;
     },
   };

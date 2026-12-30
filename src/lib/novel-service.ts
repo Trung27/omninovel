@@ -2165,6 +2165,100 @@ export async function getStoryChapterWithNeighbors(
   };
 }
 
+
+export interface ChapterPageCore {
+  story: StoryRow | null;
+  chapter: ChapterRow | null;
+  prevNum: number | null;
+  nextNum: number | null;
+  coinConfig: { story_id: string; lock_from_chapter: number; price_coins: number } | null;
+  coinSettings: {
+    author_share_percent: number;
+    vip_pool_share_percent: number;
+    default_price_coins: number;
+    early_access_days: number;
+    early_access_from: string;
+  } | null;
+}
+
+/**
+ * One D1 batch (single round trip) for everything the chapter route needs
+ * before the access gates: story, chapter, prev/next numbers and the coin
+ * gate config/settings. The sequential version cost ~4 D1 waves; with the
+ * primary far from many colos that alone was >1s TTFB on cold isolates
+ * (D1 overload incident 2026-12-30). Chapter content is included exactly as
+ * the old SELECT * did; gates still run before any rendering, so locked
+ * text never reaches the page. Throws on DB error so callers can retry /
+ * fall back; access decisions must stay fail-closed.
+ */
+export async function getChapterPageCore(
+  db: D1Database,
+  slug: string,
+  chapterNumber: number
+): Promise<ChapterPageCore> {
+  const storyIdSub = '(SELECT id FROM stories WHERE slug = ? LIMIT 1)';
+  const results = await db.batch([
+    db
+      .prepare(
+        `SELECT s.*,
+                COALESCE(p.name, u.display_name) AS author_name,
+                u.username AS author_username,
+                c.name AS category_name,
+                c.slug AS category_slug
+         FROM stories s
+         JOIN users u ON u.id = s.author_id
+         LEFT JOIN pseuds p ON p.id = s.pseud_id
+         LEFT JOIN categories c ON c.id = s.category_id
+         WHERE s.slug = ? LIMIT 1`
+      )
+      .bind(slug),
+    db
+      .prepare(
+        `SELECT id, story_id, chapter_number, title, slug, content_md, content_r2_key,
+                content_shard, pack_shard, author_note_top, author_note_bottom,
+                word_count, is_published, is_vip, password_hash, views,
+                total_read_seconds, total_words_read, published_at,
+                moderation_status, deleted_at, scheduled_publish_at, content_hash,
+                created_at, updated_at
+         FROM chapters WHERE story_id = ${storyIdSub} AND chapter_number = ? LIMIT 1`
+      )
+      .bind(slug, chapterNumber),
+    db
+      .prepare(
+        `SELECT chapter_number FROM chapters
+         WHERE story_id = ${storyIdSub} AND is_published = 1 AND chapter_number < ?
+         ORDER BY chapter_number DESC LIMIT 1`
+      )
+      .bind(slug, chapterNumber),
+    db
+      .prepare(
+        `SELECT chapter_number FROM chapters
+         WHERE story_id = ${storyIdSub} AND is_published = 1 AND chapter_number > ?
+         ORDER BY chapter_number ASC LIMIT 1`
+      )
+      .bind(slug, chapterNumber),
+    db
+      .prepare(
+        `SELECT story_id, lock_from_chapter, price_coins FROM story_coin_config
+         WHERE story_id = ${storyIdSub} LIMIT 1`
+      )
+      .bind(slug),
+    db.prepare(
+      'SELECT author_share_percent, vip_pool_share_percent, default_price_coins, early_access_days, early_access_from FROM coin_settings WHERE id = 1 LIMIT 1'
+    ),
+  ]);
+  const first = <T,>(i: number): T | null =>
+    ((results[i]?.results || [])[0] as T | undefined) ?? null;
+  return {
+    story: first<StoryRow>(0),
+    chapter: first<ChapterRow>(1),
+    prevNum: first<{ chapter_number: number }>(2)?.chapter_number ?? null,
+    nextNum: first<{ chapter_number: number }>(3)?.chapter_number ?? null,
+    coinConfig: first<ChapterPageCore['coinConfig']>(4),
+    coinSettings: first<ChapterPageCore['coinSettings']>(5),
+  };
+}
+
 export async function getAdjacentChapterIds(
   db: D1Database,
   storyId: string,

@@ -29,6 +29,7 @@ import {
   getStoryBySlug,
   getRelatedStories,
   getStoryChaptersPage,
+  getChapterPageCore,
   getStoryChapterWithNeighbors,
   type ChapterAccessFilter,
   getStoryTags,
@@ -1413,7 +1414,19 @@ app.get('/story/:slug', async (c) => {
 
 app.get('/story/:slug/chapter/:num', async (c) => {
   const user = c.get('user');
-  const story = await getStoryBySlug(c.env.DB, c.req.param('slug'));
+  const chapterNum = Number(c.req.param('num'));
+  if (!Number.isFinite(chapterNum) || chapterNum < 1) {
+    return c.text('Số chương không hợp lệ.', 404);
+  }
+  // One D1 batch for story + chapter + neighbors + coin gate data.
+  // Fallback to the sequential path on partially migrated DBs.
+  let core: Awaited<ReturnType<typeof getChapterPageCore>> | null = null;
+  try {
+    core = await withD1Retry(() => getChapterPageCore(c.env.DB, c.req.param('slug'), chapterNum));
+  } catch {
+    core = null;
+  }
+  const story = core ? core.story : await withD1Retry(() => getStoryBySlug(c.env.DB, c.req.param('slug')));
   if (!story) {
     const redirectSlug = await resolveStorySlugRedirect(c.env.DB, c.req.param('slug')).catch(() => null);
     if (redirectSlug) {
@@ -1423,18 +1436,28 @@ app.get('/story/:slug/chapter/:num', async (c) => {
     return c.text('Không tìm thấy truyện.', 404);
   }
 
-  const canManage = user ? await canEditStory(c.env.DB, story.id, user.id, isAdminRole(user.role)) : false;
+  const canManage = user
+    ? user.id === story.author_id || isAdminRole(user.role)
+      ? true
+      : await canEditStory(c.env.DB, story.id, user.id, false)
+    : false;
   if (!story.is_published && !canManage) {
     return c.text('Tác phẩm này đang tạm ẩn.', 404);
   }
 
-  const chapterNum = Number(c.req.param('num'));
-  if (!Number.isFinite(chapterNum) || chapterNum < 1) {
-    return c.text('Số chương không hợp lệ.', 404);
+  let nav: { chapter: typeof core extends null ? never : NonNullable<typeof core>['chapter']; prevNum: number | null; nextNum: number | null; totalChapters: number };
+  if (core && !canManage) {
+    nav = {
+      chapter: core.chapter && core.chapter.is_published ? core.chapter : null,
+      prevNum: core.prevNum,
+      nextNum: core.nextNum,
+      totalChapters: Math.max(1, story.chapter_count || 0),
+    };
+  } else {
+    nav = await withD1Retry(() =>
+      getStoryChapterWithNeighbors(c.env.DB, story.id, chapterNum, canManage, story.chapter_count)
+    );
   }
-  const nav = await withD1Retry(() =>
-    getStoryChapterWithNeighbors(c.env.DB, story.id, chapterNum, canManage, story.chapter_count)
-  );
   if (!nav.chapter) return c.text('Không tìm thấy chương này.', 404);
 
   const chapter = nav.chapter;
@@ -1484,8 +1507,10 @@ app.get('/story/:slug/chapter/:num', async (c) => {
   // before content hydration so locked text never reaches the page.
   if (!isOwnerOrAdmin && story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && chapter.is_published) {
     const [coinConfig, coinSettings, entitlement, unlocked, coinBalance, gateUnread] = await Promise.all([
-      withD1Retry(() => getStoryCoinConfig(c.env.DB, story.id)),
-      withD1Retry(() => getCoinSettings(c.env.DB)),
+      core ? Promise.resolve(core.coinConfig) : withD1Retry(() => getStoryCoinConfig(c.env.DB, story.id)),
+      core?.coinSettings
+        ? Promise.resolve(core.coinSettings)
+        : withD1Retry(() => getCoinSettings(c.env.DB)),
       getVipEntitlement(c.env.DB, user?.id),
       hasUnlockedChapter(c.env.DB, user?.id, chapter.id),
       optionalD1(() => getCoinBalance(c.env.DB, user?.id), 0),
