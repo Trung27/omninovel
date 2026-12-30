@@ -475,29 +475,26 @@ app.onError((err, c) => {
   );
 });
 
-const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0f252d"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0C2029"/>
       <stop offset="100%" stop-color="#071014"/>
     </linearGradient>
-    <linearGradient id="gold" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fef3c7"/>
-      <stop offset="48%" stop-color="#e5b869"/>
-      <stop offset="100%" stop-color="#2dd4bf"/>
-    </linearGradient>
-    <linearGradient id="jade" x1="20" y1="12" x2="44" y2="42" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2dd4bf"/>
-      <stop offset="100%" stop-color="#e5b869"/>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F7D98C"/>
+      <stop offset="100%" stop-color="#D99E3F"/>
     </linearGradient>
   </defs>
-  <rect x="3" y="3" width="58" height="58" rx="16" fill="url(#bg)" stroke="url(#gold)" stroke-width="2.4"/>
-  <rect x="7" y="7" width="50" height="50" rx="12.5" stroke="#e5b869" stroke-opacity="0.22" stroke-width="1"/>
-  <path d="M17 34 A15 15 0 0 1 47 34" stroke="url(#jade)" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M32 13 L34.6 21.4 L43 24 L34.6 26.6 L32 35 L29.4 26.6 L21 24 L29.4 21.4 Z" fill="url(#gold)"/>
-  <path d="M13 36 C20 33, 27 34.5, 32 39.5 C37 34.5, 44 33, 51 36 L51 49.5 C44 46.5, 37 47.5, 32 52 C27 47.5, 20 46.5, 13 49.5 Z" fill="#132d36" stroke="url(#gold)" stroke-width="2.2" stroke-linejoin="round"/>
-  <path d="M32 39.5 V52" stroke="url(#gold)" stroke-width="2" stroke-linecap="round"/>
-  <path d="M18 41.5 Q24 40 28 42.5 M36 42.5 Q40 40 46 41.5" stroke="#2dd4bf" stroke-width="1.5" stroke-linecap="round"/>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <!-- Large jade four-point star -->
+  <path fill="#2DD4BF" d="M256 62 L278 124 L340 146 L278 168 L256 230 L234 168 L172 146 L234 124 Z"/>
+  <!-- Open book: gold cover silhouette -->
+  <path fill="url(#gold)" d="M256 258 C212 228 152 218 94 232 V392 C152 378 212 388 256 418 C300 388 360 378 418 392 V232 C360 218 300 228 256 258 Z"/>
+  <!-- Cream pages inset -->
+  <path fill="#FFF3D6" d="M256 282 C218 256 166 248 122 258 V368 C166 358 218 366 256 392 C294 366 346 358 390 368 V258 C346 248 294 256 256 282 Z"/>
+  <!-- Spine -->
+  <path fill="#071014" d="M247 282 H265 L261 388 H251 Z"/>
 </svg>`;
 
 app.get('/favicon.svg', () =>

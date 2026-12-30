@@ -12,58 +12,40 @@ export const BrandMark: FC<{ size?: number; idPrefix?: string; className?: strin
 }) => {
   const gBg = `${idPrefix}-bg`;
   const gGold = `${idPrefix}-gold`;
-  const gJade = `${idPrefix}-jade`;
   return (
     <svg
       class={className}
       width={size}
       height={size}
-      viewBox="0 0 64 64"
-      fill="none"
+      viewBox="0 0 512 512"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
     >
       <defs>
-        <linearGradient id={gBg} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="var(--surface-solid)" />
-          <stop offset="100%" stop-color="var(--bg)" />
+        <linearGradient id={gBg} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#0C2029" />
+          <stop offset="100%" stop-color="#071014" />
         </linearGradient>
-        <linearGradient id={gGold} x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#fef3c7" />
-          <stop offset="48%" stop-color="var(--accent)" />
-          <stop offset="100%" stop-color="var(--accent-2)" />
-        </linearGradient>
-        <linearGradient id={gJade} x1="20" y1="12" x2="44" y2="42" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="var(--accent-2)" />
-          <stop offset="100%" stop-color="var(--accent)" />
+        <linearGradient id={gGold} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#F7D98C" />
+          <stop offset="100%" stop-color="#D99E3F" />
         </linearGradient>
       </defs>
-      {/* Rounded emblem frame */}
-      <rect x="3" y="3" width="58" height="58" rx="16" fill={`url(#${gBg})`} stroke={`url(#${gGold})`} stroke-width="2.2" />
-      <rect x="7" y="7" width="50" height="50" rx="12.5" stroke="var(--accent)" stroke-opacity="0.22" stroke-width="1" />
-      {/* Celestial portal arc */}
+      <rect width="512" height="512" rx="112" fill={`url(#${gBg})`} />
+      {/* Large jade four-point star */}
+      <path fill="#2DD4BF" d="M256 62 L278 124 L340 146 L278 168 L256 230 L234 168 L172 146 L234 124 Z" />
+      {/* Open book: gold cover silhouette */}
       <path
-        d="M17 34 A15 15 0 0 1 47 34"
-        stroke={`url(#${gJade})`}
-        stroke-width="2.1"
-        stroke-linecap="round"
-        opacity="0.9"
-      />
-      {/* Four-point New World star */}
-      <path
-        d="M32 13 L34.6 21.4 L43 24 L34.6 26.6 L32 35 L29.4 26.6 L21 24 L29.4 21.4 Z"
         fill={`url(#${gGold})`}
+        d="M256 258 C212 228 152 218 94 232 V392 C152 378 212 388 256 418 C300 388 360 378 418 392 V232 C360 218 300 228 256 258 Z"
       />
-      {/* Open book / wings of story */}
+      {/* Cream pages inset */}
       <path
-        d="M13 36 C20 33, 27 34.5, 32 39.5 C37 34.5, 44 33, 51 36 L51 49.5 C44 46.5, 37 47.5, 32 52 C27 47.5, 20 46.5, 13 49.5 Z"
-        fill="var(--surface-2)"
-        stroke={`url(#${gGold})`}
-        stroke-width="2.1"
-        stroke-linejoin="round"
+        fill="#FFF3D6"
+        d="M256 282 C218 256 166 248 122 258 V368 C166 358 218 366 256 392 C294 366 346 358 390 368 V258 C346 248 294 256 256 282 Z"
       />
-      <path d="M32 39.5 V52" stroke={`url(#${gGold})`} stroke-width="2" stroke-linecap="round" />
-      <path d="M18 41.5 Q24 40 28 42.5 M36 42.5 Q40 40 46 41.5" stroke="var(--accent-2)" stroke-width="1.4" stroke-linecap="round" opacity="0.85" />
+      {/* Spine */}
+      <path fill="#071014" d="M247 282 H265 L261 388 H251 Z" />
     </svg>
   );
 };
