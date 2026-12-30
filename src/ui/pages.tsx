@@ -7160,15 +7160,23 @@ function evaluateTtsFollowOnUserScroll() {
 (function initReaderMobileBarAutoHide() {
   // Chapter nav bar (Prev / TOC / Next / Settings) on phones: hide while
   // scrolling down to read, show again on scroll up or a single tap on the
-  // chapter text. Only this bar; the TTS dock and site bottom nav stay put.
+  // chapter text. The body class mirrors the state so the TTS dock slides
+  // down into the space the nav bar vacates (and back up when it returns);
+  // the site bottom nav stays put.
   const bar = document.querySelector('.reader-mobile-bar');
   if (!bar) return;
   let lastY = window.scrollY || 0;
   let downAcc = 0;
   let upAcc = 0;
   let raf = 0;
-  function show() { bar.classList.remove('nav-auto-hidden'); }
-  function hide() { bar.classList.add('nav-auto-hidden'); }
+  function show() {
+    bar.classList.remove('nav-auto-hidden');
+    document.body.classList.remove('reader-nav-auto-hidden');
+  }
+  function hide() {
+    bar.classList.add('nav-auto-hidden');
+    document.body.classList.add('reader-nav-auto-hidden');
+  }
   function tocOpen() {
     const d = document.getElementById('reader-toc-drawer');
     return Boolean(d && d.classList.contains('open'));

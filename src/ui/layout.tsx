@@ -1317,7 +1317,7 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 .tts-floating-bar.visible { display: flex; }
-.tts-floating-bar { transition: width 0.25s ease, padding 0.25s ease, border-radius 0.25s ease; }
+.tts-floating-bar { transition: width 0.25s ease, padding 0.25s ease, border-radius 0.25s ease, bottom 0.28s ease; }
 .tts-floating-bar .tts-collapse-btn { min-width: 44px; min-height: 44px; }
 .tts-floating-bar.collapsed {
   width: auto;
@@ -1344,6 +1344,16 @@ body.reader-focus-mode .reader-focus-exit { display: inline-flex; }
   }
   body.reader-focus-mode .tts-floating-bar {
     bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  /* Chapter nav auto-hidden on scroll down: the TTS dock (expanded or
+     collapsed pill) slides down into the nav bar's spot, just above the
+     site bottom nav, and slides back up when the nav returns. Same 0.28s
+     timing as the nav bar so they move together without overlapping. */
+  body.reader-nav-auto-hidden .tts-floating-bar {
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+  body.reader-focus-mode.reader-nav-auto-hidden .tts-floating-bar {
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
 }
 .p-cmt-btn {
@@ -2571,6 +2581,12 @@ input[type="datetime-local"]::-webkit-date-and-time-value { text-align: left; ma
   }
   body:has(.tts-floating-bar.visible.collapsed) .read-progress-label {
     bottom: calc(204px + env(safe-area-inset-bottom, 0px));
+  }
+  body.reader-nav-auto-hidden:has(.tts-floating-bar.visible) .read-progress-label {
+    bottom: calc(196px + env(safe-area-inset-bottom, 0px));
+  }
+  body.reader-nav-auto-hidden:has(.tts-floating-bar.visible.collapsed) .read-progress-label {
+    bottom: calc(144px + env(safe-area-inset-bottom, 0px));
   }
   /* Paragraph comment button gets its own gutter, never over text. */
   .reader-content p { padding-right: 52px; }
