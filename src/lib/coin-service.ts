@@ -213,6 +213,14 @@ export async function ensureCoinSchema(db: D1Database): Promise<void> {
        early_access_from TEXT NOT NULL DEFAULT (datetime('now')),
        updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
     "INSERT OR IGNORE INTO coin_settings (id, early_access_from) VALUES (1, datetime('now'))",
+    // Also created by payout-service/migration 0034; declared here so the
+    // admin totals query below never fails on a pre-payout database.
+    `CREATE TABLE IF NOT EXISTS vip_pool_allocations (
+       id TEXT PRIMARY KEY, author_id TEXT NOT NULL, story_id TEXT,
+       amount_vnd INTEGER NOT NULL, period_label TEXT NOT NULL DEFAULT '',
+       note TEXT NOT NULL DEFAULT '', ledger_id TEXT NOT NULL UNIQUE,
+       created_by TEXT NOT NULL DEFAULT '',
+       created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
   ];
   for (const sql of statements) await db.prepare(sql).run().catch(() => undefined);
   // vip_orders order-type columns (migration 0032); tolerate pre-migration DBs.
@@ -563,8 +571,9 @@ export async function listCoinAdminData(db: D1Database): Promise<CoinAdminData> 
       .prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN source = 'coin_unlock' THEN gross_vnd ELSE 0 END), 0) AS coin_revenue,
-           COALESCE(SUM(CASE WHEN status = 'pending' THEN author_amount_vnd ELSE 0 END), 0) AS author_pending,
-           COALESCE(SUM(CASE WHEN source = 'vip_pool' THEN author_amount_vnd ELSE 0 END), 0) AS vip_pool
+           COALESCE(SUM(CASE WHEN status IN ('pending', 'in_batch') THEN author_amount_vnd ELSE 0 END), 0) AS author_pending,
+           COALESCE(SUM(CASE WHEN source = 'vip_pool' AND status = 'pool' THEN author_amount_vnd ELSE 0 END), 0)
+             - COALESCE((SELECT SUM(amount_vnd) FROM vip_pool_allocations), 0) AS vip_pool
          FROM author_revenue_ledger`
       )
       .first<{ coin_revenue: number; author_pending: number; vip_pool: number }>()

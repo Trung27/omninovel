@@ -31,6 +31,8 @@ import { vipBadgeLabel } from '../lib/coin-service';
 import { isExclusiveOriginal, type VipPaymentConfig } from '../lib/monetization-service';
 import type { PayosAdminData, PayosStatus } from '../lib/payos-service';
 import type { CoinAdminData } from '../lib/coin-service';
+import type { PayoutAdminData } from '../lib/payout-service';
+import { AdminPayoutSection } from './payout-pages';
 import type { ShardingOverview } from '../lib/shard-service';
 import type { R2BucketOverview } from '../lib/r2';
 import type { CommentPage, RecentCommentItem, ReviewEligibility } from '../lib/social-service';
@@ -8756,6 +8758,7 @@ export const StudioPage: FC<{
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <span class="btn btn-primary btn-sm">✍ Phòng Sáng Tác</span>
         <a href="/convert-studio" class="btn btn-sm">🔄 Phòng Chuyển Ngữ</a>
+        <a href="/studio/payout" class="btn btn-sm">💰 Doanh Thu &amp; Chi Trả</a>
         <a href="/analytics" class="btn btn-sm">📊 Thống Kê</a>
       </div>
     </div>
@@ -9225,6 +9228,7 @@ export const AdminPage: FC<{
   payosAdmin?: PayosAdminData;
   payosStatus?: PayosStatus;
   coinAdmin?: CoinAdminData;
+  payoutAdmin?: PayoutAdminData;
   operations?: AdminOperationsData;
   message?: string;
   error?: string;
@@ -9267,6 +9271,7 @@ export const AdminPage: FC<{
   payosAdmin,
   payosStatus,
   coinAdmin,
+  payoutAdmin,
   operations,
   message,
   error,
@@ -9975,12 +9980,12 @@ export const AdminPage: FC<{
               <tbody>
                 {coinAdmin.revenue.map((r) => (
                   <tr>
-                    <td>{r.source === 'vip_pool' ? '👑 Quỹ VIP' : '🪙 Mở khóa xu'}</td>
+                    <td>{r.source === 'vip_pool' ? '👑 Quỹ VIP' : r.source === 'vip_allocation' ? '👑 Phân bổ quỹ VIP' : '🪙 Mở khóa xu'}</td>
                     <td>{String(r.story_title || '—')}{r.author_username ? ` · @${String(r.author_username)}` : ''}</td>
                     <td>{Number(r.gross_vnd || 0).toLocaleString('vi-VN')}đ</td>
                     <td>{String(r.share_percent)}%</td>
                     <td>{Number(r.author_amount_vnd || 0).toLocaleString('vi-VN')}đ</td>
-                    <td>{r.status === 'pool' ? 'Chờ phân bổ' : r.status === 'paid' ? '✅ Đã chi' : '⏳ Chờ chi'}</td>
+                    <td>{r.status === 'pool' ? 'Chờ phân bổ' : r.status === 'paid' ? '✅ Đã chi' : r.status === 'in_batch' ? '🧾 Trong đợt chi' : '⏳ Chờ chi'}</td>
                     <td>{String(r.created_at || '').slice(0, 16).replace('T', ' ')}</td>
                   </tr>
                 ))}
@@ -9992,6 +9997,7 @@ export const AdminPage: FC<{
         )}
       </div>
     </details>
+    {payoutAdmin && <AdminPayoutSection data={payoutAdmin} />}
     <details class="admin-acc" id="resend-email">
       <summary>
         <span class="admin-acc-title">📧 Gửi Email Tự Động — Resend</span>

@@ -176,6 +176,15 @@ import {
   listCoinLedger,
 } from './lib/coin-service';
 import { CoinGatePage, CoinPage, ContactPage, CopyrightPage, OriginalStoriesPage, VipPage } from './ui/monetization-pages';
+import {
+  getAuthorPayoutSummary,
+  getPayoutProfile,
+  getPayoutSettings,
+  listAuthorPayoutItems,
+  listAuthorRevenueRows,
+  listPayoutAdminData,
+} from './lib/payout-service';
+import { AuthorPayoutPage } from './ui/payout-pages';
 
 export { TrollBoxRoom };
 
@@ -2094,6 +2103,32 @@ app.get('/studio', async (c) => {
   );
 });
 
+app.get('/studio/payout', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const settings = await getPayoutSettings(c.env.DB);
+  const [profile, summary, items, revenueRows, unread] = await Promise.all([
+    getPayoutProfile(c.env.DB, user.id),
+    getAuthorPayoutSummary(c.env.DB, user.id, settings.payout_min_vnd),
+    listAuthorPayoutItems(c.env.DB, user.id),
+    listAuthorRevenueRows(c.env.DB, user.id),
+    getUnreadNotificationCount(c.env.DB, user.id),
+  ]);
+  return c.html(
+    <AuthorPayoutPage
+      user={user}
+      unreadNotifications={unread}
+      settings={settings}
+      profile={profile}
+      summary={summary}
+      items={items}
+      revenueRows={revenueRows}
+      message={c.req.query('msg')}
+      error={c.req.query('err')}
+    />
+  );
+});
+
 app.get('/convert-studio', async (c) => {
   const user = c.get('user');
   if (!user) return c.redirect('/auth');
@@ -2266,7 +2301,7 @@ app.get('/admin', async (c) => {
     return c.redirect('/auth?error=' + encodeURIComponent('Bạn cần đăng nhập bằng tài khoản Gmail có quyền Quản trị viên.'));
   }
 
-  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, payosAdmin, payosStatus, coinAdmin] =
+  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, payosAdmin, payosStatus, coinAdmin, payoutAdmin] =
     await Promise.all([
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>(),
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM stories').first<{ cnt: number }>(),
@@ -2332,6 +2367,7 @@ app.get('/admin', async (c) => {
       // Only masked payOS status reaches the page; keys never render back.
       getPayosStatus(c.env),
       listCoinAdminData(c.env.DB),
+      listPayoutAdminData(c.env.DB),
     ]);
 
   const query = Object.fromEntries(new URL(c.req.url).searchParams.entries());
@@ -2423,6 +2459,7 @@ app.get('/admin', async (c) => {
       payosAdmin={payosAdmin}
       payosStatus={payosStatus}
       coinAdmin={coinAdmin}
+      payoutAdmin={payoutAdmin}
       message={c.req.query('msg')}
       error={c.req.query('err') || c.req.query('error')}
     />

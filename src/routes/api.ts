@@ -67,6 +67,21 @@ import {
   updateCoinSettings,
 } from '../lib/coin-service';
 import {
+  acceptPayoutAgreement,
+  allocateVipPool,
+  buildPayoutCsv,
+  cancelPayoutBatch,
+  createPayoutBatch,
+  getPayoutItemWithProfile,
+  listPayoutItems,
+  markPayoutItemPaid,
+  savePayoutProfile,
+  transferNoteForPeriod,
+  updatePayoutSettings,
+  getPayoutProfile,
+  type PayoutCsvRow,
+} from '../lib/payout-service';
+import {
   buildOmniEmailHtml,
   createAndSendPasswordResetEmail,
   markPasswordResetTokenUsed,
@@ -2485,6 +2500,200 @@ apiRoutes.post('/admin/stories/exclusive', async (c) => {
       '#vip-payment'
   );
 });
+
+// --- Author payout management (chi trả tác giả) ---------------------------
+// Receiving details are private: author endpoints only ever touch the
+// signed-in user's own profile; full details leave the server only via
+// admin payout reveal/CSV, both audit-logged. Money moves manually.
+
+apiRoutes.post('/studio/payout/profile', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const form = await c.req.parseBody();
+  const res = await savePayoutProfile(c.env.DB, user.id, {
+    bankName: String(form.bank_name || ''),
+    bankAccount: String(form.bank_account || ''),
+    bankHolder: String(form.bank_holder || ''),
+    momoPhone: String(form.momo_phone || ''),
+    momoHolder: String(form.momo_holder || ''),
+    clearBank: String(form.clear_bank || '') === '1',
+    clearMomo: String(form.clear_momo || '') === '1',
+  });
+  if (!res.ok) return c.redirect('/studio/payout?err=' + encodeURIComponent(res.error));
+  await writeAuditLog(c.env.DB, user.email, 'payout_profile_update', user.id, 'Tác giả cập nhật thông tin nhận tiền (không ghi số tài khoản vào nhật ký)');
+  return c.redirect('/studio/payout?msg=' + encodeURIComponent('Đã lưu thông tin nhận tiền.'));
+});
+
+apiRoutes.post('/studio/payout/agreement', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.redirect('/auth');
+  const form = await c.req.parseBody();
+  if (String(form.agree || '') !== '1') {
+    return c.redirect('/studio/payout?err=' + encodeURIComponent('Hãy tích chọn đồng ý thỏa thuận tác giả.'));
+  }
+  await acceptPayoutAgreement(c.env.DB, user.id);
+  await writeAuditLog(c.env.DB, user.email, 'payout_agreement_accept', user.id, 'Tác giả đồng ý thỏa thuận chi trả');
+  return c.redirect('/studio/payout?msg=' + encodeURIComponent('Đã ghi nhận đồng ý thỏa thuận tác giả.'));
+});
+
+apiRoutes.post('/admin/payout/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const form = await c.req.parseBody();
+  const res = await updatePayoutSettings(c.env.DB, {
+    payoutMinVnd: Number(form.payout_min_vnd || 0),
+    payoutDay: Number(form.payout_day || 0),
+  });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#author-payout');
+  await writeAuditLog(
+    c.env.DB, user.email, 'payout_settings_update', 'coin_settings',
+    `Ngưỡng chi ${Number(form.payout_min_vnd || 0).toLocaleString('vi-VN')}đ, ngày chi ${Number(form.payout_day || 0)} hằng tháng`
+  );
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình chi trả tác giả.') + '#author-payout');
+});
+
+apiRoutes.post('/admin/payout/batches', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const form = await c.req.parseBody();
+  const res = await createPayoutBatch(c.env.DB, {
+    periodLabel: String(form.period_label || ''),
+    note: String(form.note || ''),
+    createdBy: user.email,
+  });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error || 'Không tạo được đợt chi.') + '#author-payout');
+  await writeAuditLog(
+    c.env.DB, user.email, 'payout_batch_create', res.batchId || '',
+    `Tạo đợt chi kỳ ${String(form.period_label || '')}: ${res.itemCount} tác giả, tổng ${res.totalVnd.toLocaleString('vi-VN')}đ, bỏ qua ${res.skipped.length} tác giả chưa đủ điều kiện`
+  );
+  return c.redirect(
+    '/admin?msg=' +
+      encodeURIComponent(`Đã tạo đợt chi: ${res.itemCount} tác giả, tổng ${res.totalVnd.toLocaleString('vi-VN')}đ. Xuất CSV hoặc xem đầy đủ từng khoản để chuyển tiền thủ công.`) +
+      '#author-payout'
+  );
+});
+
+apiRoutes.post('/admin/payout/batches/:batchId/cancel', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const batchId = c.req.param('batchId');
+  const res = await cancelPayoutBatch(c.env.DB, batchId);
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#author-payout');
+  await writeAuditLog(c.env.DB, user.email, 'payout_batch_cancel', batchId, `Hủy đợt chi chưa chi, trả ${res.releasedVnd.toLocaleString('vi-VN')}đ về chờ chi`);
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã hủy đợt chi, các khoản đã trả về trạng thái chờ chi.') + '#author-payout');
+});
+
+apiRoutes.post('/admin/payout/items/:itemId/mark-paid', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const form = await c.req.parseBody();
+  const itemId = c.req.param('itemId');
+  const res = await markPayoutItemPaid(c.env.DB, {
+    itemId,
+    method: String(form.method || ''),
+    txnRef: String(form.txn_ref || ''),
+    paidDate: String(form.paid_date || ''),
+    note: String(form.note || ''),
+  });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#author-payout');
+  await writeAuditLog(
+    c.env.DB, user.email, 'payout_item_paid', itemId,
+    `Đánh dấu đã chi ${res.amountVnd.toLocaleString('vi-VN')}đ qua ${String(form.method || '')}, mã giao dịch ${String(form.txn_ref || '').slice(0, 60)}`
+  );
+  return c.redirect(
+    '/admin?msg=' + encodeURIComponent(`Đã đánh dấu chi ${res.amountVnd.toLocaleString('vi-VN')}đ.${res.batchCompleted ? ' Đợt chi đã hoàn thành.' : ''}`) + '#author-payout'
+  );
+});
+
+apiRoutes.post('/admin/payout/vip-pool/allocate', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const form = await c.req.parseBody();
+  const res = await allocateVipPool(c.env.DB, {
+    authorId: String(form.author_id || ''),
+    storyId: String(form.story_id || '') || null,
+    amountVnd: Number(form.amount_vnd || 0),
+    periodLabel: String(form.period_label || ''),
+    note: String(form.note || ''),
+    createdBy: user.email,
+  });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#author-payout');
+  await writeAuditLog(
+    c.env.DB, user.email, 'vip_pool_allocate', res.allocationId,
+    `Phân bổ ${Number(form.amount_vnd || 0).toLocaleString('vi-VN')}đ quỹ VIP kỳ ${String(form.period_label || '')}, quỹ còn ${res.availableAfterVnd.toLocaleString('vi-VN')}đ`
+  );
+  return c.redirect(
+    '/admin?msg=' + encodeURIComponent(`Đã phân bổ quỹ VIP. Quỹ còn phân bổ được ${res.availableAfterVnd.toLocaleString('vi-VN')}đ.`) + '#author-payout'
+  );
+});
+
+// Full receiving details for one item — admin only, audit-logged, no-store.
+apiRoutes.get('/admin/payout/items/:itemId/reveal', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const found = await getPayoutItemWithProfile(c.env.DB, c.req.param('itemId'));
+  if (!found) return c.text('Không tìm thấy khoản chi.', 404);
+  const { item, profile } = found;
+  await writeAuditLog(
+    c.env.DB, user.email, 'payout_profile_reveal', item.id,
+    `Admin xem thông tin nhận tiền đầy đủ của tác giả @${item.username} để chi kỳ ${item.period_label}`
+  );
+  const lines = [
+    `Chi trả tác giả — kỳ ${item.period_label}`,
+    `Tác giả: ${item.display_name || item.username} (@${item.username})`,
+    `Số tiền: ${Number(item.amount_vnd || 0).toLocaleString('vi-VN')}đ`,
+    `Nội dung chuyển khoản gợi ý: ${transferNoteForPeriod(item.period_label)}`,
+    '',
+    profile?.bank_account
+      ? `Ngân hàng: ${profile.bank_name}\nSố tài khoản: ${profile.bank_account}\nTên chủ tài khoản: ${profile.bank_holder}`
+      : 'Ngân hàng: (chưa có)',
+    '',
+    profile?.momo_phone
+      ? `MoMo: ${profile.momo_phone}${profile.momo_holder ? `\nTên chủ ví: ${profile.momo_holder}` : ''}`
+      : 'MoMo: (chưa có)',
+    '',
+    'Sau khi chuyển tiền xong, quay lại /admin#author-payout để đánh dấu đã chi kèm mã giao dịch.',
+  ];
+  return c.text(lines.join('\n'), 200, {
+    'Cache-Control': 'no-store, private',
+    'Content-Type': 'text/plain; charset=utf-8',
+  });
+});
+
+apiRoutes.get('/admin/payout/batches/:batchId/csv', async (c) => {
+  const user = c.get('user');
+  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  const batchId = c.req.param('batchId');
+  const items = await listPayoutItems(c.env.DB, batchId);
+  if (items.length === 0) return c.text('Không tìm thấy đợt chi.', 404);
+  const rows: PayoutCsvRow[] = [];
+  for (const item of items) {
+    const profile = await getPayoutProfile(c.env.DB, item.author_id);
+    const useBank = Boolean(profile?.bank_account);
+    rows.push({
+      authorName: item.display_name || item.username,
+      username: item.username,
+      channel: useBank ? 'Chuyển khoản ngân hàng' : profile?.momo_phone ? 'MoMo' : 'Chưa có thông tin',
+      bankName: useBank ? profile?.bank_name || '' : '',
+      account: useBank ? profile?.bank_account || '' : profile?.momo_phone || '',
+      holder: useBank ? profile?.bank_holder || '' : profile?.momo_holder || '',
+      amountVnd: Number(item.amount_vnd || 0),
+      transferNote: transferNoteForPeriod(item.period_label),
+      status: item.status === 'paid' ? `Đã chi (${item.txn_ref})` : item.status === 'cancelled' ? 'Đã hủy' : 'Chờ chi',
+    });
+  }
+  await writeAuditLog(
+    c.env.DB, user.email, 'payout_csv_export', batchId,
+    `Xuất CSV danh sách chi kỳ ${items[0].period_label} (${items.length} tác giả, gồm thông tin nhận tiền đầy đủ)`
+  );
+  const periodSlug = items[0].period_label.replace(/[^0-9A-Za-z]+/g, '-');
+  return c.text(buildPayoutCsv(rows), 200, {
+    'Cache-Control': 'no-store, private',
+    'Content-Type': 'text/csv; charset=utf-8',
+    'Content-Disposition': `attachment; filename="omninovel-chi-tra-${periodSlug}.csv"`,
+  });
+});
+
 
 apiRoutes.post('/admin/posthog/test', async (c) => {
   const user = c.get('user');
