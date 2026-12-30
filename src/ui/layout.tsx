@@ -1716,21 +1716,30 @@ img.story-cover { display: block; }
   .browse-filter-form .btn, .browse-filter-form select, .browse-filter-form input { min-height: 44px; }
 }
 
-/* HEADER V2 — one-row discovery header */
+/* HEADER V2 — one-row discovery header.
+   Brand and nav tracks are max-content and never shrink: with a signed-in
+   account the old auto tracks compressed the brand column while the
+   nowrap brand title kept its full width, so "Thế Giới Mới" overflowed
+   on top of the Truyện Gốc nav link at every PC width. Only the search
+   track flexes. The header row is also wider than the 1220px content
+   container so logo, nav, search and account keep clear gaps. */
 .topbar-inner {
   display: grid;
-  grid-template-columns: auto auto minmax(220px, 430px) auto;
+  grid-template-columns: max-content max-content minmax(170px, 1fr) max-content;
   align-items: center;
   gap: 14px;
   min-height: 64px;
   flex-wrap: nowrap;
   padding: 7px 20px;
+  width: 100%;
+  max-width: 1440px;
 }
-.brand { font-size: 1.48rem; gap: 9px; min-width: 0; }
+.brand { font-size: 1.48rem; gap: 9px; min-width: max-content; flex-shrink: 0; }
 .brand-mark { width: 40px; height: 40px; border-radius: 11px; }
-.main-nav { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; }
-.nav-link { min-height: 44px; display: inline-flex; align-items: center; padding: 8px 10px; white-space: nowrap; }
-.header-actions { display: flex; align-items: center; gap: 7px; justify-content: flex-end; }
+.main-nav { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: max-content; }
+.nav-link { min-height: 44px; display: inline-flex; align-items: center; padding: 8px 9px; white-space: nowrap; }
+.header-search-desktop { max-width: 430px; }
+.header-actions { display: flex; align-items: center; gap: 7px; justify-content: flex-end; flex-shrink: 0; }
 .header-icon-btn {
   position: relative; width: 44px; height: 44px; border-radius: 11px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -1809,7 +1818,7 @@ img.story-cover { display: block; }
 .dropdown-link:hover { background: var(--surface-2); }
 .dropdown-sep { height: 1px; background: var(--border); margin: 7px 3px; }
 .account-summary {
-  height: 44px; max-width: 190px; padding: 0 12px; border-radius: 999px; line-height: 1.25;
+  height: 44px; max-width: 164px; padding: 0 12px; border-radius: 999px; line-height: 1.25;
   display: inline-flex; align-items: center; gap: 7px;
   border: 1px solid var(--border); background: var(--surface-2); font-weight: 700; font-size: 0.86rem;
 }
@@ -1819,16 +1828,36 @@ img.story-cover { display: block; }
 .theme-menu-panel .theme-btn { min-height: 44px; }
 .mobile-search-row { display: none; }
 @media (max-width: 1500px) {
-  .topbar-inner { gap: 10px; }
+  .topbar-inner { gap: 12px; }
+  .brand { font-size: 1.36rem; }
+  .nav-link { padding-inline: 8px; font-size: 0.87rem; }
+}
+@media (max-width: 1240px) {
+  .topbar-inner { gap: 10px; padding-inline: 16px; }
   .brand { font-size: 1.3rem; }
-  .nav-link { padding-inline: 7px; font-size: 0.86rem; }
+  .brand-mark { width: 38px; height: 38px; }
+  .nav-link { padding-inline: 7px; font-size: 0.85rem; }
+  .account-summary { max-width: 140px; }
 }
 @media (max-width: 1120px) {
-  .topbar-inner { grid-template-columns: auto auto minmax(180px, 1fr) auto; gap: 9px; padding-inline: 14px; }
-  .brand { font-size: 1.28rem; }
+  .topbar-inner { grid-template-columns: max-content max-content minmax(140px, 1fr) max-content; gap: 9px; padding-inline: 14px; }
+  .brand { font-size: 1.24rem; gap: 8px; }
   .brand-mark { width: 36px; height: 36px; }
-  .nav-link { padding-inline: 7px; font-size: 0.84rem; }
-  .account-summary { max-width: 132px; }
+  .nav-link { padding-inline: 6px; font-size: 0.83rem; }
+  .account-summary { max-width: 122px; }
+}
+/* Small laptop / tablet portrait: keep Truyện Gốc + VIP visible in the
+   bar, move the rest into the drawer, search via the toggle row. */
+@media (max-width: 980px) and (min-width: 821px) {
+  .topbar-inner { grid-template-columns: max-content max-content 1fr max-content; }
+  .main-nav > a:not([href="/truyen-goc"]):not([href="/vip"]),
+  .main-nav > details { display: none; }
+  .header-search-desktop { display: none; }
+  .mobile-toggle { display: inline-flex; }
+  .mobile-search-row { display: none; padding: 0 14px 10px; }
+  .mobile-search-row.open { display: block; }
+  .mobile-drawer { max-height: calc(100dvh - 64px); overflow-y: auto; }
+  .account-summary { max-width: 112px; }
 }
 @media (max-width: 820px) {
   .topbar-inner { display: flex; min-height: 58px; padding: 6px max(12px, env(safe-area-inset-right, 12px)) 6px max(12px, env(safe-area-inset-left, 12px)); }
