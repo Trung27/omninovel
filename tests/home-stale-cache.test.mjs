@@ -86,14 +86,15 @@ test('getOrSetOmniCache never stores or serves a degraded payload', async () => 
   assert.equal(calls, 2);
 });
 
-test('guest edge cache: v9 key, degraded/no-store never stored or replayed', () => {
+test('guest edge cache: v10 key, degraded/no-store never stored or replayed', () => {
   const src = read('src/index.tsx');
-  assert.match(src, /__guest_edge_v9/);
+  assert.match(src, /__guest_edge_v10/);
   assert.ok(!src.includes('__guest_edge_v8'));
   assert.match(src, /x-omni-home-degraded/);
   assert.match(src, /!resCacheControl\.includes\('no-store'\)/);
   assert.match(src, /__home_refresh/);
-  assert.match(src, /max-age=0, must-revalidate, s-maxage=180/);
+  assert.match(src, /no-cache, must-revalidate/);
+  assert.match(src, /CDN-Cache-Control/);
 });
 
 test('home route: tracked blocks, shouldCache guards, degraded no-store', () => {

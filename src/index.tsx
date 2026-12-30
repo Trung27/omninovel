@@ -290,7 +290,7 @@ app.use('*', async (c, next) => {
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
-        urlObj.searchParams.set('__guest_edge_v9', ageOk);
+        urlObj.searchParams.set('__guest_edge_v10', ageOk);
         const cacheKey = new Request(urlObj.toString(), { method: 'GET' });
 
         let cached = await cache.match(cacheKey).catch(() => undefined);
@@ -325,8 +325,19 @@ app.use('*', async (c, next) => {
           const clone = c.res.clone();
           const cacheHeaders = new Headers(clone.headers);
           cacheHeaders.delete('Set-Cookie');
-          cacheHeaders.set('Cache-Control', 'public, max-age=0, must-revalidate, s-maxage=180, stale-while-revalidate=300');
+          // Browser must revalidate every visit (no-cache); only the shared
+          // edge copy may serve stale-while-revalidate. A plain public
+          // max-age gets rewritten by the zone Browser Cache TTL to 4h,
+          // which trapped iPhone Safari on an old homepage.
+          cacheHeaders.set('Cache-Control', 'no-cache, must-revalidate');
+          cacheHeaders.set('CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=300');
+          cacheHeaders.set('X-Omni-Public-Page', '1');
           const toStore = new Response(clone.body, { status: 200, headers: cacheHeaders });
+          const clientHeaders = new Headers(c.res.headers);
+          clientHeaders.set('Cache-Control', 'no-cache, must-revalidate');
+          clientHeaders.set('CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=300');
+          clientHeaders.set('X-Omni-Public-Page', '1');
+          c.res = new Response(c.res.body, { status: c.res.status, headers: clientHeaders });
           try {
             c.executionCtx.waitUntil(cache.put(cacheKey, toStore).catch(() => {}));
           } catch {}
@@ -552,8 +563,10 @@ function isStorableNavigation(res, url) {
   if (/^\/story\/[^/]+\/chapter\//.test(url.pathname)) return false;
   if (res.headers.get('x-omni-home-degraded') === '1') return false;
   const cc = (res.headers.get('cache-control') || '').toLowerCase();
-  if (!cc.includes('public') || cc.includes('no-store') || cc.includes('private')) return false;
-  return true;
+  if (cc.includes('no-store') || cc.includes('private')) return false;
+  const cdnCc = (res.headers.get('cdn-cache-control') || '').toLowerCase();
+  return cc.includes('public') || cdnCc.includes('public') ||
+    res.headers.get('x-omni-public-page') === '1';
 }
 
 async function storeNavigationFallback(req, res) {
@@ -843,7 +856,9 @@ app.get('/', async (c) => {
     c.header('Cache-Control', 'private, no-store');
   } else {
     // Browser revalidates every visit; only the shared edge copy may SWR.
-    c.header('Cache-Control', 'public, max-age=0, must-revalidate, s-maxage=180, stale-while-revalidate=300');
+    c.header('Cache-Control', 'no-cache, must-revalidate');
+    c.header('CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=300');
+    c.header('X-Omni-Public-Page', '1');
     c.header('Vary', 'Cookie');
   }
 
