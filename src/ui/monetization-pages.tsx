@@ -496,7 +496,28 @@ export const CoinPage: FC<{
       )}
     </section>
 
-    <div class="grid grid-4" style="align-items:stretch;">
+    {!user && (
+      <section
+        class="card"
+        style="margin-bottom:18px;padding:18px 22px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between;border-color:var(--accent);"
+        aria-label="Đăng nhập hoặc đăng ký để nạp xu"
+      >
+        <p style="margin:0;line-height:1.65;max-width:680px;">
+          <strong>Bạn chưa đăng nhập.</strong>{' '}
+          <span class="muted">
+            Bốn gói nạp bên dưới: 20.000đ = 200 xu, 50.000đ = 525 xu, 100.000đ = 1.100 xu,
+            200.000đ = 2.300 xu. Đăng nhập hoặc đăng ký miễn phí để nạp xu, mở khóa chương truyện
+            gốc đọc vĩnh viễn và ủng hộ trực tiếp tác giả.
+          </span>
+        </p>
+        <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+          <a href="/auth?next=/xu" class="btn btn-primary btn-sm">Đăng nhập để nạp xu</a>
+          <a href="/auth?mode=register&next=/xu" class="btn btn-sm">Đăng ký miễn phí</a>
+        </span>
+      </section>
+    )}
+
+    <div class="grid grid-4" style="align-items:stretch;" aria-label="Bốn gói nạp xu">
       {COIN_PACKAGES.map((pkg) => (
         <article class="card" style="display:flex;flex-direction:column;gap:10px;padding:22px;text-align:center;">
           <h2 style="margin:0;font-size:1.15rem;">{pkg.label}</h2>

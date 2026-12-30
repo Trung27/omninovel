@@ -1382,7 +1382,13 @@ app.get('/story/:slug', async (c) => {
       coauthors={coauthors}
       userCollections={userCollections}
       storyCollectionIds={storyCollectionIds}
-      similarStories={similarStories}
+      similarStories={
+        story.work_type === 'original' && Number(story.is_exclusive_original) === 1
+          ? similarStories.filter(
+              (s) => s.work_type === 'original' && Number(s.is_exclusive_original) === 1
+            )
+          : similarStories
+      }
       recentNominations={recentNominations}
       nominationStatus={nominationStatus}
       canManageChapters={canManageChapters}

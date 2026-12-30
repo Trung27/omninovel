@@ -568,7 +568,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
           <p class="muted" style="margin:3px 0 0;font-size:0.84rem;">Sáng tác gốc &amp; độc quyền của nhà — đọc sớm, ủng hộ trực tiếp tác giả qua VIP.</p>
         </div>
         <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
-          <a href="/vip" class="btn btn-sm">👑 VIP / Ủng hộ</a>
+          <a href="/vip?utm_source=web&utm_medium=home&utm_campaign=vip-doc-som" class="btn btn-sm">👑 VIP / Ủng hộ</a>
           <a href="/truyen-goc" class="muted">Tất cả truyện gốc →</a>
         </span>
       </div>
@@ -590,6 +590,23 @@ window.hideOmniRecommendation = async function(storyId, btn) {
           </span>
         </div>
       )}
+      <div
+        class="card"
+        style="margin-top:14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between;border-color:var(--accent);"
+      >
+        <p style="margin:0;line-height:1.65;max-width:680px;">
+          <strong>Chương mới truyện gốc: VIP đọc ngay, độc giả thường chờ 3 ngày.</strong>{' '}
+          <span class="muted">VIP từ 29.000đ/tháng, giảm 20% giá mở khóa xu và ủng hộ trực tiếp tác giả gốc.</span>
+        </p>
+        <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+          <a href="/vip?utm_source=web&utm_medium=home&utm_campaign=vip-doc-som" class="btn btn-primary btn-sm">
+            👑 Đăng ký VIP đọc sớm
+          </a>
+          <a href="/xu?utm_source=web&utm_medium=home&utm_campaign=nap-xu-mo-chuong" class="btn btn-sm">
+            🪙 Nạp xu mở chương
+          </a>
+        </span>
+      </div>
     </section>
     {personalizedSection}
     <section style="margin-top:24px;" aria-labelledby="home-hot-title">
@@ -2560,6 +2577,41 @@ export const StoryDetailPage: FC<{
               </a>
             ))}
           </div>
+
+          {story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && (
+            <div
+              class="card"
+              style="margin-bottom:16px;padding:14px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between;border-color:var(--accent);"
+              aria-label="Truyện gốc độc quyền: đọc chương 1 và VIP đọc sớm"
+            >
+              <p style="margin:0;line-height:1.65;max-width:620px;">
+                <strong>✦ Truyện gốc độc quyền của Thế Giới Mới.</strong>{' '}
+                <span class="muted">
+                  Bắt đầu từ chương 1; chương mới VIP đọc ngay khi đăng, độc giả thường chờ 3 ngày
+                  hoặc mở khóa bằng xu để đọc vĩnh viễn.
+                </span>
+              </p>
+              <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
+                {totalChapters > 0 && (
+                  <a href={`/story/${story.slug}/chapter/${firstChapterNum}`} class="btn btn-primary btn-sm">
+                    Đọc chương {firstChapterNum}
+                  </a>
+                )}
+                <a
+                  href={`/vip?utm_source=web&utm_medium=story&utm_campaign=vip-doc-som-${story.slug}`}
+                  class="btn btn-sm"
+                >
+                  👑 VIP đọc sớm từ 29.000đ
+                </a>
+                <a
+                  href={`/xu?utm_source=web&utm_medium=story&utm_campaign=nap-xu-${story.slug}`}
+                  class="btn btn-sm"
+                >
+                  🪙 Nạp xu mở chương
+                </a>
+              </span>
+            </div>
+          )}
 
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
             {totalChapters > 0 && (

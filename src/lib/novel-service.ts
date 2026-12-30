@@ -2051,6 +2051,10 @@ export async function getRelatedStories(
   story: StoryRow,
   limit = 4
 ): Promise<RelatedStoryItem[]> {
+  // On an exclusive-original story page, keep readers inside the originals
+  // funnel first: other exclusive originals outrank free translated works.
+  const storyIsExclusive =
+    story.work_type === 'original' && Number(story.is_exclusive_original) === 1 ? 1 : 0;
   const res = await db
     .prepare(
       `SELECT s.*, COALESCE(p.name, u.display_name) AS author_name, u.username AS author_username,
@@ -2061,26 +2065,30 @@ export async function getRelatedStories(
        LEFT JOIN categories c ON c.id = s.category_id
        WHERE s.id != ? AND s.is_published = 1
          AND (
-           (? != '' AND s.original_author = ?)
+           (? = 1 AND s.work_type = 'original' AND s.is_exclusive_original = 1)
+           OR (? != '' AND s.original_author = ?)
            OR s.author_id = ?
            OR (? IS NOT NULL AND s.category_id = ?)
          )
        ORDER BY
          CASE
-           WHEN ? != '' AND s.original_author = ? THEN 0
-           WHEN s.author_id = ? THEN 1
-           ELSE 2
+           WHEN ? = 1 AND s.work_type = 'original' AND s.is_exclusive_original = 1 THEN 0
+           WHEN ? != '' AND s.original_author = ? THEN 1
+           WHEN s.author_id = ? THEN 2
+           ELSE 3
          END,
          s.views DESC, s.last_chapter_at DESC
        LIMIT ?`
     )
     .bind(
       story.id,
+      storyIsExclusive,
       story.original_author || '',
       story.original_author || '',
       story.author_id,
       story.category_id,
       story.category_id,
+      storyIsExclusive,
       story.original_author || '',
       story.original_author || '',
       story.author_id,
@@ -2091,11 +2099,13 @@ export async function getRelatedStories(
   return (res.results || []).map((row) => ({
     story: row,
     reason:
-      story.original_author && row.original_author === story.original_author
-        ? 'Cùng tác giả gốc'
-        : row.author_id === story.author_id
-          ? 'Cùng người đăng'
-          : 'Cùng thể loại',
+      storyIsExclusive === 1 && row.work_type === 'original' && Number(row.is_exclusive_original) === 1
+        ? '✦ Truyện gốc độc quyền'
+        : story.original_author && row.original_author === story.original_author
+          ? 'Cùng tác giả gốc'
+          : row.author_id === story.author_id
+            ? 'Cùng người đăng'
+            : 'Cùng thể loại',
   }));
 }
 
