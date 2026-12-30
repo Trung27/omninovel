@@ -98,10 +98,11 @@ const formatDateVi = (iso: string): string =>
 export const VipPage: FC<{
   user: SessionUser | null;
   payment: VipPaymentConfig;
+  payosConfigured?: boolean;
   entitlement?: VipEntitlement | null;
   coinBalance?: number;
   unreadNotifications?: number;
-}> = ({ user, payment, entitlement = null, coinBalance = 0, unreadNotifications = 0 }) => (
+}> = ({ user, payment, payosConfigured = false, entitlement = null, coinBalance = 0, unreadNotifications = 0 }) => (
   <Layout
     title="VIP & Ủng Hộ Truyện Gốc"
     user={user}
@@ -160,7 +161,7 @@ export const VipPage: FC<{
               <li>{perk}</li>
             ))}
           </ul>
-          {payment.configured && payment.hasBank ? (
+          {payosConfigured ? (
             user ? (
               <button type="button" class={`btn ${plan.highlighted ? 'btn-primary' : ''}`} data-vip-plan={plan.id} style="text-align:center;cursor:pointer;">
                 ⚡ Đăng ký {plan.name} — kích hoạt tự động
@@ -185,49 +186,33 @@ export const VipPage: FC<{
 
     <section id="thanh-toan" class="card" style="margin-top:20px;padding:24px;line-height:1.75;">
       <h2 style="margin-top:0;">💳 Thanh toán / Ủng hộ</h2>
-      {payment.configured ? (
+      {payosConfigured || payment.hasMomo ? (
         <>
           <p class="muted">
-            <strong style="color:var(--accent);">Chuyển khoản {payment.bankName} theo mã QR của đơn: VIP được kích hoạt tự động ngay khi tiền vào tài khoản</strong>,
-            kể cả ban đêm — không cần chờ admin đối soát. Hãy bấm nút đăng ký ở gói bạn chọn để nhận mã QR riêng
-            (đã điền sẵn số tiền và nội dung chuyển khoản), quét bằng app ngân hàng và giữ nguyên nội dung.
-            Riêng <strong>MoMo là kênh thủ công dự phòng</strong>: ghi nội dung kèm tên tài khoản, admin kích hoạt
-            sau đối soát tối đa 24 giờ. Nếu có trục trặc, liên hệ admin qua <a href="/feedback">Góp ý / Liên hệ</a> kèm ảnh biên lai.
+            {payosConfigured ? (
+              <>
+                <strong style="color:var(--accent);">Thanh toán tự động qua payOS (KienlongBank): VIP được kích hoạt ngay khi tiền vào</strong>,
+                kể cả ban đêm — không cần chờ admin đối soát. Bấm nút đăng ký ở gói bạn chọn, hệ thống chuyển bạn
+                sang trang thanh toán payOS để quét mã VietQR bằng app ngân hàng/ví bất kỳ.
+              </>
+            ) : (
+              <>Thanh toán tự động qua payOS đang được ban quản trị cấu hình. Trong lúc chờ, bạn có thể ủng hộ qua kênh thủ công bên dưới.</>
+            )}
+            {payment.hasMomo && (
+              <> Riêng <strong>MoMo là kênh thủ công dự phòng</strong>: ghi nội dung kèm tên tài khoản, admin kích hoạt
+              sau đối soát tối đa 24 giờ.</>
+            )}
+            {' '}Nếu có trục trặc, liên hệ admin qua <a href="/feedback">Góp ý / Liên hệ</a> kèm ảnh biên lai.
           </p>
           <div id="vip-order-panel" class="card" style="display:none;padding:20px;text-align:center;margin-bottom:16px;border-color:var(--accent);">
             <h3 style="margin-top:0;">⚡ Đơn VIP của bạn</h3>
-            <img id="vip-order-qr" alt="Mã QR chuyển khoản theo đơn VIP" width="260" height="260" style="width:min(260px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;" />
-            <p style="margin:12px 0 4px;">Số tiền: <strong id="vip-order-amount"></strong>
-              <button type="button" class="btn btn-sm" data-copy-target="vip-order-amount-raw" style="margin-left:8px;cursor:pointer;">Sao chép số tiền</button>
-              <span id="vip-order-amount-raw" style="display:none;"></span>
-            </p>
-            <p style="margin:4px 0;">Nội dung chuyển khoản (bắt buộc giữ nguyên): <strong id="vip-order-code" style="font-size:1.1rem;color:var(--accent);"></strong>
-              <button type="button" class="btn btn-sm" data-copy-target="vip-order-code" style="margin-left:8px;cursor:pointer;">Sao chép nội dung</button>
-            </p>
-            <p class="muted" id="vip-order-meta" style="margin:4px 0;font-size:0.9rem;"></p>
-            <p id="vip-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ chuyển khoản… trang sẽ tự cập nhật khi tiền vào.</p>
+            <p id="vip-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ thanh toán… trang sẽ tự cập nhật khi tiền vào.</p>
+            <p style="margin:12px 0 0;"><a id="vip-order-pay-link" href="#" class="btn btn-primary" style="display:none;">Mở trang thanh toán payOS</a></p>
           </div>
           <div class="grid grid-2">
-            {payment.hasBank && (
-              <div class="card" style="padding:16px;text-align:center;">
-                <h3 style="margin-top:0;">🏦 Chuyển khoản {payment.bankName}</h3>
-                <img
-                  src="/vip-qr-tpbank.png"
-                  alt={`Mã QR chuyển khoản ${payment.bankName} — ${payment.bankHolder}`}
-                  width="240"
-                  height="240"
-                  loading="lazy"
-                  style="width:min(240px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;"
-                />
-                <p style="margin:10px 0 4px;">Ngân hàng: <strong>{payment.bankName}</strong></p>
-                <p style="margin:4px 0;">Số tài khoản: <strong>{payment.bankAccount}</strong></p>
-                <p style="margin:4px 0;">Chủ tài khoản: <strong>{payment.bankHolder}</strong></p>
-                <p class="muted" style="margin:4px 0;font-size:0.88rem;">Quét mã QR theo đơn ở trên để kích hoạt tự động. Mã QR tĩnh này chỉ để chuyển thủ công dự phòng, kích hoạt sau đối soát tối đa 24 giờ.</p>
-              </div>
-            )}
             {payment.hasMomo && (
               <div class="card" style="padding:16px;text-align:center;">
-                <h3 style="margin-top:0;">📱 Ví MoMo</h3>
+                <h3 style="margin-top:0;">📱 Ví MoMo (thủ công)</h3>
                 <img
                   src="/vip-qr-momo.png"
                   alt={`Mã QR MoMo — ${payment.momoHolder}`}
@@ -285,17 +270,6 @@ export const VipPage: FC<{
   var panel=document.getElementById('vip-order-panel');
   if(!panel) return;
   var timer=null;
-  function fmt(n){return Number(n).toLocaleString('vi-VN')+'đ';}
-  function showOrder(o){
-    panel.style.display='block';
-    document.getElementById('vip-order-qr').src=o.qrUrl;
-    document.getElementById('vip-order-amount').textContent=fmt(o.amountVnd);
-    document.getElementById('vip-order-amount-raw').textContent=String(o.amountVnd);
-    document.getElementById('vip-order-code').textContent=o.paymentCode;
-    document.getElementById('vip-order-meta').textContent=o.bankName+' · '+o.bankAccount+' · '+o.bankHolder+' · Đơn hết hạn '+new Date(o.expiresAt).toLocaleString('vi-VN');
-    panel.scrollIntoView({behavior:'smooth',block:'center'});
-    poll(o.id);
-  }
   function poll(id){
     if(timer) clearInterval(timer);
     var tries=0;
@@ -311,12 +285,21 @@ export const VipPage: FC<{
             clearInterval(timer);
             var until=d.entitlement&&d.entitlement.vipUntil?new Date(d.entitlement.vipUntil).toLocaleString('vi-VN'):'';
             st.innerHTML='🎉 Thanh toán thành công! VIP đã kích hoạt'+(until?' — hạn dùng tới <strong>'+until+'</strong>':'')+'. <a href="/truyen-goc">Đọc truyện gốc ngay</a>';
-          }else if(d.order.status==='expired'){
+            document.getElementById('vip-order-pay-link').style.display='none';
+          }else if(d.order.status==='expired'||d.order.status==='cancelled'){
             clearInterval(timer);
-            st.textContent='⌛ Đơn đã hết hạn. Hãy tạo đơn mới bằng nút đăng ký ở gói bạn chọn.';
+            st.textContent='⌛ Đơn đã '+(d.order.status==='cancelled'?'bị hủy':'hết hạn')+'. Hãy tạo đơn mới bằng nút đăng ký ở gói bạn chọn.';
+            document.getElementById('vip-order-pay-link').style.display='none';
           }
         }).catch(function(){});
     },4000);
+  }
+  function showWaiting(id,checkoutUrl){
+    panel.style.display='block';
+    var link=document.getElementById('vip-order-pay-link');
+    if(checkoutUrl){link.href=checkoutUrl;link.style.display='inline-block';}
+    panel.scrollIntoView({behavior:'smooth',block:'center'});
+    poll(id);
   }
   document.querySelectorAll('[data-vip-plan]').forEach(function(btn){
     btn.addEventListener('click',function(){
@@ -325,19 +308,23 @@ export const VipPage: FC<{
         .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
         .then(function(res){
           btn.disabled=false; btn.textContent=old;
-          if(!res.ok||!res.d.order){alert((res.d&&res.d.error)||'Không tạo được đơn, vui lòng thử lại.');return;}
-          showOrder(res.d.order);
+          if(!res.ok||!res.d.order||!res.d.order.checkoutUrl){alert((res.d&&res.d.error)||'Không tạo được đơn, vui lòng thử lại.');return;}
+          showWaiting(res.d.order.id,res.d.order.checkoutUrl);
+          window.location.href=res.d.order.checkoutUrl;
         }).catch(function(){btn.disabled=false;btn.textContent=old;alert('Lỗi mạng, vui lòng thử lại.');});
     });
   });
-  document.querySelectorAll('[data-copy-target]').forEach(function(btn){
-    btn.addEventListener('click',function(){
-      var el=document.getElementById(btn.getAttribute('data-copy-target'));
-      if(el&&navigator.clipboard) navigator.clipboard.writeText(el.textContent.trim());
-      btn.textContent='Đã sao chép ✓';
-      setTimeout(function(){btn.textContent=btn.getAttribute('data-copy-target')==='vip-order-code'?'Sao chép nội dung':'Sao chép số tiền';},1500);
-    });
-  });
+  var params=new URLSearchParams(window.location.search);
+  var returnOrder=params.get('orderId');
+  if(returnOrder&&params.get('payos')){
+    if(params.get('payos')==='cancel'){
+      fetch('/api/payment/orders/'+encodeURIComponent(returnOrder)+'/cancel',{method:'POST',credentials:'same-origin'})
+        .then(function(){showWaiting(returnOrder,null);})
+        .catch(function(){showWaiting(returnOrder,null);});
+    }else{
+      showWaiting(returnOrder,null);
+    }
+  }
 })();
 `,
       }}
@@ -460,7 +447,7 @@ export const ContactPage: FC<{ user: SessionUser | null; unreadNotifications?: n
 
 // ---------------------------------------------------------------------------
 // Coin (xu) top-up page + locked-chapter gate. Coins only ever lock
-// exclusive-original chapters; 1 xu = 100đ, top-up via SePay auto-credit.
+// exclusive-original chapters; 1 xu = 100đ, top-up via payOS auto-credit.
 // ---------------------------------------------------------------------------
 import { COIN_PACKAGES, type CoinLedgerRow } from '../lib/coin-service';
 import type { ChapterRow } from '../types';
@@ -477,11 +464,12 @@ const LEDGER_LABELS: Record<string, string> = {
 export const CoinPage: FC<{
   user: SessionUser | null;
   payment: VipPaymentConfig;
+  payosConfigured?: boolean;
   balance: number;
   ledger: CoinLedgerRow[];
   entitlement?: VipEntitlement | null;
   unreadNotifications?: number;
-}> = ({ user, payment, balance, ledger, entitlement = null, unreadNotifications = 0 }) => (
+}> = ({ user, payment, payosConfigured = false, balance, ledger, entitlement = null, unreadNotifications = 0 }) => (
   <Layout
     title="Nạp Xu — Mở Khóa Chương Truyện Gốc"
     user={user}
@@ -518,7 +506,7 @@ export const CoinPage: FC<{
           <p class="muted" style="margin:0;line-height:1.65;">
             {pkg.coins.toLocaleString('vi-VN')} xu + thưởng {pkg.bonusCoins.toLocaleString('vi-VN')} xu
           </p>
-          {payment.configured && payment.hasBank ? (
+          {payosConfigured ? (
             user ? (
               <button type="button" class="btn btn-primary" data-coin-package={pkg.id} style="text-align:center;cursor:pointer;">
                 ⚡ Nạp {formatVnd(pkg.priceVnd)} — cộng xu tự động
@@ -535,16 +523,8 @@ export const CoinPage: FC<{
 
     <section class="card" id="coin-order-panel" style="display:none;margin-top:20px;padding:20px;text-align:center;border-color:var(--accent);">
       <h3 style="margin-top:0;">⚡ Đơn nạp xu của bạn</h3>
-      <img id="coin-order-qr" alt="Mã QR nạp xu" width="260" height="260" style="width:min(260px,100%);height:auto;border-radius:12px;background:#fff;padding:8px;box-sizing:border-box;" />
-      <p style="margin:12px 0 4px;">Số tiền: <strong id="coin-order-amount"></strong>
-        <button type="button" class="btn btn-sm" data-copy-target="coin-order-amount-raw" style="margin-left:8px;cursor:pointer;">Sao chép số tiền</button>
-        <span id="coin-order-amount-raw" style="display:none;"></span>
-      </p>
-      <p style="margin:4px 0;">Nội dung chuyển khoản (bắt buộc giữ nguyên): <strong id="coin-order-code" style="font-size:1.1rem;color:var(--accent);"></strong>
-        <button type="button" class="btn btn-sm" data-copy-target="coin-order-code" style="margin-left:8px;cursor:pointer;">Sao chép nội dung</button>
-      </p>
-      <p class="muted" id="coin-order-meta" style="margin:4px 0;font-size:0.9rem;"></p>
-      <p id="coin-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ chuyển khoản… xu sẽ tự cộng khi tiền vào, kể cả ban đêm.</p>
+      <p id="coin-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ thanh toán… xu sẽ tự cộng khi tiền vào, kể cả ban đêm.</p>
+      <p style="margin:12px 0 0;"><a id="coin-order-pay-link" href="#" class="btn btn-primary" style="display:none;">Mở trang thanh toán payOS</a></p>
     </section>
 
     {user && ledger.length > 0 && (
@@ -576,7 +556,6 @@ export const CoinPage: FC<{
   var panel=document.getElementById('coin-order-panel');
   if(!panel) return;
   var timer=null;
-  function fmt(n){return Number(n).toLocaleString('vi-VN')+'đ';}
   function poll(id){
     if(timer) clearInterval(timer);
     var tries=0;
@@ -590,12 +569,21 @@ export const CoinPage: FC<{
           if(d.order.status==='paid'){
             clearInterval(timer);
             st.innerHTML='🎉 Nạp xu thành công! Số dư hiện tại: <strong>'+Number(d.balance||0).toLocaleString('vi-VN')+' xu</strong>. <a href="/truyen-goc">Đọc truyện gốc ngay</a>';
-          }else if(d.order.status==='expired'){
+            document.getElementById('coin-order-pay-link').style.display='none';
+          }else if(d.order.status==='expired'||d.order.status==='cancelled'){
             clearInterval(timer);
-            st.textContent='⌛ Đơn đã hết hạn. Hãy tạo đơn mới bằng nút nạp ở gói bạn chọn.';
+            st.textContent='⌛ Đơn đã '+(d.order.status==='cancelled'?'bị hủy':'hết hạn')+'. Hãy tạo đơn mới bằng nút nạp ở gói bạn chọn.';
+            document.getElementById('coin-order-pay-link').style.display='none';
           }
         }).catch(function(){});
     },4000);
+  }
+  function showWaiting(id,checkoutUrl){
+    panel.style.display='block';
+    var link=document.getElementById('coin-order-pay-link');
+    if(checkoutUrl){link.href=checkoutUrl;link.style.display='inline-block';}
+    panel.scrollIntoView({behavior:'smooth',block:'center'});
+    poll(id);
   }
   document.querySelectorAll('[data-coin-package]').forEach(function(btn){
     btn.addEventListener('click',function(){
@@ -604,27 +592,23 @@ export const CoinPage: FC<{
         .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
         .then(function(res){
           btn.disabled=false; btn.textContent=old;
-          if(!res.ok||!res.d.order){alert((res.d&&res.d.error)||'Không tạo được đơn, vui lòng thử lại.');return;}
-          var o=res.d.order;
-          panel.style.display='block';
-          document.getElementById('coin-order-qr').src=o.qrUrl;
-          document.getElementById('coin-order-amount').textContent=fmt(o.amountVnd);
-          document.getElementById('coin-order-amount-raw').textContent=String(o.amountVnd);
-          document.getElementById('coin-order-code').textContent=o.paymentCode;
-          document.getElementById('coin-order-meta').textContent=o.bankName+' · '+o.bankAccount+' · '+o.bankHolder+' · Nhận '+Number(o.totalCoins).toLocaleString('vi-VN')+' xu · Đơn hết hạn '+new Date(o.expiresAt).toLocaleString('vi-VN');
-          panel.scrollIntoView({behavior:'smooth',block:'center'});
-          poll(o.id);
+          if(!res.ok||!res.d.order||!res.d.order.checkoutUrl){alert((res.d&&res.d.error)||'Không tạo được đơn, vui lòng thử lại.');return;}
+          showWaiting(res.d.order.id,res.d.order.checkoutUrl);
+          window.location.href=res.d.order.checkoutUrl;
         }).catch(function(){btn.disabled=false;btn.textContent=old;alert('Lỗi mạng, vui lòng thử lại.');});
     });
   });
-  document.querySelectorAll('[data-copy-target]').forEach(function(btn){
-    btn.addEventListener('click',function(){
-      var el=document.getElementById(btn.getAttribute('data-copy-target'));
-      if(el&&navigator.clipboard) navigator.clipboard.writeText(el.textContent.trim());
-      var old=btn.textContent; btn.textContent='Đã sao chép ✓';
-      setTimeout(function(){btn.textContent=old;},1500);
-    });
-  });
+  var params=new URLSearchParams(window.location.search);
+  var returnOrder=params.get('orderId');
+  if(returnOrder&&params.get('payos')){
+    if(params.get('payos')==='cancel'){
+      fetch('/api/payment/orders/'+encodeURIComponent(returnOrder)+'/cancel',{method:'POST',credentials:'same-origin'})
+        .then(function(){showWaiting(returnOrder,null);})
+        .catch(function(){showWaiting(returnOrder,null);});
+    }else{
+      showWaiting(returnOrder,null);
+    }
+  }
 })();
 `,
       }}

@@ -89,9 +89,11 @@ test('routes, ready-gate, footer policy links and VIP coming-soon state exist', 
   assert.match(vip, /không thu phí đọc truyện dịch\/convert/i);
   assert.match(vip, /Cổng đăng ký VIP sắp mở/);
   // Owner-provided payment QR images are shown only inside configured methods.
-  assert.match(vip, /src="\/vip-qr-tpbank\.png"/);
+  // Automatic payment moved to payOS/KienlongBank: no static bank QR/account
+  // on the VIP page; MoMo stays as the manual fallback channel.
+  assert.match(vip, /payOS \(KienlongBank\)/);
+  assert.doesNotMatch(vip, /vip-qr-tpbank/);
   assert.match(vip, /src="\/vip-qr-momo\.png"/);
-  assert.ok(readFileSync(path.join(root, 'public/vip-qr-tpbank.png')).length > 10000);
   assert.ok(readFileSync(path.join(root, 'public/vip-qr-momo.png')).length > 10000);
   assert.match(vip, /Truyện gốc độc quyền sắp ra mắt/);
   assert.doesNotMatch(vip, /BIẾN DỊ THẾ GIỚI/);

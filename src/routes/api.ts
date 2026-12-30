@@ -37,18 +37,23 @@ import {
 import { setChapterPassword, writeAuditLog } from '../lib/advanced-service';
 import { getVipPaymentConfig, setStoryExclusiveOriginal, updateVipSettings } from '../lib/monetization-service';
 import {
-  buildOrderQrUrl,
   createCoinOrder,
   createVipOrder,
-  getSepayWebhookSecret,
   getVipEntitlement,
   getVipOrderForUser,
-  manualActivateFromTransaction,
   planById,
-  processSepayWebhook,
-  rotateSepayWebhookSecret,
-  verifySepaySignature,
 } from '../lib/sepay-service';
+import {
+  confirmPayosWebhook,
+  createPayosPaymentLink,
+  getPayosConfig,
+  isPayosConfirmTestPing,
+  manualActivateFromPayosTransaction,
+  PayosError,
+  processPayosWebhook,
+  savePayosConfig,
+  verifyPayosWebhook,
+} from '../lib/payos-service';
 import {
   coinPackageById,
   evaluateChapterAccess,
@@ -2198,7 +2203,7 @@ apiRoutes.post('/admin/vip/settings', async (c) => {
 });
 
 
-// --- VIP ORDERS + SEPAY AUTOMATIC ACTIVATION (TPBank) ---
+// --- VIP ORDERS + PAYOS AUTOMATIC ACTIVATION (KienlongBank) ---
 apiRoutes.post('/vip/orders', async (c) => {
   const user = c.get('user');
   if (!user) return c.json({ error: 'Bạn cần đăng nhập trước khi đăng ký VIP.' }, 401);
@@ -2206,26 +2211,24 @@ apiRoutes.post('/vip/orders', async (c) => {
   const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
   const plan = planById(String((body as Record<string, unknown>).plan || ''));
   if (!plan) return c.json({ error: 'Gói VIP không hợp lệ.' }, 400);
-  const payment = await getVipPaymentConfig(c.env);
-  const bankKey = payment.bankName.replace(/[\s_-]/g, '').toLowerCase();
-  if (!payment.configured || !payment.hasBank || !(bankKey.includes('tpbank') || bankKey.includes('tienphong'))) {
-    return c.json({ error: 'Thanh toán tự động qua TPBank chưa sẵn sàng, vui lòng dùng kênh thủ công bên dưới.' }, 400);
-  }
   const order = await createVipOrder(c.env.DB, user.id, plan);
-  return c.json({
-    order: {
-      id: order.id,
-      planId: order.plan_id,
-      amountVnd: order.amount_vnd,
-      paymentCode: order.payment_code,
-      status: order.status,
-      expiresAt: order.expires_at,
-      qrUrl: buildOrderQrUrl(payment.bankAccount, order.amount_vnd, order.payment_code),
-      bankName: payment.bankName,
-      bankAccount: payment.bankAccount,
-      bankHolder: payment.bankHolder,
-    },
-  });
+  try {
+    const link = await createPayosPaymentLink(c.env, order, new URL(c.req.url).origin);
+    return c.json({
+      order: {
+        id: order.id,
+        planId: order.plan_id,
+        amountVnd: order.amount_vnd,
+        paymentCode: order.payment_code,
+        status: order.status,
+        expiresAt: order.expires_at,
+        checkoutUrl: link.checkoutUrl,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof PayosError ? err.message : 'Không tạo được link thanh toán payOS, vui lòng thử lại.';
+    return c.json({ error: message }, err instanceof PayosError && err.code === 'not_configured' ? 503 : 502);
+  }
 });
 
 apiRoutes.get('/vip/orders/:id', async (c) => {
@@ -2249,29 +2252,27 @@ apiRoutes.post('/coin/orders', async (c) => {
   const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
   const pkg = coinPackageById(String((body as Record<string, unknown>).package || ''));
   if (!pkg) return c.json({ error: 'Gói nạp xu không hợp lệ.' }, 400);
-  const payment = await getVipPaymentConfig(c.env);
-  const bankKey = payment.bankName.replace(/[\s_-]/g, '').toLowerCase();
-  if (!payment.configured || !payment.hasBank || !(bankKey.includes('tpbank') || bankKey.includes('tienphong'))) {
-    return c.json({ error: 'Nạp xu tự động qua TPBank chưa sẵn sàng, vui lòng liên hệ admin.' }, 400);
-  }
   const order = await createCoinOrder(c.env.DB, user.id, pkg);
-  return c.json({
-    order: {
-      id: order.id,
-      packageId: pkg.id,
-      amountVnd: order.amount_vnd,
-      coins: pkg.coins,
-      bonusCoins: pkg.bonusCoins,
-      totalCoins: pkg.coins + pkg.bonusCoins,
-      paymentCode: order.payment_code,
-      status: order.status,
-      expiresAt: order.expires_at,
-      qrUrl: buildOrderQrUrl(payment.bankAccount, order.amount_vnd, order.payment_code),
-      bankName: payment.bankName,
-      bankAccount: payment.bankAccount,
-      bankHolder: payment.bankHolder,
-    },
-  });
+  try {
+    const link = await createPayosPaymentLink(c.env, order, new URL(c.req.url).origin);
+    return c.json({
+      order: {
+        id: order.id,
+        packageId: pkg.id,
+        amountVnd: order.amount_vnd,
+        coins: pkg.coins,
+        bonusCoins: pkg.bonusCoins,
+        totalCoins: pkg.coins + pkg.bonusCoins,
+        paymentCode: order.payment_code,
+        status: order.status,
+        expiresAt: order.expires_at,
+        checkoutUrl: link.checkoutUrl,
+      },
+    });
+  } catch (err) {
+    const message = err instanceof PayosError ? err.message : 'Không tạo được link thanh toán payOS, vui lòng thử lại.';
+    return c.json({ error: message }, err instanceof PayosError && err.code === 'not_configured' ? 503 : 502);
+  }
 });
 
 apiRoutes.get('/coin/orders/:id', async (c) => {
@@ -2371,61 +2372,90 @@ apiRoutes.post('/admin/coin/settings', async (c) => {
   return c.redirect('/admin?msg=' + encodeURIComponent('Đã lưu cấu hình xu & chia doanh thu tác giả.') + '#coin-vip');
 });
 
-// SePay webhook: HMAC-SHA256 over "{timestamp}.{rawBody}". Always answer
-// {"success":true} once authenticated (even for unmatched transfers, which
-// are logged for admin reconciliation) so SePay does not retry forever.
-apiRoutes.post('/sepay/webhook', async (c) => {
-  const rawBody = await c.req.text();
-  const secret = await getSepayWebhookSecret(c.env);
-  const ok = await verifySepaySignature(
-    secret,
-    c.req.header('x-sepay-timestamp') || null,
-    c.req.header('x-sepay-signature') || null,
-    rawBody,
-    Math.floor(Date.now() / 1000)
-  );
-  if (!ok) return c.json({ success: false, message: 'Unauthorized' }, 401);
-  let payload: Record<string, unknown>;
-  try {
-    payload = JSON.parse(rawBody) as Record<string, unknown>;
-  } catch {
+// payOS webhook: HMAC-SHA256 over the alphabet-sorted `data` object with the
+// channel Checksum Key. Only a verified webhook may mark an order paid;
+// returnUrl/cancelUrl are display-only. Answer 2xx once authenticated (even
+// for unmatched transfers, logged for admin) so payOS does not retry forever.
+apiRoutes.post('/payos/webhook', async (c) => {
+  const payload = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!payload) return c.json({ success: false, message: 'Invalid payload' }, 400);
+  // confirm-webhook test ping (docs sample): acknowledge, never fulfil.
+  if (isPayosConfirmTestPing(payload.data as never)) {
     return c.json({ success: true });
   }
-  if (!Number.isFinite(Number(payload.id))) return c.json({ success: true });
-  const payment = await getVipPaymentConfig(c.env);
-  await processSepayWebhook(c.env.DB, payload, payment.hasBank ? payment.bankAccount : '');
+  const cfg = await getPayosConfig(c.env);
+  if (!cfg.configured) return c.json({ success: false, message: 'payOS not configured' }, 503);
+  const data = await verifyPayosWebhook(payload, cfg.checksumKey);
+  if (!data) return c.json({ success: false, message: 'Invalid signature' }, 400);
+  await processPayosWebhook(c.env.DB, data);
   return c.json({ success: true });
 });
 
-apiRoutes.post('/admin/sepay/manual-activate', async (c) => {
+// Reader cancelled on the payOS checkout page: retire the pending order so a
+// fresh attempt mints a new payment link instead of reusing a cancelled one.
+apiRoutes.post('/payment/orders/:id/cancel', async (c) => {
+  const user = c.get('user');
+  if (!user) return c.json({ error: 'Bạn cần đăng nhập.' }, 401);
+  if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
+  const order = await getVipOrderForUser(c.env.DB, c.req.param('id'), user.id);
+  if (!order) return c.json({ error: 'Không tìm thấy đơn.' }, 404);
+  if (order.status === 'pending') {
+    await c.env.DB.prepare("UPDATE vip_orders SET status = 'cancelled', payos_checkout_url = NULL WHERE id = ? AND status = 'pending'")
+      .bind(order.id)
+      .run()
+      .catch(() => undefined);
+    order.status = 'cancelled';
+  }
+  return c.json({ order: { id: order.id, status: order.status } });
+});
+
+// Supreme admin only: save payOS channel keys (blank field = keep stored).
+apiRoutes.post('/admin/payos/settings', async (c) => {
+  const user = c.get('user');
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới cấu hình được payOS.' }, 403);
+  if (c.env.PAYOS_CLIENT_ID && c.env.PAYOS_API_KEY && c.env.PAYOS_CHECKSUM_KEY) {
+    return c.redirect('/admin?err=' + encodeURIComponent('Khóa payOS đang đặt bằng biến môi trường PAYOS_* trên Cloudflare, hãy đổi tại đó.') + '#vip-payment');
+  }
+  const form = await c.req.parseBody();
+  const res = await savePayosConfig(c.env.DB, {
+    clientId: String(form.client_id || ''),
+    apiKey: String(form.api_key || ''),
+    checksumKey: String(form.checksum_key || ''),
+  });
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#vip-payment');
+  await writeAuditLog(c.env.DB, user.email, 'payos_settings_update', 'payos_settings', `Cập nhật khóa kênh thanh toán payOS (đủ khóa: ${res.configured ? 'có' : 'chưa'})`);
+  return c.redirect('/admin?msg=' + encodeURIComponent(res.configured ? 'Đã lưu khóa payOS. Hãy bấm "Đăng ký webhook với payOS" để kích hoạt nhận thông báo thanh toán.' : 'Đã lưu, nhưng chưa đủ 3 khóa payOS nên thanh toán tự động chưa mở.') + '#vip-payment');
+});
+
+// Supreme admin only: register this site's webhook URL with payOS.
+apiRoutes.post('/admin/payos/confirm-webhook', async (c) => {
+  const user = c.get('user');
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới đăng ký webhook payOS.' }, 403);
+  const webhookUrl = `${new URL(c.req.url).origin}/api/payos/webhook`;
+  const res = await confirmPayosWebhook(c.env, webhookUrl);
+  if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#vip-payment');
+  await writeAuditLog(c.env.DB, user.email, 'payos_webhook_confirm', 'payos_settings', `Đăng ký webhook payOS: ${webhookUrl}`);
+  return c.redirect('/admin?msg=' + encodeURIComponent('payOS đã xác nhận webhook. Giờ tạo một đơn VIP/nạp xu và chuyển thử số tiền nhỏ để kiểm chứng.') + '#vip-payment');
+});
+
+apiRoutes.post('/admin/payos/manual-activate', async (c) => {
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
   const form = await c.req.parseBody();
-  const sepayId = Number(form.sepay_id);
+  const txKey = String(form.tx_key || '').trim();
   const orderId = String(form.order_id || '').trim();
-  const res = await manualActivateFromTransaction(c.env.DB, sepayId, orderId);
+  const res = await manualActivateFromPayosTransaction(c.env.DB, txKey, orderId);
   if (!res.ok) {
     return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#vip-payment');
   }
   await writeAuditLog(
     c.env.DB,
     user.email,
-    'sepay_manual_activate',
+    'payos_manual_activate',
     orderId,
-    `Kích hoạt thủ công từ giao dịch SePay #${sepayId}${res.vipUntil ? `, hạn VIP tới ${res.vipUntil}` : `, cộng ${res.coinsCredited || 0} xu`}`
+    `Kích hoạt thủ công từ giao dịch payOS chưa khớp${res.vipUntil ? `, hạn VIP tới ${res.vipUntil}` : `, cộng ${res.coinsCredited || 0} xu`}`
   );
-  return c.redirect('/admin?msg=' + encodeURIComponent('Đã kích hoạt đơn từ giao dịch SePay chưa khớp.') + '#vip-payment');
-});
-
-apiRoutes.post('/admin/sepay/rotate-secret', async (c) => {
-  const user = c.get('user');
-  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới đổi được khóa webhook.' }, 403);
-  if (c.env.SEPAY_WEBHOOK_SECRET) {
-    return c.redirect('/admin?err=' + encodeURIComponent('Khóa webhook đang đặt bằng biến môi trường SEPAY_WEBHOOK_SECRET trên Cloudflare, hãy đổi tại đó.') + '#vip-payment');
-  }
-  await rotateSepayWebhookSecret(c.env);
-  await writeAuditLog(c.env.DB, user.email, 'sepay_secret_rotate', 'sepay_settings', 'Đổi khóa bảo mật webhook SePay');
-  return c.redirect('/admin?msg=' + encodeURIComponent('Đã tạo khóa webhook SePay mới. Hãy dán khóa mới vào SePay, khóa cũ ngừng hoạt động ngay.') + '#vip-payment');
+  return c.redirect('/admin?msg=' + encodeURIComponent('Đã kích hoạt đơn từ giao dịch payOS chưa khớp.') + '#vip-payment');
 });
 
 apiRoutes.post('/admin/stories/exclusive', async (c) => {

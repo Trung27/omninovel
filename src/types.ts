@@ -63,6 +63,11 @@ export interface Env {
   // SePay webhook HMAC secret; if unset, a generated secret in sepay_settings
   // is used and only a super_admin can view/rotate it in /admin.
   SEPAY_WEBHOOK_SECRET?: string;
+  // payOS payment channel keys (env wins over payos_settings entered in /admin
+  // by the supreme admin). Never expose these to the client.
+  PAYOS_CLIENT_ID?: string;
+  PAYOS_API_KEY?: string;
+  PAYOS_CHECKSUM_KEY?: string;
 }
 
 export interface SessionUser {

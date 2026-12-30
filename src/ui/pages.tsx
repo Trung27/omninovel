@@ -29,7 +29,7 @@ import type { ResolvedUpstashConfig, UpstashLiveMetrics } from '../lib/upstash-s
 import type { PineconeLiveStats, ResolvedPineconeConfig } from '../lib/pinecone-service';
 import { vipBadgeLabel } from '../lib/coin-service';
 import { isExclusiveOriginal, type VipPaymentConfig } from '../lib/monetization-service';
-import type { SepayAdminData } from '../lib/sepay-service';
+import type { PayosAdminData, PayosStatus } from '../lib/payos-service';
 import type { CoinAdminData } from '../lib/coin-service';
 import type { ShardingOverview } from '../lib/shard-service';
 import type { R2BucketOverview } from '../lib/r2';
@@ -9222,9 +9222,8 @@ export const AdminPage: FC<{
   trollBoxSettings: TrollBoxSettingsRow;
   trollBoxDoBound: boolean;
   vipSettings?: VipPaymentConfig;
-  sepayAdmin?: SepayAdminData;
-  sepaySecret?: string;
-  sepaySecretFromEnv?: boolean;
+  payosAdmin?: PayosAdminData;
+  payosStatus?: PayosStatus;
   coinAdmin?: CoinAdminData;
   operations?: AdminOperationsData;
   message?: string;
@@ -9265,9 +9264,8 @@ export const AdminPage: FC<{
   trollBoxSettings,
   trollBoxDoBound,
   vipSettings,
-  sepayAdmin,
-  sepaySecret,
-  sepaySecretFromEnv,
+  payosAdmin,
+  payosStatus,
   coinAdmin,
   operations,
   message,
@@ -9785,42 +9783,68 @@ export const AdminPage: FC<{
         </form>
 
         <div style="margin-top:22px;border-top:1px solid var(--border);padding-top:16px;">
-          <strong>⚡ SePay — kích hoạt VIP tự động qua TPBank</strong>
+          <strong>⚡ payOS (KienlongBank) — kích hoạt VIP / nạp xu tự động</strong>
           <p class="muted" style="line-height:1.7;">
-            Webhook URL dán vào SePay (Tích hợp → Webhooks → Thêm webhook, loại <strong>Tiền vào</strong>,
-            bảo mật <strong>HMAC-SHA256</strong>):<br />
-            <code style="word-break:break-all;">/api/sepay/webhook</code> trên tên miền của trang này
-            (ví dụ https://thegioimoiomninovel.id.vn/api/sepay/webhook khi lên production).
-            Khách chuyển đúng số tiền + nội dung mã đơn OMNI… sẽ được kích hoạt VIP ngay.
+            Trạng thái: {payosStatus?.configured
+              ? <strong style="color:var(--accent);">🟢 Đã cấu hình đủ 3 khóa{payosStatus.clientIdMasked ? ` (Client ID ${payosStatus.clientIdMasked})` : ''}{payosStatus.source === 'env' ? ' qua biến môi trường PAYOS_*' : ''}</strong>
+              : <strong>🟠 Chưa cấu hình đủ khóa — thanh toán tự động chưa mở</strong>}
+            {payosStatus?.webhookConfirmedAt
+              ? <> · Webhook đã đăng ký với payOS lúc {String(payosStatus.webhookConfirmedAt).slice(0, 16).replace('T', ' ')}.</>
+              : <> · Webhook chưa đăng ký với payOS.</>}
+            <br />
+            Webhook URL của trang này: <code style="word-break:break-all;">/api/payos/webhook</code> trên tên miền hiện tại
+            (staging: https://omninovel-staging.thegioimoi.workers.dev/api/payos/webhook ·
+            production: https://thegioimoiomninovel.id.vn/api/payos/webhook).
+            Khách thanh toán qua trang payOS, tiền vào KienlongBank, VIP/xu tự kích hoạt ngay.
           </p>
           {user.role === 'super_admin' ? (
             <div class="card" style="padding:14px;margin-bottom:14px;">
-              <label class="muted" style="font-size:0.8rem;">Khóa bảo mật webhook (Secret Key) — chỉ quản trị tối cao thấy, dán vào SePay khi tạo webhook, không gửi qua chat</label>
-              <input class="input" readonly value={sepaySecret || ''} autocomplete="off" style="font-family:monospace;" />
-              {sepaySecretFromEnv ? (
-                <p class="muted" style="font-size:0.85rem;">Khóa đang đặt bằng biến môi trường SEPAY_WEBHOOK_SECRET trên Cloudflare.</p>
-              ) : (
-                <form action="/api/admin/sepay/rotate-secret" method="post" style="margin-top:10px;">
-                  <button type="submit" class="btn btn-sm">🔑 Tạo khóa mới (khóa cũ ngừng hoạt động ngay)</button>
-                </form>
-              )}
+              <p class="muted" style="margin-top:0;line-height:1.7;font-size:0.9rem;">
+                Lấy 3 khóa tại my.payos.vn → <strong>Kênh thanh toán</strong> → tạo kênh chọn ngân hàng chính
+                <strong> KienlongBank</strong> → màn hình thành công hiện Client ID, API Key, Checksum Key.
+                Dán vào đây (chỉ quản trị tối cao), không gửi khóa qua chat. Để trống ô nào là giữ nguyên khóa cũ của ô đó.
+                Khóa không bao giờ hiển thị lại dạng đầy đủ.
+              </p>
+              <form action="/api/admin/payos/settings" method="post" class="grid" style="gap:10px;">
+                <div class="grid grid-3" style="gap:10px;align-items:start;">
+                  <div>
+                    <label class="muted" style="font-size:0.8rem;">Client ID</label>
+                    <input class="input" name="client_id" type="password" autocomplete="off" placeholder={payosStatus?.configured ? '•••••• (đã lưu, để trống nếu không đổi)' : 'Dán Client ID'} style="font-family:monospace;" />
+                  </div>
+                  <div>
+                    <label class="muted" style="font-size:0.8rem;">API Key</label>
+                    <input class="input" name="api_key" type="password" autocomplete="off" placeholder={payosStatus?.configured ? '•••••• (đã lưu, để trống nếu không đổi)' : 'Dán API Key'} style="font-family:monospace;" />
+                  </div>
+                  <div>
+                    <label class="muted" style="font-size:0.8rem;">Checksum Key</label>
+                    <input class="input" name="checksum_key" type="password" autocomplete="off" placeholder={payosStatus?.configured ? '•••••• (đã lưu, để trống nếu không đổi)' : 'Dán Checksum Key'} style="font-family:monospace;" />
+                  </div>
+                </div>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                  <button type="submit" class="btn btn-primary">💾 Lưu khóa payOS</button>
+                </div>
+              </form>
+              <form action="/api/admin/payos/confirm-webhook" method="post" style="margin-top:10px;">
+                <button type="submit" class="btn btn-sm" disabled={!payosStatus?.configured}>🔗 Đăng ký webhook với payOS (kiểm tra kết nối)</button>
+                <span class="muted" style="font-size:0.85rem;margin-left:8px;">payOS sẽ gọi thử webhook của trang này; thành công là kết nối đúng khóa.</span>
+              </form>
             </div>
           ) : (
-            <p class="muted" style="font-size:0.88rem;">Khóa bảo mật webhook chỉ hiển thị cho quản trị tối cao.</p>
+            <p class="muted" style="font-size:0.88rem;">Cấu hình khóa payOS chỉ dành cho quản trị tối cao.</p>
           )}
-          <h4 style="margin:14px 0 8px;">Đơn VIP gần đây</h4>
-          {sepayAdmin && sepayAdmin.orders.length > 0 ? (
+          <h4 style="margin:14px 0 8px;">Đơn VIP / nạp xu gần đây</h4>
+          {payosAdmin && payosAdmin.orders.length > 0 ? (
             <div style="overflow-x:auto;">
               <table class="table" style="min-width:640px;">
-                <thead><tr><th>Mã đơn</th><th>Người dùng</th><th>Gói</th><th>Số tiền</th><th>Trạng thái</th><th>Tạo lúc</th></tr></thead>
+                <thead><tr><th>Mã đơn</th><th>Người dùng</th><th>Loại/Gói</th><th>Số tiền</th><th>Trạng thái</th><th>Tạo lúc</th></tr></thead>
                 <tbody>
-                  {sepayAdmin.orders.map((o) => (
+                  {payosAdmin.orders.map((o) => (
                     <tr>
-                      <td><code>{o.payment_code}</code></td>
+                      <td><code>{o.payment_code}</code>{o.payos_order_code ? <div class="muted" style="font-size:0.8rem;">payOS #{String(o.payos_order_code)}</div> : null}</td>
                       <td>{o.username || o.user_id}</td>
-                      <td>{o.plan_id}</td>
+                      <td>{o.order_type === 'coin' ? `Xu · ${o.plan_id}` : `VIP · ${o.plan_id}`}</td>
                       <td>{Number(o.amount_vnd).toLocaleString('vi-VN')}đ</td>
-                      <td>{o.status === 'paid' ? '✅ Đã thanh toán' : o.status === 'expired' ? '⌛ Hết hạn' : '⏳ Chờ chuyển khoản'}</td>
+                      <td>{o.status === 'paid' ? '✅ Đã thanh toán' : o.status === 'expired' ? '⌛ Hết hạn' : o.status === 'cancelled' ? '✖ Đã hủy' : '⏳ Chờ thanh toán'}</td>
                       <td>{String(o.created_at).slice(0, 16).replace('T', ' ')}</td>
                     </tr>
                   ))}
@@ -9828,34 +9852,34 @@ export const AdminPage: FC<{
               </table>
             </div>
           ) : (
-            <p class="muted">Chưa có đơn VIP nào.</p>
+            <p class="muted">Chưa có đơn nào.</p>
           )}
-          <h4 style="margin:16px 0 8px;">Giao dịch SePay gần đây</h4>
-          {sepayAdmin && sepayAdmin.transactions.length > 0 ? (
+          <h4 style="margin:16px 0 8px;">Giao dịch payOS gần đây</h4>
+          {payosAdmin && payosAdmin.transactions.length > 0 ? (
             <div style="overflow-x:auto;">
               <table class="table" style="min-width:760px;">
-                <thead><tr><th>#SePay</th><th>Nội dung</th><th>Số tiền</th><th>Trạng thái</th><th>Lý do</th><th>Kích hoạt thủ công</th></tr></thead>
+                <thead><tr><th>payOS orderCode</th><th>Nội dung</th><th>Số tiền</th><th>Trạng thái</th><th>Lý do</th><th>Kích hoạt thủ công</th></tr></thead>
                 <tbody>
-                  {sepayAdmin.transactions.map((tx) => (
+                  {payosAdmin.transactions.map((tx) => (
                     <tr>
-                      <td>{String(tx.sepay_id)}</td>
-                      <td style="max-width:260px;word-break:break-word;">{String(tx.content || '')}</td>
+                      <td>{String(tx.order_code)}</td>
+                      <td style="max-width:260px;word-break:break-word;">{String(tx.description || '')}</td>
                       <td>{Number(tx.amount_vnd || 0).toLocaleString('vi-VN')}đ</td>
                       <td>{tx.status === 'matched' ? '✅ Tự động khớp' : tx.status === 'manual_matched' ? '🛠 Admin kích hoạt' : '⚠ Chưa khớp'}</td>
                       <td>{String(tx.reason || '')}</td>
                       <td>
-                        {tx.status === 'unmatched' && String(tx.transfer_type).toLowerCase() === 'in' ? (
-                          <form action="/api/admin/sepay/manual-activate" method="post" style="display:flex;gap:6px;flex-wrap:wrap;">
-                            <input type="hidden" name="sepay_id" value={String(tx.sepay_id)} />
+                        {tx.status === 'unmatched' ? (
+                          <form action="/api/admin/payos/manual-activate" method="post" style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <input type="hidden" name="tx_key" value={String(tx.tx_key)} />
                             <select class="input" name="order_id" required style="min-width:200px;">
                               <option value="">— Chọn đơn đúng số tiền —</option>
-                              {(sepayAdmin?.openOrders || [])
+                              {(payosAdmin?.openOrders || [])
                                 .filter((o) => Number(o.amount_vnd) === Number(tx.amount_vnd))
                                 .map((o) => (
                                   <option value={o.id}>{o.payment_code} · {o.username || o.user_id} · {Number(o.amount_vnd).toLocaleString('vi-VN')}đ · {o.status}</option>
                                 ))}
                             </select>
-                            <button type="submit" class="btn btn-sm btn-primary">Kích hoạt VIP</button>
+                            <button type="submit" class="btn btn-sm btn-primary">Kích hoạt</button>
                           </form>
                         ) : (
                           <span class="muted">—</span>
@@ -9867,7 +9891,7 @@ export const AdminPage: FC<{
               </table>
             </div>
           ) : (
-            <p class="muted">Chưa nhận webhook SePay nào.</p>
+            <p class="muted">Chưa nhận webhook payOS nào.</p>
           )}
         </div>
       </div>

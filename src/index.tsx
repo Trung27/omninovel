@@ -164,7 +164,8 @@ import {
 import { syncStoryFts } from './lib/novel-service';
 import { getAdminDashboard, getAuthorAnalyticsPeriod, getChapterIntegrity, listAdminTable, listModerationQueue, listStudioStories, type AdminEntity } from './lib/admin-service';
 import { getVipPaymentConfig, listOriginalStories } from './lib/monetization-service';
-import { getSepayWebhookSecret, getVipEntitlement, listSepayAdminData } from './lib/sepay-service';
+import { getVipEntitlement } from './lib/sepay-service';
+import { getPayosStatus, listPayosAdminData } from './lib/payos-service';
 import {
   evaluateChapterAccess,
   getCoinBalance,
@@ -792,26 +793,28 @@ app.get('/truyen-goc', async (c) => {
 
 app.get('/vip', async (c) => {
   const user = c.get('user');
-  const [payment, unread, entitlement, coinBalance] = await Promise.all([
+  const [payment, unread, entitlement, coinBalance, payosStatus] = await Promise.all([
     getVipPaymentConfig(c.env),
     getUnreadNotificationCount(c.env.DB, user?.id),
     getVipEntitlement(c.env.DB, user?.id),
     getCoinBalance(c.env.DB, user?.id),
+    getPayosStatus(c.env),
   ]);
-  return c.html(<VipPage user={user} payment={payment} entitlement={entitlement} coinBalance={coinBalance} unreadNotifications={unread} />);
+  return c.html(<VipPage user={user} payment={payment} payosConfigured={payosStatus.configured} entitlement={entitlement} coinBalance={coinBalance} unreadNotifications={unread} />);
 });
 
 app.get('/xu', async (c) => {
   const user = c.get('user');
-  const [payment, unread, entitlement, balance, ledger] = await Promise.all([
+  const [payment, unread, entitlement, balance, ledger, payosStatus] = await Promise.all([
     getVipPaymentConfig(c.env),
     getUnreadNotificationCount(c.env.DB, user?.id),
     getVipEntitlement(c.env.DB, user?.id),
     getCoinBalance(c.env.DB, user?.id),
     user ? listCoinLedger(c.env.DB, user.id, 30) : Promise.resolve([]),
+    getPayosStatus(c.env),
   ]);
   return c.html(
-    <CoinPage user={user} payment={payment} balance={balance} ledger={ledger} entitlement={entitlement} unreadNotifications={unread} />
+    <CoinPage user={user} payment={payment} payosConfigured={payosStatus.configured} balance={balance} ledger={ledger} entitlement={entitlement} unreadNotifications={unread} />
   );
 });
 
@@ -2263,7 +2266,7 @@ app.get('/admin', async (c) => {
     return c.redirect('/auth?error=' + encodeURIComponent('Bạn cần đăng nhập bằng tài khoản Gmail có quyền Quản trị viên.'));
   }
 
-  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, sepayAdmin, sepaySecret, coinAdmin] =
+  const [uCount, sCount, cCount, vCount, whitelistRes, usersRes, flagsRes, tagsRes, storiesAdminRes, challenges, challengeEntries, allCollections, reportsRes, wfRes, auditRes, unread, viewStats, emailConfig, emailLogs, sentryConfig, errorLogs, clerkConfig, posthogConfig, analyticsLogs, upstashConfig, upstashMetrics, pineconeConfig, pineconeStats, shardingOverview, r2Overview, announcement, feedbackTickets, chatThreads, trollBoxSettings, vipSettings, payosAdmin, payosStatus, coinAdmin] =
     await Promise.all([
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>(),
       c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM stories').first<{ cnt: number }>(),
@@ -2325,9 +2328,9 @@ app.get('/admin', async (c) => {
       listAdminChatThreads(c.env.DB, 'all', 40),
       getTrollBoxSettings(c.env.DB),
       getVipPaymentConfig(c.env),
-      listSepayAdminData(c.env.DB),
-      // Webhook secret is only ever rendered for the supreme admin.
-      user.role === 'super_admin' ? getSepayWebhookSecret(c.env) : Promise.resolve(''),
+      listPayosAdminData(c.env.DB),
+      // Only masked payOS status reaches the page; keys never render back.
+      getPayosStatus(c.env),
       listCoinAdminData(c.env.DB),
     ]);
 
@@ -2417,9 +2420,8 @@ app.get('/admin', async (c) => {
       trollBoxSettings={trollBoxSettings}
       trollBoxDoBound={Boolean(c.env.TROLL_BOX_DO)}
       vipSettings={vipSettings}
-      sepayAdmin={sepayAdmin}
-      sepaySecret={sepaySecret}
-      sepaySecretFromEnv={Boolean(c.env.SEPAY_WEBHOOK_SECRET)}
+      payosAdmin={payosAdmin}
+      payosStatus={payosStatus}
       coinAdmin={coinAdmin}
       message={c.req.query('msg')}
       error={c.req.query('err') || c.req.query('error')}

@@ -93,16 +93,13 @@ test('dynamic QR URL carries TPBank, amount and payment code', () => {
   assert.ok(url.includes('des=OMNIABCD2345'));
 });
 
-test('dedup, auth and admin guards are wired in code', () => {
+test('dedup wiring remains; SePay webhook route retired for payOS', () => {
   const service = read('src/lib/sepay-service.ts');
   assert.match(service, /INSERT OR IGNORE INTO sepay_transactions/);
   assert.match(service, /status: 'duplicate'/);
-  assert.match(service, /sepay_transaction_id = \?/);
   const api = read('src/routes/api.ts');
-  assert.match(api, /apiRoutes\.post\('\/sepay\/webhook'/);
-  assert.match(api, /verifySepaySignature/);
-  assert.match(api, /\{ success: false, message: 'Unauthorized' \}, 401/);
-  assert.match(api, /user\.role !== 'super_admin'/);
+  assert.doesNotMatch(api, /\/sepay\/webhook/);
+  assert.match(api, /apiRoutes\.post\('\/payos\/webhook'/);
   const migration = read('migrations/0031_sepay_vip_auto.sql');
   assert.match(migration, /payment_code TEXT NOT NULL UNIQUE/);
   assert.match(migration, /sepay_id INTEGER PRIMARY KEY/);

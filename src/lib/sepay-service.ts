@@ -87,6 +87,9 @@ export interface VipOrderRow {
   order_type?: string; // 'vip' | 'coin'
   coin_package_id?: string | null;
   coins_amount?: number;
+  payos_order_code?: number | null;
+  payos_payment_link_id?: string | null;
+  payos_checkout_url?: string | null;
 }
 
 export type SepayMatchOutcome =
@@ -383,7 +386,7 @@ async function grantVip(db: D1Database, order: VipOrderRow, paidAt: Date): Promi
 }
 
 /** Fulfil a paid order exactly once (refs make every side effect idempotent). */
-async function fulfilPaidOrder(
+export async function fulfilPaidOrder(
   db: D1Database,
   order: VipOrderRow,
   paidAt: Date
