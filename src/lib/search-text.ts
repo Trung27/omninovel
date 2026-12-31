@@ -51,6 +51,9 @@ function tokenScore(token: string, normalizedField: string, weight: number): num
   if (!token || !normalizedField) return 0;
   const words = normalizedField.split(' ');
   if (words.some((word) => word === token)) return weight * 4;
+  // Short tokens ("la" folded from "La"/"là") must match a whole word:
+  // prefix/substring would match "làm", "lại", slug fragments, etc.
+  if (token.length <= 2) return 0;
   if (words.some((word) => word.startsWith(token))) return weight * 3;
   if (normalizedField.includes(token)) return weight * 2;
   if (
