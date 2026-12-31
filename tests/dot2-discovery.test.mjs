@@ -205,7 +205,9 @@ test('hotfix3: personalized grid cells are equal height with reason pinned to bo
   assert.match(layout, /\.reco-item \{ display: flex; flex-direction: column; height: 100%;/);
   assert.match(layout, /\.reco-item > \.story-card \{ flex: 1; \}/);
   assert.match(layout, /\.story-grid \{ grid-auto-rows: 1fr; \}/);
-  assert.match(layout, /\.story-card-badges \{[^}]*height: 58px; overflow: hidden;/);
+  // Badge row must never clip category badges behind a fixed height.
+  assert.match(layout, /\.story-card-badges \{[^}]*min-height: 58px; height: auto; overflow: visible;/);
+  assert.doesNotMatch(layout, /\.story-card-badges \{[^}]*height: 58px; overflow: hidden;/);
   assert.match(layout, /\.story-card-title \{[^}]*min-height: 2\.64em;/);
   assert.match(layout, /\.story-card-summary \{[^}]*min-height: 4\.65em;/);
 });

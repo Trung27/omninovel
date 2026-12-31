@@ -1701,7 +1701,10 @@ img.story-cover { display: block; }
 .story-card-body { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .story-card-badges {
   display: flex; gap: 6px; align-items: flex-start; align-content: flex-start; flex-wrap: wrap;
-  margin-bottom: 6px; height: 58px; overflow: hidden;
+  /* Never clip: primary + secondary category badges wrap past two rows on
+     desktop cards, and a fixed 58px height hid them entirely (present in
+     HTML, invisible on screen). min-height keeps rows roughly aligned. */
+  margin-bottom: 6px; min-height: 58px; height: auto; overflow: visible;
 }
 .story-card-badges .pill { line-height: 1.35; white-space: nowrap; }
 .story-card-title {

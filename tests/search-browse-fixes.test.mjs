@@ -231,3 +231,17 @@ test('filtered category badge wins a slot even when it is the 4th secondary', as
   );
   assert.equal((html.match(/>\s*Phụ · /g) || []).length, 3, 'still at most 3 secondary badges');
 });
+
+test('story card badge row never clips category badges (desktop + mobile)', () => {
+  // Visual tester: Phụ · Tiên Hiệp existed in HTML but was invisible on
+  // desktop — .story-card-badges was height:58px;overflow:hidden, slicing
+  // every badge past the second row (work-type/audience/rating fill row 1-2,
+  // primary+secondary categories land below the clip).
+  const layout = read('src/ui/layout.tsx');
+  const base = layout.match(/\.story-card-badges \{([^}]*)\}/);
+  assert.ok(base, 'base badge rule exists');
+  assert.match(base[1], /height: auto/);
+  assert.match(base[1], /overflow: visible/);
+  assert.doesNotMatch(base[1], /(^|[^-])height: \d+px/);
+  assert.doesNotMatch(layout, /\.story-card-badges \{[^}]*overflow: hidden/);
+});
