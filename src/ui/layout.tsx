@@ -3700,32 +3700,56 @@ function toggleOmniMobileDrawer() {
 })();
 
 // Global Offline Service Worker + open-tab freshness check.
-// Safari can keep a homepage tab alive/restored for hours (private tabs
-// included, where SW/storage may not persist), so freshness must not depend
-// on the service worker alone: when the user returns to an old public page
-// we probe the tiny no-store /api/build-version endpoint and self-refresh
-// once if a newer build exists or this render was degraded.
+// iPhone Safari/PWA can keep a tab alive or restored for hours (private
+// tabs included, where SW/storage may not persist), so freshness must not
+// depend on the service worker alone. Every HTML page (home, browse,
+// ranking, originals, story detail, reader, account, studio, admin)
+// probes the tiny no-store /api/build-version endpoint immediately on
+// load and on every return (pageshow / visibilitychange / focus), with
+// no age wait. A newer build self-refreshes once, preserving scroll;
+// while the user is busy (TTS playing/paused, typing, a settings panel
+// open, unsaved form work) it shows an update banner instead and applies
+// the update on tap or once the busy state clears.
 var omniSwRegistration = null;
 var omniFreshness = (function() {
-  var MAX_AGE_MS = 120000;
   var GUARD_MS = 60000;
-  var PATHS = { '/': 1, '/browse': 1, '/ranking': 1 };
+  var THROTTLE_MS = 4000;
   var hiddenAt = 0;
   var checking = false;
   var lastCheckAt = 0;
-  var formDirtyAt = 0;
+  var dirtyForms = 0;
+  var pendingTarget = '';
+  var dismissedTarget = '';
   var memoryGuard = { at: 0, target: '' };
 
   function meta(name) {
     var el = document.querySelector('meta[name="' + name + '"]');
     return el ? (el.getAttribute('content') || '') : '';
   }
-  function interacting() {
-    if (formDirtyAt && Date.now() - formDirtyAt < 60000) return true;
+  function eligible() {
+    var p = window.location.pathname || '/';
+    return p.indexOf('/api/') !== 0 && p !== '/offline' && p !== '/sw.js';
+  }
+  function busy() {
+    if (dirtyForms > 0) return true;
     var el = document.activeElement;
-    if (!el) return false;
-    var tag = (el.tagName || '').toLowerCase();
-    return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable === true;
+    if (el) {
+      var tag = (el.tagName || '').toLowerCase();
+      if (tag === 'textarea' || tag === 'select' || el.isContentEditable === true) return true;
+      if (tag === 'input') {
+        var type = (el.getAttribute && el.getAttribute('type')) || 'text';
+        if (type !== 'checkbox' && type !== 'radio' && type !== 'range' && type !== 'button' && type !== 'submit') return true;
+      }
+    }
+    if (document.body && document.body.classList && document.body.classList.contains('reader-tool-panel-open')) return true;
+    if (document.querySelector('.reader-tool-panel.open, dialog[open]')) return true;
+    // TTS dock visible = playing or paused mid-chapter; never yank audio.
+    if (document.querySelector('.tts-floating-bar.visible')) return true;
+    var audios = document.querySelectorAll ? document.querySelectorAll('audio') : [];
+    for (var i = 0; i < audios.length; i++) {
+      if (audios[i] && !audios[i].paused && !audios[i].ended) return true;
+    }
+    return false;
   }
   function readGuard() {
     try {
@@ -3738,49 +3762,145 @@ var omniFreshness = (function() {
     memoryGuard = { at: Date.now(), target: target || '' };
     try { sessionStorage.setItem('omni_freshness_reload', JSON.stringify(memoryGuard)); } catch (e) {}
   }
-  function reloadOnce(target) {
+  function saveScroll() {
+    try {
+      sessionStorage.setItem('omni_freshness_scroll', JSON.stringify({
+        path: window.location.pathname,
+        y: window.scrollY || window.pageYOffset || 0,
+        at: Date.now()
+      }));
+    } catch (e) {}
+  }
+  function restoreScroll() {
+    try {
+      var raw = sessionStorage.getItem('omni_freshness_scroll');
+      if (!raw) return;
+      sessionStorage.removeItem('omni_freshness_scroll');
+      var saved = JSON.parse(raw);
+      if (!saved || saved.path !== window.location.pathname) return;
+      if (!saved.at || Date.now() - saved.at > 120000) return;
+      if (saved.y > 0 && window.scrollTo) {
+        var y = saved.y;
+        if (window.requestAnimationFrame) window.requestAnimationFrame(function() { window.scrollTo(0, y); });
+        else window.scrollTo(0, y);
+      }
+    } catch (e) {}
+  }
+  function reloadOnce(target, force) {
     var guard = readGuard();
-    if (guard.at && Date.now() - guard.at < GUARD_MS && guard.target === (target || '')) return;
+    // One automatic reload per guard window, whatever triggered it:
+    // a deploy fires both the version check and SW controllerchange.
+    if (!force && guard.at && Date.now() - guard.at < GUARD_MS) return false;
     writeGuard(target || '');
+    saveScroll();
     try {
       var url = new URL(window.location.href);
-      url.searchParams.set('__home_refresh', String(Date.now()));
+      url.searchParams.set('__omni_refresh', String(Date.now()));
       window.location.replace(url.pathname + url.search + url.hash);
     } catch (e) { window.location.reload(); }
+    return true;
+  }
+  function hideBanner() {
+    var banner = document.getElementById('omni-update-banner');
+    if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+  }
+  function showBanner(target) {
+    if (dismissedTarget && dismissedTarget === target) return;
+    hideBanner();
+    if (!document.body || !document.createElement) return;
+    var dock = document.querySelector('.tts-floating-bar.visible');
+    var banner = document.createElement('div');
+    banner.id = 'omni-update-banner';
+    banner.setAttribute('role', 'status');
+    banner.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);z-index:9999;' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + ' + (dock ? '176px' : '88px') + ');' +
+      'width:max-content;max-width:calc(100vw - 24px);display:flex;align-items:center;gap:10px;white-space:nowrap;' +
+      'padding:10px 12px;border-radius:999px;border:1px solid rgba(45,212,191,.55);' +
+      'background:rgba(5,10,24,.94);color:#e8f6ff;font-size:14px;line-height:1.35;' +
+      'box-shadow:0 10px 32px rgba(0,0,0,.45);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)';
+    var text = document.createElement('span');
+    text.textContent = 'Có bản mới';
+    text.style.cssText = 'flex:0 0 auto;white-space:nowrap;font-weight:600';
+    var updateBtn = document.createElement('button');
+    updateBtn.type = 'button';
+    updateBtn.textContent = 'Bấm để cập nhật';
+    updateBtn.style.cssText = 'flex:0 0 auto;width:auto;height:auto;min-height:44px;padding:0 16px;border:0;border-radius:999px;cursor:pointer;white-space:nowrap;' +
+      'font-weight:700;color:#04121f;background:linear-gradient(90deg,#22d3ee,#a78bfa)';
+    updateBtn.addEventListener('click', function() { reloadOnce(target, true); });
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', 'Để sau');
+    closeBtn.style.cssText = 'flex:0 0 auto;width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:999px;cursor:pointer;' +
+      'background:transparent;color:#bfe9ff;font-size:20px';
+    closeBtn.addEventListener('click', function() {
+      dismissedTarget = target;
+      hideBanner();
+    });
+    banner.appendChild(text);
+    banner.appendChild(updateBtn);
+    banner.appendChild(closeBtn);
+    document.body.appendChild(banner);
+  }
+  function handleUpdate(target) {
+    pendingTarget = target || pendingTarget || 'new-build';
+    if (busy()) { showBanner(pendingTarget); return; }
+    var guard = readGuard();
+    if (guard.at && Date.now() - guard.at < GUARD_MS) return; // just refreshed
+    reloadOnce(pendingTarget);
+  }
+  function updateSw() {
+    if (omniSwRegistration && omniSwRegistration.update) {
+      omniSwRegistration.update().catch(function() {});
+    }
   }
   function check(reason) {
     try {
-      if (!PATHS[window.location.pathname]) return;
+      if (!eligible()) return;
       if (document.visibilityState && document.visibilityState !== 'visible') return;
+      updateSw();
       var now = Date.now();
-      if (checking || now - lastCheckAt < 15000) return;
-      var renderedAt = Number(meta('omni-rendered-at') || 0);
-      var degraded = Boolean(document.querySelector('[data-home-degraded="1"]'));
-      var hiddenFor = hiddenAt ? now - hiddenAt : 0;
-      var stale = degraded || !renderedAt || now - renderedAt > MAX_AGE_MS || hiddenFor > MAX_AGE_MS;
-      if (!stale) return;
-      if (interacting()) return;
+      if (checking || now - lastCheckAt < THROTTLE_MS) return;
       checking = true;
       lastCheckAt = now;
-      if (omniSwRegistration && omniSwRegistration.update) {
-        omniSwRegistration.update().catch(function() {});
-      }
       var pageVersion = meta('omni-build-version');
+      var degraded = Boolean(document.querySelector('[data-home-degraded="1"]'));
       fetch('/api/build-version?t=' + now, { cache: 'no-store', credentials: 'omit' })
         .then(function(res) { return res.ok ? res.json() : null; })
         .then(function(data) {
           checking = false;
-          if (interacting()) return;
           var serverVersion = data && data.version ? String(data.version) : '';
-          if (degraded) { reloadOnce(serverVersion); return; }
-          if (serverVersion && serverVersion !== pageVersion) reloadOnce(serverVersion);
+          if (degraded || (serverVersion && serverVersion !== pageVersion)) {
+            handleUpdate(serverVersion || 'degraded');
+          }
         })
         .catch(function() { checking = false; });
     } catch (e) { checking = false; }
   }
-  document.addEventListener('input', function(event) {
+  function isSearchField(el) {
+    if (!el) return false;
+    var name = (el.getAttribute && el.getAttribute('name')) || '';
+    if (name === 'q' || name === 'keyword') return true;
+    var form = el.form;
+    var action = form && form.getAttribute ? (form.getAttribute('action') || '') : '';
+    return action.indexOf('/browse') !== -1;
+  }
+  function markDirty(event) {
     var el = event.target;
-    if (el && el.form) formDirtyAt = Date.now();
+    if (!el || !el.form || isSearchField(el)) return;
+    if (!el.form.__omniFreshnessDirty) {
+      el.form.__omniFreshnessDirty = true;
+      dirtyForms += 1;
+    }
+  }
+  document.addEventListener('input', markDirty, true);
+  document.addEventListener('change', markDirty, true);
+  document.addEventListener('submit', function(event) {
+    var form = event.target;
+    if (form && form.__omniFreshnessDirty) {
+      form.__omniFreshnessDirty = false;
+      dirtyForms = Math.max(0, dirtyForms - 1);
+    }
   }, true);
   document.addEventListener('visibilitychange', function() {
     if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
@@ -3791,29 +3911,37 @@ var omniFreshness = (function() {
   window.addEventListener('pageshow', function(event) {
     try {
       var params = new URLSearchParams(window.location.search);
-      if (params.has('__home_refresh')) {
+      if (params.has('__omni_refresh') || params.has('__home_refresh')) {
+        params.delete('__omni_refresh');
         params.delete('__home_refresh');
         var clean = window.location.pathname + (params.toString() ? '?' + params.toString() : '') + window.location.hash;
         window.history.replaceState(null, '', clean);
       }
     } catch (e) {}
+    restoreScroll();
     // Not only bfcache (event.persisted): Safari tab restore may fire a
     // plain pageshow, and private-tab storage may not persist at all.
     check(event && event.persisted ? 'bfcache' : 'pageshow');
   });
-  return { check: check, reloadOnce: reloadOnce };
+  // Pending update applies itself once TTS stops / panel closes / form is
+  // submitted, without waiting for the next tab return.
+  if (window.setInterval) {
+    window.setInterval(function() {
+      if (!pendingTarget || dismissedTarget === pendingTarget) return;
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (!busy()) reloadOnce(pendingTarget);
+    }, 4000);
+  }
+  restoreScroll();
+  return { check: check, reloadOnce: reloadOnce, handleUpdate: handleUpdate, busy: busy };
 })();
 if ('serviceWorker' in navigator) {
   var hadSwController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', function() {
-    if (!hadSwController || window.location.pathname !== '/') return;
-    try {
-      if (sessionStorage.getItem('omni_sw_reloaded_v5')) return;
-      sessionStorage.setItem('omni_sw_reloaded_v5', '1');
-    } catch (e) { /* private mode: fall through to guarded reload */ }
-    omniFreshness.reloadOnce('sw-controller');
+    if (!hadSwController) return;
+    omniFreshness.handleUpdate('sw-controller');
   });
-  window.addEventListener('load', function() {
+  var omniRegisterSw = function() {
     navigator.serviceWorker.register('/sw.js').then(function(reg) {
       omniSwRegistration = reg;
       if (reg.waiting && navigator.serviceWorker.controller) {
@@ -3831,9 +3959,12 @@ if ('serviceWorker' in navigator) {
       if (reg.update) reg.update().catch(function() {});
       omniFreshness.check('load');
     }).catch(function() { omniFreshness.check('load-no-sw'); });
-  });
+  };
+  if (document.readyState === 'loading') window.addEventListener('load', omniRegisterSw);
+  else omniRegisterSw();
 } else {
   window.addEventListener('load', function() { omniFreshness.check('load-no-sw'); });
+  omniFreshness.check('immediate-no-sw');
 }
 try {
   var storyMatch = window.location.pathname.match(/^\\/story\\/([^/]+)/);

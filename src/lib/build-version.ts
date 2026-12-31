@@ -1,31 +1,49 @@
 // Bump on every production deploy that changes public-page HTML/behaviour.
-// Open tabs compare this against /api/build-version when the user returns to
-// them (pageshow / visibilitychange / focus) and self-refresh once when it
-// differs, so a long-lived Safari tab never stays on an old homepage.
-export const BUILD_VERSION = '20261231.5-header-larger';
+// Every open tab compares this against /api/build-version on load and when
+// the user returns to it (pageshow / visibilitychange / focus). A mismatch
+// self-refreshes once, or shows an update banner while the user is busy
+// (TTS playing, typing, a settings panel open, unsaved studio/admin work),
+// so a long-lived iPhone Safari/PWA tab never stays on an old build.
+export const BUILD_VERSION = '20261231.6-iphone-freshness';
 
 export const PAGE_FRESHNESS_MAX_AGE_MS = 120_000;
 export const PAGE_FRESHNESS_RELOAD_GUARD_MS = 60_000;
 
-const FRESHNESS_PATHS = new Set(['/', '/browse', '/ranking']);
+// Freshness applies to every HTML page the layout renders: public pages
+// (home, browse, ranking, originals, story detail, reader), account pages,
+// and studio/admin (banner-only while work is unsaved). Only machine
+// endpoints and the offline fallback page are excluded.
+const FRESHNESS_EXCLUDED = /^\/(api\/|offline$|sw\.js$|robots\.txt$|sitemap)/;
 
 export function isFreshnessPath(pathname: string): boolean {
-  return FRESHNESS_PATHS.has(pathname);
+  return typeof pathname === 'string' && pathname.startsWith('/') && !FRESHNESS_EXCLUDED.test(pathname);
 }
 
 export function shouldCheckFreshness(input: {
   pathname: string;
-  renderedAt: number;
-  now: number;
+  renderedAt?: number;
+  now?: number;
   degraded?: boolean;
   hiddenForMs?: number;
 }): boolean {
-  if (!isFreshnessPath(input.pathname)) return false;
-  if (input.degraded) return true;
-  if (!input.renderedAt) return true;
-  if (input.now - input.renderedAt > PAGE_FRESHNESS_MAX_AGE_MS) return true;
-  if ((input.hiddenForMs || 0) > PAGE_FRESHNESS_MAX_AGE_MS) return true;
-  return false;
+  // No age gate: check immediately on load and on every return to the tab.
+  // The client throttles bursts, so a deploy is picked up right away
+  // instead of after the old 2-minute wait.
+  return isFreshnessPath(input.pathname);
+}
+
+export type FreshnessAction = 'none' | 'reload' | 'banner';
+
+export function freshnessAction(input: {
+  pageVersion: string;
+  serverVersion: string;
+  degraded?: boolean;
+  busy?: boolean;
+}): FreshnessAction {
+  const stale = Boolean(input.degraded) ||
+    (Boolean(input.serverVersion) && input.pageVersion !== input.serverVersion);
+  if (!stale) return 'none';
+  return input.busy ? 'banner' : 'reload';
 }
 
 export function shouldReloadForVersion(input: {
@@ -34,10 +52,12 @@ export function shouldReloadForVersion(input: {
   degraded?: boolean;
   interacting?: boolean;
 }): boolean {
-  if (input.interacting) return false;
-  if (input.degraded) return true;
-  if (!input.serverVersion) return false;
-  return input.pageVersion !== input.serverVersion;
+  return freshnessAction({
+    pageVersion: input.pageVersion,
+    serverVersion: input.serverVersion,
+    degraded: input.degraded,
+    busy: input.interacting,
+  }) === 'reload';
 }
 
 export function isReloadLoopGuarded(input: {

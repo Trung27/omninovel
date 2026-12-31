@@ -283,6 +283,7 @@ app.use('*', async (c, next) => {
       !getCookie(c, 'omninovel_session') &&
       !getCookie(c, '__session') &&
       !c.req.query('__home_refresh') &&
+      !c.req.query('__omni_refresh') &&
       !c.req.query('msg') &&
       !c.req.query('err') &&
       !c.req.query('gate_err')
@@ -291,7 +292,9 @@ app.use('*', async (c, next) => {
       if (cache) {
         const ageOk = getCookie(c, 'omninovel_age_ok') === '1' ? '1' : '0';
         const urlObj = new URL(c.req.url);
-        urlObj.searchParams.set('__guest_edge_v10', ageOk);
+        // Build-versioned key: a new deploy never replays the previous
+        // build's HTML from the guest edge cache.
+        urlObj.searchParams.set('__guest_edge_v11', ageOk + '-' + BUILD_VERSION);
         const cacheKey = new Request(urlObj.toString(), { method: 'GET' });
 
         let cached = await cache.match(cacheKey).catch(() => undefined);
@@ -545,14 +548,13 @@ app.get('/favicon.svg', () =>
 // /favicon.ico và /favicon-{48,96,192}.png là file thật trong public/ (assets binding phục vụ).
 
 const OFFLINE_SW_JS = `
-// v5 (2026-12-30): iPhone showed an old 2-story homepage until manual
-// reload. The v4 runtime cache kept navigation HTML forever and replayed
-// it on any transient fetch failure. v5 is network-first with one retry,
-// stores navigation HTML only as a short-lived offline fallback, never
-// stores degraded/no-store renders, and purges every older cache.
-const SHELL_CACHE = 'omninovel-shell-v5';
-const RUNTIME_CACHE = 'omninovel-runtime-v5';
-const PERSONAL_CACHE = 'omninovel-personal-v5';
+// v6 (2026-12-31): iPhone still opened on an old build until manual
+// reload. Navigation stays network-first with one retry and a short-lived
+// offline fallback only; /sw.js and /api/build-version are never cached,
+// and every page probes the build version on load/return (see layout).
+const SHELL_CACHE = 'omninovel-shell-v6';
+const RUNTIME_CACHE = 'omninovel-runtime-v6';
+const PERSONAL_CACHE = 'omninovel-personal-v6';
 const NAV_FALLBACK_MAX_AGE_MS = 60 * 60 * 1000;
 const SHELL_URLS = ['/offline', '/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 const PRIVATE_PREFIXES = ['/api/', '/admin', '/settings', '/studio', '/convert-studio', '/library', '/notifications', '/profile', '/auth', '/feedback/tickets'];
@@ -644,6 +646,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // Update machinery must always hit the network.
+  if (url.pathname === '/sw.js' || url.pathname === '/api/build-version') return;
   if (PRIVATE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return;
 
   if (req.mode === 'navigate') {
@@ -695,7 +699,8 @@ app.get('/sw.js', () =>
   new Response(OFFLINE_SW_JS, {
     headers: {
       'Content-Type': 'application/javascript; charset=utf-8',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-store, max-age=0',
+      'CDN-Cache-Control': 'no-store',
       'Service-Worker-Allowed': '/',
     },
   })

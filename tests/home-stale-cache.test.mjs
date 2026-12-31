@@ -88,7 +88,7 @@ test('getOrSetOmniCache never stores or serves a degraded payload', async () => 
 
 test('guest edge cache: v10 key, degraded/no-store never stored or replayed', () => {
   const src = read('src/index.tsx');
-  assert.match(src, /__guest_edge_v10/);
+  assert.match(src, /__guest_edge_v11/);
   assert.ok(!src.includes('__guest_edge_v8'));
   assert.match(src, /x-omni-home-degraded/);
   assert.match(src, /!resCacheControl\.includes\('no-store'\)/);
@@ -108,11 +108,11 @@ test('home route: tracked blocks, shouldCache guards, degraded no-store', () => 
   assert.match(src, /degraded=\{homeDegraded\}/);
 });
 
-test('service worker v5: network-first, retry, expiring fallback, purge old', () => {
+test('service worker v6: network-first, retry, expiring fallback, purge old', () => {
   const src = read('src/index.tsx');
-  assert.match(src, /omninovel-shell-v5/);
-  assert.match(src, /omninovel-runtime-v5/);
-  assert.match(src, /omninovel-personal-v5/);
+  assert.match(src, /omninovel-shell-v6/);
+  assert.match(src, /omninovel-runtime-v6/);
+  assert.match(src, /omninovel-personal-v6/);
   assert.ok(!src.includes('omninovel-runtime-v4'));
   assert.match(src, /fetch\(req, \{ cache: 'no-store' \}\)/);
   assert.match(src, /attempt < 2/);

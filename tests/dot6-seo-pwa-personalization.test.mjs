@@ -185,7 +185,7 @@ test('PWA manifest/SW rules, logout purge and guest cache safety are wired', () 
   const index = read('src/index.tsx');
   const layout = read('src/ui/layout.tsx');
   assert.match(index, /manifest\.webmanifest/);
-  assert.match(index, /omninovel-shell-v5/);
+  assert.match(index, /omninovel-shell-v6/);
   assert.match(index, /PRIVATE_PREFIXES/);
   assert.match(index, /PURGE_PERSONAL/);
   assert.match(index, /x-omni-offline-cacheable/);
