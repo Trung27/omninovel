@@ -235,6 +235,13 @@ export const HomeAdminAvatarChatWidget: FC<{
           overflow: hidden;
         }
         .admin-chat-window.open { display: flex; }
+        /* Tester 22:56: when the fixed chat pill would sit on top of the
+           Đề Cử carousel arrows, park the dock on the left instead. */
+        .admin-chat-dock.omni-chat-avoid-carousel {
+          right: auto;
+          left: max(10px, env(safe-area-inset-left, 10px));
+          align-items: flex-start;
+        }
         .admin-chat-msgs {
           flex: 1;
           min-height: 0;
@@ -438,6 +445,29 @@ export const HomeAdminAvatarChatWidget: FC<{
   var curThreadKey = '';
   var chatOpen = false;
   var pollTimer = null;
+
+  // Keep the floating chat pill off the featured-carousel arrows: while
+  // their rects overlap, move the dock to the left edge; restore after.
+  var avoidRaf = 0;
+  function syncChatAvoidCarousel() {
+    avoidRaf = 0;
+    var dock = document.getElementById('admin-chat-dock');
+    var bar = dock ? dock.querySelector('.admin-avt-bar') : null;
+    var controls = document.querySelector('#featured-carousel .carousel-controls');
+    if (!dock || !bar || !controls) return;
+    var wasAvoiding = dock.classList.contains('omni-chat-avoid-carousel');
+    if (wasAvoiding) dock.classList.remove('omni-chat-avoid-carousel');
+    var b = bar.getBoundingClientRect();
+    var c = controls.getBoundingClientRect();
+    var overlap = b.left < c.right + 8 && b.right > c.left - 8 && b.top < c.bottom + 8 && b.bottom > c.top - 8;
+    if (overlap) dock.classList.add('omni-chat-avoid-carousel');
+  }
+  function queueChatAvoidCarousel() {
+    if (!avoidRaf) avoidRaf = requestAnimationFrame(syncChatAvoidCarousel);
+  }
+  window.addEventListener('scroll', queueChatAvoidCarousel, { passive: true });
+  window.addEventListener('resize', queueChatAvoidCarousel);
+  queueChatAvoidCarousel();
 
   function escChat(s) {
     return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');

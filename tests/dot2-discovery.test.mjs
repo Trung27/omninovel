@@ -134,7 +134,7 @@ test('StoryCard standardizes cover, placeholder, creator, updated time and zero 
   assert.match(card, /story-cover-placeholder/);
   assert.match(card, /story-cover-placeholder-title/);
   assert.match(card, /alt=\{`Bìa truyện \$\{story\.title\}`\}/);
-  assert.match(card, /coverImageAttrs\(story\.cover_url, priority\)/);
+  assert.match(card, /coverImageAttrs\(story\.cover_url, priority, eagerCover\)/);
   assert.match(card, /formatStoryCreatorLineVi\(story\)/);
   assert.match(card, /formatRelativeTimeVi/);
   assert.match(card, /story\.views > 0/);

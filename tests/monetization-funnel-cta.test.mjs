@@ -28,7 +28,7 @@ test('guest /xu shows all four coin packages plus login and register CTAs', () =
 test('exclusive original story page leads to chapter 1 and VIP early access', () => {
   const pages = read('src/ui/pages.tsx');
   assert.match(pages, /Truyện gốc độc quyền của Thế Giới Mới/);
-  assert.match(pages, /Đọc chương \{firstChapterNum\}/);
+  assert.match(pages, /Đọc từ Chương \$\{firstChapterNum\}/); // single chapter-1 CTA (tester 22:56 dedupe)
   assert.match(pages, /utm_medium=story&utm_campaign=vip-doc-som-/);
   assert.match(pages, /VIP đọc sớm từ 29\.000đ/);
 });

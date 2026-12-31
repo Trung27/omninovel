@@ -3238,6 +3238,11 @@ img.story-cover {
 body { display: flex; flex-direction: column; }
 body > main { flex: 1 0 auto; width: 100%; }
 body:has(.omni-install-pill.show) { padding-bottom: calc(150px + env(safe-area-inset-bottom, 0px)); scroll-padding-bottom: 150px; }
+/* Tester 22:56: /browse filter columns were fixed 4-across, clipping
+   placeholder/dropdown text. Wrap by real width (>=250px columns). */
+.browse-filter-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
+.browse-filter-grid > div { min-width: 0; }
+.browse-filter-grid .input, .browse-filter-grid select { width: 100%; min-width: 0; text-overflow: ellipsis; }
 body:has(.toc-drawer.open) .omni-install-pill, body:has(.p-drawer.open) .omni-install-pill,
 body:has(.toc-drawer.open) .admin-chat-dock, body:has(.p-drawer.open) .admin-chat-dock { display: none !important; }
 select.input, .input select, select { min-height: 44px; line-height: 1.45; padding-right: 32px; }

@@ -199,7 +199,7 @@ function storyCoverHue(story: StoryRow): number {
   return hash % 360;
 }
 
-export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean; highlightCategorySlug?: string }> = ({ story, aiMatched = false, priority = false, highlightCategorySlug = '' }) => {
+export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean; eagerCover?: boolean; highlightCategorySlug?: string }> = ({ story, aiMatched = false, priority = false, eagerCover = false, highlightCategorySlug = '' }) => {
   const secondaryCategories = String(story.secondary_categories || '')
     .split('|')
     .map((pair) => {
@@ -220,7 +220,7 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
     <article class="card card-hover story-card">
       <a href={`/story/${story.slug}`} class="story-cover-wrap" aria-label={`Đọc ${story.title}`}>
         {story.cover_url ? (
-          <img {...coverImageAttrs(story.cover_url, priority)!} alt={`Bìa truyện ${story.title}`} class="story-cover" />
+          <img {...coverImageAttrs(story.cover_url, priority, eagerCover)!} alt={`Bìa truyện ${story.title}`} class="story-cover" />
         ) : (
           <div class="story-cover story-cover-placeholder" style={`--cover-hue:${storyCoverHue(story)};`}>
             <span class="story-cover-placeholder-title">{story.title}</span>
@@ -1697,7 +1697,7 @@ export const BrowsePage: FC<{
           class="input"
           name="keyword"
           value={filters.q || ''}
-          placeholder="Tên truyện, tác giả gốc, người đăng… (gõ không dấu cũng được)"
+          placeholder="Tên truyện, tác giả… (không dấu được)"
         />
       </div>
       <div>
@@ -1753,7 +1753,7 @@ export const BrowsePage: FC<{
       <div>
         <label class="muted">Loại tác phẩm</label>
         <select name="work_type">
-          <option value="all" selected={!filters.workType || filters.workType === 'all'}>Tất cả (Sáng tác + Dịch + Convert)</option>
+          <option value="all" selected={!filters.workType || filters.workType === 'all'}>Tất cả loại tác phẩm</option>
           <option value="original" selected={filters.workType === 'original'}>✍ Truyện Sáng tác</option>
           <option value="translated" selected={filters.workType === 'translated'}>📖 Truyện Dịch</option>
           <option value="convert" selected={filters.workType === 'convert'}>🔄 Truyện Chuyển Ngữ</option>
@@ -1763,7 +1763,7 @@ export const BrowsePage: FC<{
         <label class="muted">Độ tuổi</label>
         <select name="rating">
           <option value="">Tất cả</option>
-          <option value="G" selected={filters.rating === 'G'}>Phổ thông (Mọi lứa tuổi)</option>
+          <option value="G" selected={filters.rating === 'G'}>Phổ thông (mọi tuổi)</option>
           <option value="T" selected={filters.rating === 'T'}>13+ Thiếu niên</option>
           <option value="M" selected={filters.rating === 'M'}>16+ Trưởng thành</option>
           <option value="E" selected={filters.rating === 'E'}>18+ Nhạy cảm</option>
@@ -1779,7 +1779,7 @@ export const BrowsePage: FC<{
           )}
           <option value="updated" selected={filters.sort === 'updated'}>Mới cập nhật</option>
           <option value="recommended" selected={filters.sort === 'recommended'}>
-            {user && isAdminRole(user.role) ? '✨ Đề xuất chất lượng (Lượt đọc + Giờ đọc + Chữ)' : '✨ Đề xuất chất lượng'}
+            '✨ Đề xuất chất lượng'
           </option>
           <option value="views" selected={filters.sort === 'views'}>Lượt đọc cao nhất</option>
           <option value="nominations" selected={filters.sort === 'nominations'}>🎫 Phiếu đề cử nhiều nhất</option>
@@ -1853,7 +1853,7 @@ export const BrowsePage: FC<{
             type="search"
             id="browse-tag-filter"
             class="input"
-            placeholder="🔍 Tìm nhanh tên thẻ (ví dụ: Hệ Thống, Trọng Sinh, Sảng Văn...)..."
+            placeholder="🔍 Tìm thẻ: Hệ Thống, Trọng Sinh…"
             oninput="var norm=function(x){return String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();};var q=norm(this.value.trim());document.querySelectorAll('#browse-tags-list a').forEach(function(a){a.style.display=(!q||norm(a.getAttribute('data-t')||'').indexOf(q)!==-1)?'':'none';});"
             style="margin-bottom:10px;max-width:420px;height:38px;"
           />
@@ -1896,8 +1896,8 @@ export const BrowsePage: FC<{
     ) : (
       <>
         <div class="grid grid-2 story-grid">
-          {stories.map((s) => (
-            <StoryCard story={s} highlightCategorySlug={filters.category || ''} />
+          {stories.map((s, i) => (
+            <StoryCard story={s} highlightCategorySlug={filters.category || ''} priority={i < 4} eagerCover />
           ))}
         </div>
         {totalPages > 1 && (
@@ -1943,7 +1943,7 @@ export const BrowsePage: FC<{
         </p>
         <div class="grid grid-2 story-grid">
           {semanticStories.map((s) => (
-            <StoryCard story={s} aiMatched />
+            <StoryCard story={s} aiMatched eagerCover />
           ))}
         </div>
       </section>
@@ -2688,7 +2688,19 @@ export const StoryDetailPage: FC<{
           <p class="detail-summary" style="margin:0 0 14px;white-space:pre-line;">{story.summary}</p>
 
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;">
-            {tags.map((t) => (
+            {tags
+              .filter((t) => {
+                const catSlugs = new Set([
+                  ...(storyCategories || []).map((c) => c.slug),
+                  ...(story.category_slug ? [story.category_slug] : []),
+                ]);
+                const catNames = new Set([
+                  ...(storyCategories || []).map((c) => c.name),
+                  ...(story.category_name ? [story.category_name] : []),
+                ]);
+                return !catSlugs.has(t.slug) && !catNames.has(t.name);
+              })
+              .map((t) => (
               <a href={`/browse?tag=${t.slug}`} class={`pill pill-${t.tag_type}`}>
                 {formatTagTypeVi(t.tag_type)}: {t.name}
               </a>
@@ -2709,11 +2721,6 @@ export const StoryDetailPage: FC<{
                 </span>
               </p>
               <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
-                {totalChapters > 0 && (
-                  <a href={`/story/${story.slug}/chapter/${firstChapterNum}`} class="btn btn-primary btn-sm">
-                    Đọc chương {firstChapterNum}
-                  </a>
-                )}
                 <a
                   href={`/vip?utm_source=web&utm_medium=story&utm_campaign=vip-doc-som-${story.slug}`}
                   class="btn btn-sm"

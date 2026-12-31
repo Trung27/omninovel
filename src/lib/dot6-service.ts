@@ -125,7 +125,7 @@ export function storyJsonLd(env: Env | undefined, story: StoryRow, tags: Array<{
     contributor: story.author_name
       ? { '@type': 'Person', name: story.author_name, url: story.author_username ? absoluteUrl(env, `/u/${story.author_username}`) : undefined }
       : undefined,
-    genre: [story.category_name, ...tags.map((t) => t.name)].filter(Boolean),
+    genre: [...new Set([story.category_name, ...tags.map((t) => t.name)].filter(Boolean) as string[])],
     numberOfPages: undefined,
     isAccessibleForFree: true,
     aggregateRating:
@@ -746,7 +746,7 @@ export async function resyncFtsBatch(
   }
 }
 
-export function coverImageAttrs(url: string | null | undefined, priority = false) {
+export function coverImageAttrs(url: string | null | undefined, priority = false, eager = false) {
   if (!url) return null;
   const isCloudflareResized = url.includes('/cdn-cgi/image/');
   return {
@@ -757,8 +757,8 @@ export function coverImageAttrs(url: string | null | undefined, priority = false
     sizes: '(max-width: 640px) 38vw, 220px',
     width: 360,
     height: 540,
-    loading: priority ? 'eager' : 'lazy',
+    loading: priority || eager ? 'eager' : 'lazy',
     decoding: 'async',
-    fetchPriority: priority ? 'high' : 'auto',
+    fetchPriority: priority ? 'high' : eager ? 'low' : 'auto',
   } as const;
 }
