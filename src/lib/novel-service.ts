@@ -1092,8 +1092,15 @@ async function listSearchCandidates(
   // relevance. Queries of only longer tokens keep summary topic search.
   const phrase = tokens.join(' ');
   const hasShortToken = tokens.some((t) => t.length <= 2);
+  // With a diacritic query, the intact phrase must match as written, so
+  // "đánh dấu là" does not satisfy "Đấu La" after folding.
+  const rawPhrase = rawTokens.join(' ').toLowerCase();
+  const queryHasDiacritics = rawPhrase !== phrase;
   const phraseIn = (text: string | null | undefined) =>
-    tokens.length > 1 && ` ${normalizeSearchText(text)} `.includes(` ${phrase} `);
+    tokens.length > 1 &&
+    (queryHasDiacritics
+      ? String(text || '').toLowerCase().includes(rawPhrase)
+      : ` ${normalizeSearchText(text)} `.includes(` ${phrase} `));
   const keepRow = (row: SearchCandidateRow) => {
     if (!hasShortToken) return true;
     const strong = scoreSearchFields(query, [
