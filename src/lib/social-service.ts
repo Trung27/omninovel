@@ -16,6 +16,12 @@ import {
   type ParagraphAnchor,
 } from './markdown';
 import { ensureDot5Schema } from './dot5-schema';
+import {
+  evaluateChapterAccess,
+  getCoinSettings,
+  getStoryCoinConfig,
+  hasUnlockedChapter,
+} from './coin-service';
 import { schemaSentinelExists } from './d1-resilience';
 import { syncStoryFts } from './novel-service';
 import { applyWordFilters } from './advanced-service';
@@ -101,6 +107,11 @@ export interface CommentListOptions {
   paragraphExcerpt?: string | null;
   currentParagraphs?: ParagraphAnchor[];
   viewerUserId?: string | null;
+  viewerRole?: string | null;
+  /** Cookie-bound gate facts supplied by the route; absent = fail closed. */
+  ageConfirmed?: boolean;
+  passwordUnlocked?: boolean;
+  passwordUnlockedChapterIds?: string[];
   storyAuthorId?: string | null;
   storyOnly?: boolean;
   sort?: 'best' | 'newest' | 'oldest';
@@ -115,6 +126,148 @@ export interface CommentPage {
   pageSize: number;
   totalPages: number;
   sort: 'best' | 'newest' | 'oldest';
+}
+
+
+export interface ChapterReadGate {
+  allowed: boolean;
+  /** not_found | hidden | age | vip_login | password | coin_locked | early_access | free */
+  reason: string;
+  status: number;
+  canManage: boolean;
+  message: string;
+}
+
+/**
+ * The chapter-read gate shared by comments (mirrors authorizeChapterTts):
+ * hidden/moderated story or chapter, age rating, VIP chapter, chapter
+ * password, and coin lock / VIP early access for exclusive originals.
+ * Paragraph comments carry a verbatim excerpt of the chapter, so they must
+ * pass exactly the same gate as reading the chapter itself. Cookie-bound
+ * facts (age confirmation, password unlock) are passed in by the route;
+ * absent flags fail closed.
+ */
+export async function checkChapterReadAccess(
+  db: D1Database,
+  input: {
+    storyId: string;
+    chapterId: string;
+    viewerUserId?: string | null;
+    viewerRole?: string | null;
+    ageConfirmed?: boolean;
+    passwordUnlocked?: boolean;
+  }
+): Promise<ChapterReadGate> {
+  const deny = (
+    reason: string,
+    status: number,
+    message: string,
+    canManage = false
+  ): ChapterReadGate => ({ allowed: false, reason, status, canManage, message });
+  const story = await db
+    .prepare(
+      `SELECT author_id, is_published, rating, work_type,
+              COALESCE(is_exclusive_original, 0) AS is_exclusive_original,
+              COALESCE(moderation_status, 'visible') AS moderation_status
+       FROM stories WHERE id = ? LIMIT 1`
+    )
+    .bind(input.storyId)
+    .first<any>()
+    .catch(async () =>
+      db
+        .prepare(
+          'SELECT author_id, is_published, rating, work_type FROM stories WHERE id = ? LIMIT 1'
+        )
+        .bind(input.storyId)
+        .first<any>()
+        .catch(() => null)
+    );
+  const chapter = await db
+    .prepare(
+      `SELECT story_id, chapter_number, is_published, is_vip, password_hash, published_at,
+              COALESCE(moderation_status, 'visible') AS moderation_status
+       FROM chapters WHERE id = ? LIMIT 1`
+    )
+    .bind(input.chapterId)
+    .first<any>()
+    .catch(async () =>
+      db
+        .prepare(
+          'SELECT story_id, chapter_number, is_published, is_vip, password_hash, published_at FROM chapters WHERE id = ? LIMIT 1'
+        )
+        .bind(input.chapterId)
+        .first<any>()
+        .catch(() => null)
+    );
+  if (!story || !chapter || chapter.story_id !== input.storyId) {
+    return deny('not_found', 404, 'Không tìm thấy chương.');
+  }
+  const isAdmin = input.viewerRole === 'admin' || input.viewerRole === 'super_admin';
+  const canManage = input.viewerUserId
+    ? await canEditStory(db, input.storyId, input.viewerUserId, isAdmin).catch(() => isAdmin)
+    : false;
+  if (canManage) {
+    return { allowed: true, reason: 'free', status: 200, canManage, message: '' };
+  }
+  if (!story.is_published || (story.moderation_status && story.moderation_status !== 'visible')) {
+    return deny('hidden', 404, 'Truyện đang tạm ẩn.');
+  }
+  if (
+    !chapter.is_published ||
+    (chapter.moderation_status && chapter.moderation_status !== 'visible')
+  ) {
+    return deny('hidden', 404, 'Không tìm thấy chương.');
+  }
+  if ((story.rating === 'E' || story.rating === 'M') && !input.ageConfirmed) {
+    return deny('age', 403, 'Cần xác nhận độ tuổi để đọc chương này.');
+  }
+  if (chapter.is_vip && !input.viewerUserId) {
+    return deny('vip_login', 403, 'Chương VIP cần đăng nhập.');
+  }
+  if (chapter.password_hash && !input.passwordUnlocked) {
+    return deny('password', 403, 'Chương có mật khẩu.');
+  }
+  if (story.work_type === 'original' && Number(story.is_exclusive_original || 0) === 1) {
+    const [config, settings, unlocked, vipRow] = await Promise.all([
+      getStoryCoinConfig(db, input.storyId).catch(() => null),
+      getCoinSettings(db).catch(() => null),
+      hasUnlockedChapter(db, input.viewerUserId, input.chapterId).catch(() => false),
+      input.viewerUserId
+        ? db
+            .prepare(
+              `SELECT 1 AS ok FROM vip_entitlements
+               WHERE user_id = ? AND vip_until > datetime('now') LIMIT 1`
+            )
+            .bind(input.viewerUserId)
+            .first<{ ok: number }>()
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (!settings) {
+      // Coin settings unreadable: fail closed rather than leak a locked excerpt.
+      return deny('coin_locked', 402, 'Chương đang khóa xu.');
+    }
+    const access = evaluateChapterAccess({
+      story,
+      chapterNumber: chapter.chapter_number,
+      publishedAt: chapter.published_at,
+      config,
+      settings,
+      isVipActive: Boolean(vipRow),
+      hasUnlocked: unlocked,
+      isOwnerOrAdmin: false,
+    });
+    if (!access.allowed) {
+      return deny(
+        access.reason,
+        402,
+        access.reason === 'early_access'
+          ? 'Chương đang trong thời gian đọc sớm VIP.'
+          : 'Chương đang khóa xu.'
+      );
+    }
+  }
+  return { allowed: true, reason: 'free', status: 200, canManage, message: '' };
 }
 
 const COMMENT_COLUMNS = `
@@ -266,6 +419,33 @@ export async function listCommentsPage(
     if (reply.parent_id) replyCounts.set(reply.parent_id, (replyCounts.get(reply.parent_id) || 0) + 1);
   }
   for (const top of pageTops) top.reply_count = replyCounts.get(top.id) || 0;
+  // Paragraph excerpts are verbatim chapter text: never return them for a
+  // chapter the viewer may not read (coin/VIP-early/password/VIP/age/hidden),
+  // including story-wide lists that span many chapters.
+  const excerptChapterIds = Array.from(
+    new Set(
+      [...pageTops, ...replies]
+        .filter((row) => row.chapter_id && row.paragraph_excerpt)
+        .map((row) => String(row.chapter_id))
+    )
+  );
+  for (const excerptChapterId of excerptChapterIds) {
+    const gate = await checkChapterReadAccess(db, {
+      storyId: opts.storyId,
+      chapterId: excerptChapterId,
+      viewerUserId: opts.viewerUserId || null,
+      viewerRole: opts.viewerRole || null,
+      ageConfirmed: opts.ageConfirmed,
+      passwordUnlocked:
+        Boolean(opts.passwordUnlockedChapterIds?.includes(excerptChapterId)) ||
+        (opts.chapterId === excerptChapterId && Boolean(opts.passwordUnlocked)),
+    }).catch(() => null);
+    if (!gate?.allowed) {
+      for (const row of [...pageTops, ...replies]) {
+        if (row.chapter_id === excerptChapterId) row.paragraph_excerpt = '';
+      }
+    }
+  }
   return {
     comments: [...pageTops, ...replies],
     total,
@@ -378,6 +558,9 @@ export async function postComment(
     body: string;
     isPrivate?: boolean;
     isSpoiler?: boolean;
+    viewerRole?: string | null;
+    ageConfirmed?: boolean;
+    passwordUnlocked?: boolean;
   }
 ): Promise<CommentRow> {
   await ensureDot5Schema(db);
@@ -402,6 +585,17 @@ export async function postComment(
     .bind(input.storyId)
     .first<{ slug: string; title: string; author_id: string; is_published: number }>();
   if (!story) throw new Error('Không tìm thấy truyện.');
+  if (
+    !story.is_published &&
+    !(await canEditStory(
+      db,
+      input.storyId,
+      input.userId,
+      input.viewerRole === 'admin' || input.viewerRole === 'super_admin'
+    ).catch(() => false))
+  ) {
+    throw new Error('Truyện đang tạm ẩn.');
+  }
 
   let chapterId = input.chapterId || null;
   let paragraphIndex =
@@ -441,6 +635,28 @@ export async function postComment(
       .first<{ story_id: string; chapter_number: number; is_published: number }>();
     if (!chapter || chapter.story_id !== input.storyId) throw new Error('Chương không thuộc truyện này.');
     chapterNumber = chapter.chapter_number;
+    const gate = await checkChapterReadAccess(db, {
+      storyId: input.storyId,
+      chapterId,
+      viewerUserId: input.userId,
+      viewerRole: input.viewerRole || null,
+      ageConfirmed: input.ageConfirmed,
+      passwordUnlocked: input.passwordUnlocked,
+    });
+    const isParagraphComment = paragraphIndex !== null || Boolean(paragraphId);
+    if (!gate.allowed) {
+      // Paragraph comments quote the chapter verbatim (excerpt), so they
+      // require full read access; hidden chapters accept no comments at all.
+      if (isParagraphComment || gate.reason === 'hidden' || gate.reason === 'not_found') {
+        throw new Error(gate.message || 'Bạn chưa có quyền đọc chương này.');
+      }
+      paragraphExcerpt = '';
+    }
+    if (!isParagraphComment) {
+      // An excerpt is only ever stored from a validated paragraph anchor,
+      // never from a free-form client field on a chapter-level comment.
+      paragraphExcerpt = '';
+    }
   } else {
     paragraphIndex = null;
     paragraphId = null;

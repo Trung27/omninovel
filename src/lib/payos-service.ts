@@ -1,5 +1,11 @@
 import type { Env } from '../types';
-import { ensureSepaySchema, fulfilPaidOrder, type VipOrderRow } from './sepay-service';
+import {
+  ensureSepaySchema,
+  fulfilPaidOrder,
+  isPaidOrderFulfilled,
+  retryFulfilPaidOrder,
+  type VipOrderRow,
+} from './sepay-service';
 
 // ---------------------------------------------------------------------------
 // payOS automatic payment (KienlongBank receiving account) — replaces the
@@ -310,9 +316,44 @@ async function payosApi(
   return json;
 }
 
+const LINK_CLAIM_PREFIX = 'claim:';
+const LINK_CLAIM_STALE_MS = 120_000;
+
+function linkClaimMarker(): string {
+  const rand = [...crypto.getRandomValues(new Uint8Array(6))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `${LINK_CLAIM_PREFIX}${new Date().toISOString()}:${rand}`;
+}
+
+function isFreshLinkClaim(marker: string | null | undefined): boolean {
+  if (!marker || !marker.startsWith(LINK_CLAIM_PREFIX)) return false;
+  const claimedAt = Date.parse(marker.slice(LINK_CLAIM_PREFIX.length, LINK_CLAIM_PREFIX.length + 24));
+  return Number.isFinite(claimedAt) && Date.now() - claimedAt < LINK_CLAIM_STALE_MS;
+}
+
+function reusableLink(order: VipOrderRow): PayosLinkResult | null {
+  if (order.payos_checkout_url && order.payos_order_code && new Date(order.expires_at).getTime() > Date.now()) {
+    return {
+      checkoutUrl: order.payos_checkout_url,
+      paymentLinkId: String(order.payos_payment_link_id || ''),
+      orderCode: Number(order.payos_order_code),
+    };
+  }
+  return null;
+}
+
 /**
  * Create (or reuse) the payOS checkout link for a pending order.
  * returnUrl/cancelUrl only drive the display page; fulfilment is webhook-only.
+ *
+ * Concurrency: the orderCode is claimed atomically on the order row BEFORE
+ * calling payOS (payos_payment_link_id holds a timestamped claim marker
+ * until the real link id lands). A parallel creator sees the fresh claim,
+ * waits, and returns the winner's link instead of minting a second
+ * orderCode whose checkout link would be orphaned (webhook lookup is by
+ * the stored orderCode). A claim older than 2 minutes is stale (creator
+ * crashed) and may be taken over.
  */
 export async function createPayosPaymentLink(
   env: Env,
@@ -325,26 +366,77 @@ export async function createPayosPaymentLink(
     throw new PayosError('not_configured', 'Thanh toán tự động qua payOS chưa được cấu hình, vui lòng dùng kênh thủ công hoặc liên hệ admin.');
   }
   await ensurePayosSchema(env.DB);
-  if (order.payos_checkout_url && order.payos_order_code && new Date(order.expires_at).getTime() > Date.now()) {
-    return {
-      checkoutUrl: order.payos_checkout_url,
-      paymentLinkId: String(order.payos_payment_link_id || ''),
-      orderCode: Number(order.payos_order_code),
-    };
-  }
   const isCoin = order.order_type === 'coin';
   const returnUrl = `${origin}${isCoin ? '/xu' : '/vip'}?payos=return&orderId=${encodeURIComponent(order.id)}`;
   const cancelUrl = `${origin}${isCoin ? '/xu' : '/vip'}?payos=cancel&orderId=${encodeURIComponent(order.id)}`;
   const description = order.payment_code; // OMNI + 8 chars, unaccented
 
+  const readFresh = async (): Promise<VipOrderRow | null> =>
+    env.DB.prepare('SELECT * FROM vip_orders WHERE id = ? LIMIT 1')
+      .bind(order.id)
+      .first<VipOrderRow>()
+      .catch(() => null);
+
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const fresh = (await readFresh()) || order;
+    const reuse = reusableLink(fresh);
+    if (reuse) return reuse;
+    if (fresh.status !== 'pending' || new Date(fresh.expires_at).getTime() <= Date.now()) {
+      throw new PayosError('order_not_pending', 'Đơn không còn ở trạng thái chờ thanh toán.');
+    }
+    // Another creator holds a fresh claim: wait for its link to land.
+    if (fresh.payos_order_code && !fresh.payos_checkout_url && isFreshLinkClaim(fresh.payos_payment_link_id)) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      continue;
+    }
+
     const orderCode = generatePayosOrderCode();
-    const signature = await signPayosObject(
-      { amount: order.amount_vnd, cancelUrl, description, orderCode, returnUrl },
-      cfg.checksumKey
-    );
+    const marker = linkClaimMarker();
+    const staleBefore = `${LINK_CLAIM_PREFIX}${new Date(Date.now() - LINK_CLAIM_STALE_MS).toISOString()}`;
+    let claim: D1Result;
     try {
+      claim = await env.DB.prepare(
+        `UPDATE vip_orders SET payos_order_code = ?, payos_payment_link_id = ?, payos_checkout_url = NULL
+         WHERE id = ? AND status = 'pending'
+           AND (payos_order_code IS NULL
+             OR (payos_checkout_url IS NULL
+               AND (payos_payment_link_id IS NULL
+                 OR payos_payment_link_id NOT LIKE 'claim:%'
+                 OR payos_payment_link_id < ?)))`
+      )
+        .bind(orderCode, marker, order.id, staleBefore)
+        .run();
+    } catch (err) {
+      // orderCode already taken by another order (unique index): mint fresh.
+      const msg = err instanceof Error ? err.message : '';
+      if (/unique|duplicate|constraint/i.test(msg)) {
+        lastError = err;
+        continue;
+      }
+      throw err;
+    }
+    if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
+      // Lost the claim race: loop to wait for / reuse the winner's link.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      continue;
+    }
+
+    const releaseClaim = async (): Promise<void> => {
+      await env.DB.prepare(
+        `UPDATE vip_orders SET payos_order_code = NULL, payos_payment_link_id = NULL, payos_checkout_url = NULL
+         WHERE id = ? AND payos_order_code = ? AND payos_payment_link_id = ?`
+      )
+        .bind(order.id, orderCode, marker)
+        .run()
+        .catch(() => undefined);
+    };
+
+    try {
+      const signature = await signPayosObject(
+        { amount: order.amount_vnd, cancelUrl, description, orderCode, returnUrl },
+        cfg.checksumKey
+      );
       const json = await payosApi(
         cfg,
         '/v2/payment-requests',
@@ -373,23 +465,32 @@ export async function createPayosPaymentLink(
         throw new PayosError('bad_response', 'payOS trả về dữ liệu không khớp đơn, vui lòng thử lại hoặc liên hệ admin.');
       }
       const saved = await env.DB.prepare(
-        `UPDATE vip_orders SET payos_order_code = ?, payos_payment_link_id = ?, payos_checkout_url = ?
-         WHERE id = ? AND status = 'pending'`
+        `UPDATE vip_orders SET payos_payment_link_id = ?, payos_checkout_url = ?
+         WHERE id = ? AND status = 'pending' AND payos_order_code = ? AND payos_payment_link_id = ?`
       )
-        .bind(orderCode, paymentLinkId, checkoutUrl, order.id)
+        .bind(paymentLinkId, checkoutUrl, order.id, orderCode, marker)
         .run();
       if (!saved.meta || Number(saved.meta.changes || 0) === 0) {
-        throw new PayosError('order_not_pending', 'Đơn không còn ở trạng thái chờ thanh toán.');
+        // Claim was taken over as stale while payOS was answering; never
+        // hand out this link (its orderCode is no longer stored). Return
+        // the stored link if one landed, else ask the caller to retry.
+        const current = await readFresh();
+        const stored = current ? reusableLink(current) : null;
+        if (stored) return stored;
+        throw new PayosError('link_in_progress', 'Link thanh toán đang được tạo, vui lòng thử lại sau ít giây.');
       }
       return { checkoutUrl, paymentLinkId, orderCode };
     } catch (err) {
       lastError = err;
-      // orderCode collision at payOS or in our DB: mint a fresh code.
+      await releaseClaim();
+      // orderCode collision at payOS: mint a fresh code.
       const msg = err instanceof Error ? err.message : '';
       if (!/exist|trùng|duplicate|unique/i.test(msg)) throw err;
     }
   }
-  throw lastError instanceof Error ? lastError : new PayosError('create_failed', 'Không tạo được link thanh toán payOS.');
+  throw lastError instanceof Error
+    ? lastError
+    : new PayosError('link_in_progress', 'Link thanh toán đang được tạo, vui lòng thử lại sau ít giây.');
 }
 
 /** Register/refresh the webhook URL with payOS (admin-triggered). */
@@ -443,6 +544,31 @@ export interface PayosProcessResult {
   coinsCredited?: number;
 }
 
+interface PayosTxRow {
+  tx_key: string;
+  order_code: number;
+  amount_vnd: number;
+  status: string;
+  reason: string;
+  order_id: string | null;
+}
+
+async function getPayosTx(db: D1Database, txKey: string): Promise<PayosTxRow | null> {
+  return db
+    .prepare('SELECT * FROM payos_transactions WHERE tx_key = ? LIMIT 1')
+    .bind(txKey)
+    .first<PayosTxRow>()
+    .catch(() => null);
+}
+
+async function getOrderById(db: D1Database, orderId: string): Promise<VipOrderRow | null> {
+  return db
+    .prepare('SELECT * FROM vip_orders WHERE id = ? LIMIT 1')
+    .bind(orderId)
+    .first<VipOrderRow>()
+    .catch(() => null);
+}
+
 export async function processPayosWebhook(
   db: D1Database,
   data: PayosWebhookData,
@@ -460,7 +586,7 @@ export async function processPayosWebhook(
       `INSERT OR IGNORE INTO payos_transactions
          (tx_key, order_code, payment_link_id, reference, description, amount_vnd,
           status, reason, transaction_datetime)
-       VALUES (?, ?, ?, ?, ?, ?, 'unmatched', 'processing', ?)`
+       VALUES (?, ?, ?, ?, ?, ?, 'processing', '', ?)`
     )
     .bind(
       txKey,
@@ -473,7 +599,48 @@ export async function processPayosWebhook(
     )
     .run();
   if (!insert.meta || Number(insert.meta.changes || 0) === 0) {
-    return { status: 'duplicate' };
+    // Webhook retry. If the first attempt crashed after claiming the order
+    // paid but before fulfilling, finish fulfilment now instead of dropping
+    // the retry as a duplicate forever. A not_success transfer never does.
+    const tx = await getPayosTx(db, txKey);
+    if (!tx || tx.status === 'matched' || tx.status === 'manual_matched' || tx.reason === 'not_success') {
+      return { status: 'duplicate' };
+    }
+    const linkedOrder = tx.order_id
+      ? await getOrderById(db, tx.order_id)
+      : Number.isFinite(orderCode)
+        ? await db
+            .prepare('SELECT * FROM vip_orders WHERE payos_order_code = ? LIMIT 1')
+            .bind(orderCode)
+            .first<VipOrderRow>()
+            .catch(() => null)
+        : null;
+    if (
+      linkedOrder &&
+      linkedOrder.status === 'paid' &&
+      String(data.code || '') === '00' &&
+      Number(tx.amount_vnd) === Number(linkedOrder.amount_vnd)
+    ) {
+      if (await isPaidOrderFulfilled(db, linkedOrder)) return { status: 'duplicate' };
+      const fulfilled = await retryFulfilPaidOrder(db, linkedOrder);
+      await db
+        .prepare("UPDATE payos_transactions SET status = 'matched', reason = '', order_id = ? WHERE tx_key = ? AND status NOT IN ('matched', 'manual_matched')")
+        .bind(linkedOrder.id, txKey)
+        .run();
+      return { status: 'matched', orderId: linkedOrder.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+    }
+    // First attempt crashed before claiming the order: resume matching,
+    // claimed atomically so two retries cannot both resume.
+    const resume = await db
+      .prepare(
+        `UPDATE payos_transactions SET status = 'processing', reason = ''
+         WHERE tx_key = ? AND status = 'unmatched' AND reason IN ('processing', 'fulfil_failed')`
+      )
+      .bind(txKey)
+      .run();
+    if (!resume.meta || Number(resume.meta.changes || 0) === 0) {
+      return { status: 'duplicate' };
+    }
   }
 
   const order = Number.isFinite(orderCode)
@@ -486,11 +653,26 @@ export async function processPayosWebhook(
 
   const outcome = evaluatePayosMatch(data, order, now);
   if (outcome.kind === 'unmatched') {
+    // A new transfer for an already-paid but unfulfilled order finishes the
+    // fulfilment (success code and exact amount still required).
+    if (
+      outcome.reason === 'order_already_paid' &&
+      outcome.order &&
+      Number(data.amount) === Number(outcome.order.amount_vnd) &&
+      !(await isPaidOrderFulfilled(db, outcome.order))
+    ) {
+      const fulfilled = await retryFulfilPaidOrder(db, outcome.order);
+      await db
+        .prepare("UPDATE payos_transactions SET status = 'matched', reason = '', order_id = ? WHERE tx_key = ?")
+        .bind(outcome.order.id, txKey)
+        .run();
+      return { status: 'matched', orderId: outcome.order.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+    }
     if (outcome.order && outcome.reason === 'order_expired' && outcome.order.status === 'pending') {
       await db.prepare("UPDATE vip_orders SET status = 'expired' WHERE id = ? AND status = 'pending'").bind(outcome.order.id).run().catch(() => undefined);
     }
     await db
-      .prepare("UPDATE payos_transactions SET status = 'unmatched', reason = ?, order_id = ? WHERE tx_key = ?")
+      .prepare("UPDATE payos_transactions SET status = 'unmatched', reason = ?, order_id = ? WHERE tx_key = ? AND status = 'processing'")
       .bind(outcome.reason, outcome.order?.id ?? null, txKey)
       .run();
     return { status: 'unmatched', reason: outcome.reason, orderId: outcome.order?.id };
@@ -503,20 +685,38 @@ export async function processPayosWebhook(
     .run();
   if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
     await db
-      .prepare("UPDATE payos_transactions SET status = 'unmatched', reason = 'order_already_paid', order_id = ? WHERE tx_key = ?")
+      .prepare("UPDATE payos_transactions SET status = 'unmatched', reason = 'order_already_paid', order_id = ? WHERE tx_key = ? AND status = 'processing'")
       .bind(matched.id, txKey)
       .run();
     return { status: 'unmatched', reason: 'order_already_paid', orderId: matched.id };
   }
-  const fulfilled = await fulfilPaidOrder(db, matched, now);
-  await db
-    .prepare("UPDATE payos_transactions SET status = 'matched', reason = '', order_id = ? WHERE tx_key = ?")
-    .bind(matched.id, txKey)
-    .run();
-  return { status: 'matched', orderId: matched.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+  try {
+    const fulfilled = await fulfilPaidOrder(db, matched, now);
+    await db
+      .prepare("UPDATE payos_transactions SET status = 'matched', reason = '', order_id = ? WHERE tx_key = ?")
+      .bind(matched.id, txKey)
+      .run();
+    return { status: 'matched', orderId: matched.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+  } catch (err) {
+    // Order stays paid; mark the transfer retryable and rethrow so payOS
+    // retries the webhook (or admin re-activates manually).
+    await db
+      .prepare("UPDATE payos_transactions SET status = 'unmatched', reason = 'fulfil_failed', order_id = ? WHERE tx_key = ?")
+      .bind(matched.id, txKey)
+      .run()
+      .catch(() => undefined);
+    throw err;
+  }
 }
 
-/** Admin fallback: attach an unmatched correct-amount payOS transfer to an order. */
+/**
+ * Admin fallback: attach an unmatched correct-amount payOS transfer to an
+ * order. The transaction is claimed atomically BEFORE the order, so one
+ * transfer can never activate two orders under concurrent admin clicks.
+ * not_success / in-flight processing transfers are refused. Also the
+ * recovery path for a paid-but-unfulfilled order: re-running with its
+ * transfer finishes fulfilment idempotently.
+ */
 export async function manualActivateFromPayosTransaction(
   db: D1Database,
   txKey: string,
@@ -524,37 +724,89 @@ export async function manualActivateFromPayosTransaction(
   now = new Date()
 ): Promise<{ ok: true; vipUntil?: string; coinsCredited?: number } | { ok: false; error: string }> {
   await ensurePayosSchema(db);
-  const tx = await db
-    .prepare('SELECT * FROM payos_transactions WHERE tx_key = ? LIMIT 1')
-    .bind(txKey)
-    .first<{ tx_key: string; amount_vnd: number; status: string }>()
-    .catch(() => null);
+  const tx = await getPayosTx(db, txKey);
   if (!tx) return { ok: false, error: 'Không tìm thấy giao dịch payOS.' };
-  if (tx.status === 'matched' || tx.status === 'manual_matched') {
-    return { ok: false, error: 'Giao dịch này đã được dùng để kích hoạt.' };
+  if (tx.reason === 'not_success') {
+    return { ok: false, error: 'Giao dịch payOS này không thành công nên không kích hoạt được.' };
   }
-  const order = await db
-    .prepare('SELECT * FROM vip_orders WHERE id = ? LIMIT 1')
-    .bind(orderId)
-    .first<VipOrderRow>()
-    .catch(() => null);
+  const order = await getOrderById(db, orderId);
   if (!order) return { ok: false, error: 'Không tìm thấy đơn.' };
-  if (order.status === 'paid') return { ok: false, error: 'Đơn này đã thanh toán.' };
   if (Number(tx.amount_vnd) !== Number(order.amount_vnd)) {
     return { ok: false, error: 'Số tiền giao dịch không khớp giá của đơn.' };
   }
+
+  const alreadyLinked = tx.order_id === order.id;
+  if (tx.status === 'matched' || (tx.status === 'manual_matched' && !alreadyLinked)) {
+    return { ok: false, error: 'Giao dịch này đã được dùng để kích hoạt.' };
+  }
+
+  const claimTx = async (): Promise<boolean> => {
+    const claim = await db
+      .prepare(
+        `UPDATE payos_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ?
+         WHERE tx_key = ? AND status = 'unmatched' AND reason NOT IN ('not_success', 'processing')`
+      )
+      .bind(order.id, txKey)
+      .run();
+    return Number(claim.meta?.changes || 0) > 0;
+  };
+
+  if (order.status === 'paid') {
+    if (await isPaidOrderFulfilled(db, order)) {
+      return { ok: false, error: 'Đơn này đã thanh toán và đã kích hoạt đầy đủ.' };
+    }
+    // Paid but unfulfilled: claim the transfer if it is still free, then
+    // finish fulfilment. A transfer already linked to this order (previous
+    // attempt crashed mid-fulfil, incl. legacy reason='processing') may
+    // simply retry; fulfilment is idempotent.
+    if (tx.status === 'unmatched' && tx.reason !== 'processing') {
+      if (!(await claimTx())) return { ok: false, error: 'Giao dịch vừa được dùng bởi lượt khác.' };
+    } else if (!alreadyLinked) {
+      return { ok: false, error: 'Giao dịch đang được xử lý, hãy thử lại sau ít phút.' };
+    }
+    const fulfilled = await retryFulfilPaidOrder(db, order);
+    if (tx.status !== 'manual_matched') {
+      await db
+        .prepare("UPDATE payos_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ? WHERE tx_key = ? AND status NOT IN ('matched', 'manual_matched')")
+        .bind(order.id, txKey)
+        .run()
+        .catch(() => undefined);
+    }
+    return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+  }
+
+  if (tx.status === 'processing' || tx.reason === 'processing') {
+    return { ok: false, error: 'Giao dịch đang được xử lý tự động, hãy thử lại sau ít phút.' };
+  }
+  if (tx.status === 'manual_matched' && alreadyLinked) {
+    // Previous manual attempt claimed the transfer but crashed before
+    // claiming the order: resume below without re-claiming the transfer.
+  } else if (!(await claimTx())) {
+    return { ok: false, error: 'Giao dịch vừa được dùng bởi lượt khác.' };
+  }
+
   const claim = await db
     .prepare("UPDATE vip_orders SET status = 'paid', paid_at = ? WHERE id = ? AND status IN ('pending', 'expired', 'cancelled')")
     .bind(now.toISOString(), order.id)
     .run();
   if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
+    const fresh = await getOrderById(db, order.id);
+    if (fresh && fresh.status === 'paid' && !(await isPaidOrderFulfilled(db, fresh))) {
+      const fulfilled = await retryFulfilPaidOrder(db, fresh);
+      return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+    }
+    // Release the transfer claim so it can be attached elsewhere.
+    await db
+      .prepare(
+        `UPDATE payos_transactions SET status = 'unmatched', reason = 'order_already_paid', order_id = NULL
+         WHERE tx_key = ? AND status = 'manual_matched' AND order_id = ?`
+      )
+      .bind(txKey, order.id)
+      .run()
+      .catch(() => undefined);
     return { ok: false, error: 'Đơn vừa được xử lý bởi lượt khác.' };
   }
   const fulfilled = await fulfilPaidOrder(db, order, now);
-  await db
-    .prepare("UPDATE payos_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ? WHERE tx_key = ?")
-    .bind(order.id, txKey)
-    .run();
   return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
 }
 

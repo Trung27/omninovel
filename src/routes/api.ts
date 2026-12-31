@@ -750,7 +750,7 @@ apiRoutes.post('/stories', async (c) => {
     seoDescription: String(body.seo_description || ''),
     scheduledPublishAt: String(body.scheduled_publish_at || '') || null,
     coverCropJson: String(body.cover_crop_json || ''),
-  });
+  }, c.env);
   if (!metadata.scheduled && shouldPublish) {
     await c.env.DB.prepare("UPDATE stories SET is_published = 1 WHERE id = ?").bind(created.id).run();
   }
@@ -805,7 +805,7 @@ apiRoutes.post('/chapters', async (c) => {
     isVip: body.is_vip === '1' || body.is_vip === 'on',
     isPublished: !isDraft,
   });
-  if (scheduledAt) await scheduleChapterPublication(c.env.DB, created.id, scheduledAt);
+  if (scheduledAt) await scheduleChapterPublication(c.env.DB, created.id, scheduledAt, c.env);
   if (body.draft_key) await deleteChapterAutosave(c.env.DB, user.id, String(body.draft_key)).catch(() => {});
 
   const chapterPassword = String(body.chapter_password || '').trim();
@@ -944,7 +944,7 @@ apiRoutes.post('/stories/:id/update', async (c) => {
       seoDescription: String(body.seo_description || ''),
       scheduledPublishAt: String(body.scheduled_publish_at || '') || null,
       coverCropJson: String(body.cover_crop_json || ''),
-    });
+    }, c.env);
 
     runBackground(c, invalidateOmniRedisCache(c.env));
     runBackground(c, syncSingleStoryToPinecone(c.env, storyId));
@@ -1022,7 +1022,7 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
       isPublished: !isDraft,
     });
 
-    await scheduleChapterPublication(c.env.DB, chapterId, scheduledAt || null);
+    await scheduleChapterPublication(c.env.DB, chapterId, scheduledAt || null, c.env);
     if (body.draft_key) await deleteChapterAutosave(c.env.DB, user.id, String(body.draft_key)).catch(() => {});
     const clearPassword = body.clear_password === '1' || body.clear_password === 'on';
     const newPassword = String(body.chapter_password || '').trim();
@@ -2347,7 +2347,10 @@ apiRoutes.post('/chapters/:chapterId/unlock-coin', async (c) => {
   if (!isSameOriginRequest(c.req)) return c.json({ error: 'Yêu cầu không cùng nguồn.' }, 403);
   const row = await c.env.DB.prepare(
     `SELECT s.id AS story_id, s.slug, s.author_id, s.work_type, s.is_exclusive_original,
-            ch.id AS chapter_id, ch.chapter_number, ch.is_published, ch.published_at
+            s.is_published AS story_published,
+            COALESCE(s.moderation_status, 'visible') AS story_moderation,
+            ch.id AS chapter_id, ch.chapter_number, ch.is_published, ch.published_at,
+            COALESCE(ch.moderation_status, 'visible') AS chapter_moderation
      FROM chapters ch JOIN stories s ON s.id = ch.story_id
      WHERE ch.id = ? LIMIT 1`
   )
@@ -2355,6 +2358,29 @@ apiRoutes.post('/chapters/:chapterId/unlock-coin', async (c) => {
     .first<Record<string, unknown>>()
     .catch(() => null);
   if (!row || !row.is_published) return c.json({ error: 'Không tìm thấy chương.' }, 404);
+  // Owner / co-author / admin already read their own chapters for free:
+  // never debit coins or record author revenue for a self-unlock.
+  const canManage =
+    isAdminRole(user.role) ||
+    String(row.author_id || '') === user.id ||
+    (await canEditStory(c.env.DB, String(row.story_id), user.id, false).catch(() => false));
+  if (canManage) {
+    return c.json({
+      ok: true,
+      alreadyUnlocked: true,
+      pricePaid: 0,
+      balance: await getCoinBalance(c.env.DB, user.id).catch(() => 0),
+      redirectTo: `/story/${row.slug}/chapter/${row.chapter_number}`,
+    });
+  }
+  // Hidden / moderated story or chapter cannot be unlocked by readers.
+  if (
+    !row.story_published ||
+    String(row.story_moderation || 'visible') !== 'visible' ||
+    String(row.chapter_moderation || 'visible') !== 'visible'
+  ) {
+    return c.json({ error: 'Không tìm thấy chương.' }, 404);
+  }
   const entitlement = await getVipEntitlement(c.env.DB, user.id);
   const res = await unlockChapterWithCoins(c.env.DB, {
     userId: user.id,

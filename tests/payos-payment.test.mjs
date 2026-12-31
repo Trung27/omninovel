@@ -126,10 +126,23 @@ function fakeDb() {
           state.order.paid_at = args[0];
           return { meta: { changes: 1 } };
         }
-        if (sql.includes('UPDATE vip_orders SET payos_order_code')) {
+        if (sql.includes('UPDATE vip_orders SET payos_order_code = ?, payos_payment_link_id = ?, payos_checkout_url = NULL')) {
+          // Atomic orderCode claim: lose if a fresh claim/link already exists.
+          if (state.order.payos_order_code && !state.order.payos_checkout_url) return { meta: { changes: 0 } };
           state.order.payos_order_code = args[0];
           state.order.payos_payment_link_id = args[1];
-          state.order.payos_checkout_url = args[2];
+          state.order.payos_checkout_url = null;
+          return { meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE vip_orders SET payos_payment_link_id = ?, payos_checkout_url = ?')) {
+          state.order.payos_payment_link_id = args[0];
+          state.order.payos_checkout_url = args[1];
+          return { meta: { changes: 1 } };
+        }
+        if (sql.includes('UPDATE vip_orders SET payos_order_code = NULL')) {
+          state.order.payos_order_code = null;
+          state.order.payos_payment_link_id = null;
+          state.order.payos_checkout_url = null;
           return { meta: { changes: 1 } };
         }
         if (sql.includes('INSERT INTO vip_entitlements')) {
@@ -148,6 +161,9 @@ function fakeDb() {
         return { meta: { changes: 1 } };
       },
       async first() {
+        if (sql.includes('claim_count')) return { claim_count: 0, bonus_count: 0, pool_count: 0, user_claims: 0 };
+        if (sql.includes('FROM payos_transactions')) return null;
+        if (sql.includes('FROM vip_orders WHERE id')) return { ...state.order };
         if (sql.includes('FROM payos_settings')) return state.settings;
         if (sql.includes('FROM vip_orders WHERE payos_order_code')) {
           return Number(args[0]) === Number(state.order.payos_order_code) ? { ...state.order } : null;
@@ -163,7 +179,15 @@ function fakeDb() {
     };
     return stmt;
   };
-  return { db: { prepare }, state };
+  const db = {
+    prepare,
+    async batch(stmts) {
+      const results = [];
+      for (const stmt of stmts) results.push(await stmt.run());
+      return results;
+    },
+  };
+  return { db, state };
 }
 
 test('webhook fulfilment happens exactly once; replay is a duplicate', async () => {
@@ -195,6 +219,8 @@ test('create payment link: signed request, checkout URL persisted, reuse', async
   const { db, state } = fakeDb();
   state.order.payos_order_code = null;
   state.order.payos_checkout_url = null;
+  // Link reuse checks expiry against the real clock; keep it in the future.
+  state.order.expires_at = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
   const env = { DB: db };
   let seen = null;
   const fetchFn = async (url, init) => {

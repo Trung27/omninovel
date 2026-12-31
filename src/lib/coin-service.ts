@@ -165,7 +165,9 @@ export function evaluateChapterAccess(input: {
   }
 
   if (!coinLocked && !early) return base;
-  if (early && input.isVipActive) return { ...base, reason: 'vip_early', freeAt };
+  // VIP early access only waives the early-access gate. A chapter that is
+  // ALSO coin-locked still costs xu (VIP gets the 20% discount, not free).
+  if (early && !coinLocked && input.isVipActive) return { ...base, reason: 'vip_early', freeAt };
   return {
     allowed: false,
     reason: coinLocked ? 'coin_locked' : 'early_access',
@@ -300,8 +302,12 @@ export async function getCoinBalance(db: D1Database, userId: string | null | und
 }
 
 /**
- * Credit coins idempotently: the ledger ref claims the movement, so calling
- * twice with the same ref credits once. Returns true when newly credited.
+ * Credit coins idempotently and atomically: ledger row + wallet increment +
+ * balance_after land in ONE db.batch() (a single D1 transaction), so a crash
+ * or DB error can never leave a ledger claim without the money (or money
+ * without a ledger claim). The wallet increment is conditional on THIS
+ * call's ledger row having been inserted, so replaying the same ref is a
+ * no-op. Returns true when newly credited.
  */
 export async function creditCoins(
   db: D1Database,
@@ -310,24 +316,31 @@ export async function creditCoins(
   const amount = Math.round(input.amount);
   if (!input.userId || amount <= 0) return false;
   await ensureCoinSchema(db);
-  const insert = await db
-    .prepare(
-      `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, reason, ref, story_id, chapter_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(`coin_${randomHex(10)}`, input.userId, amount, input.reason, input.ref, input.storyId || null, input.chapterId || null)
-    .run();
-  if (!insert.meta || Number(insert.meta.changes || 0) === 0) return false;
-  await db
-    .prepare(
-      `INSERT INTO coin_wallets (user_id, balance, updated_at) VALUES (?, ?, datetime('now'))
-       ON CONFLICT(user_id) DO UPDATE SET balance = balance + excluded.balance, updated_at = datetime('now')`
-    )
-    .bind(input.userId, amount)
-    .run();
-  const balance = await getCoinBalance(db, input.userId);
-  await db.prepare('UPDATE coin_ledger SET balance_after = ? WHERE ref = ?').bind(balance, input.ref).run().catch(() => undefined);
-  return true;
+  const ledgerId = `coin_${randomHex(10)}`;
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, reason, ref, story_id, chapter_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(ledgerId, input.userId, amount, input.reason, input.ref, input.storyId || null, input.chapterId || null),
+    db
+      .prepare(
+        `INSERT INTO coin_wallets (user_id, balance, updated_at)
+         SELECT ?, ?, datetime('now')
+         WHERE EXISTS (SELECT 1 FROM coin_ledger WHERE id = ?)
+         ON CONFLICT(user_id) DO UPDATE SET balance = balance + excluded.balance, updated_at = datetime('now')`
+      )
+      .bind(input.userId, amount, ledgerId),
+    db
+      .prepare(
+        `UPDATE coin_ledger
+         SET balance_after = COALESCE((SELECT balance FROM coin_wallets WHERE user_id = ?), 0)
+         WHERE id = ?`
+      )
+      .bind(input.userId, ledgerId),
+  ]);
+  return Number(results[0]?.meta?.changes || 0) > 0;
 }
 
 export async function getStoryCoinConfig(db: D1Database, storyId: string): Promise<StoryCoinConfig | null> {
@@ -393,9 +406,14 @@ export type UnlockResult =
   | { ok: false; error: string; code: 'not_exclusive' | 'insufficient' | 'not_found' | 'free' };
 
 /**
- * Unlock one chapter permanently. Atomic enough for D1: conditional wallet
- * debit (balance >= price) claims the spend, unlock row + ledger + author
- * revenue use unique refs; a lost race refunds via ledger.
+ * Unlock one chapter permanently. The spend is ONE db.batch() transaction:
+ * ledger claim (conditional on sufficient balance and no existing unlock),
+ * wallet debit, unlock row and author-revenue row — all conditional on this
+ * call's ledger row, so they land together or not at all. Money errors are
+ * never swallowed: if the batch fails, nothing was charged and the chapter
+ * stays locked; the caller sees the error. A pre-existing ledger row without
+ * an unlock (partial state left by the old non-atomic code) is repaired by
+ * inserting the missing unlock/revenue rows without charging again.
  */
 export async function unlockChapterWithCoins(
   db: D1Database,
@@ -433,79 +451,110 @@ export async function unlockChapterWithCoins(
     return { ok: false, error: 'Chương này đang đọc miễn phí, không cần mở khóa.', code: 'free' };
   }
   const price = input.isVipActive ? access.vipPriceCoins : access.priceCoins;
+  const ledgerRef = `unlock:${input.userId}:${input.chapterId}`;
+  const revenueRef = `coin_unlock:${input.userId}:${input.chapterId}`;
+  const grossVnd = price * COIN_VALUE_VND;
+  const authorAmount = Math.floor(grossVnd * settings.author_share_percent / 100);
+  const ledgerId = `coin_${randomHex(10)}`;
 
+  // Wallet row must exist so the ledger claim can read the balance.
   await db
     .prepare("INSERT OR IGNORE INTO coin_wallets (user_id, balance) VALUES (?, 0)")
     .bind(input.userId)
-    .run()
-    .catch(() => undefined);
-  const debit = await db
-    .prepare(
-      `UPDATE coin_wallets SET balance = balance - ?, updated_at = datetime('now')
-       WHERE user_id = ? AND balance >= ?`
-    )
-    .bind(price, input.userId, price)
     .run();
-  if (!debit.meta || Number(debit.meta.changes || 0) === 0) {
-    return { ok: false, error: 'Số dư xu không đủ. Hãy nạp thêm xu để mở khóa chương.', code: 'insufficient' };
+
+  // One transaction: ledger claim -> debit -> unlock -> author revenue.
+  // Every step after the claim is conditional on this call's ledger row,
+  // and the claim itself requires sufficient balance and no prior unlock,
+  // so concurrent unlocks charge exactly once and a failure anywhere
+  // rolls the whole spend back (chapter stays locked, balance untouched).
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, balance_after, reason, ref, story_id, chapter_id)
+         SELECT ?, ?, ?, (SELECT balance - ? FROM coin_wallets WHERE user_id = ?), 'unlock', ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM coin_wallets WHERE user_id = ? AND balance >= ?)
+           AND NOT EXISTS (SELECT 1 FROM chapter_unlocks WHERE user_id = ? AND chapter_id = ?)`
+      )
+      .bind(
+        ledgerId, input.userId, -price, price, input.userId, ledgerRef, input.story.id, input.chapterId,
+        input.userId, price, input.userId, input.chapterId
+      ),
+    db
+      .prepare(
+        `UPDATE coin_wallets SET balance = balance - ?, updated_at = datetime('now')
+         WHERE user_id = ? AND balance >= ?
+           AND EXISTS (SELECT 1 FROM coin_ledger WHERE id = ?)`
+      )
+      .bind(price, input.userId, price, ledgerId),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO chapter_unlocks (user_id, chapter_id, story_id, price_paid)
+         SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM coin_ledger WHERE id = ?)`
+      )
+      .bind(input.userId, input.chapterId, input.story.id, price, ledgerId),
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO author_revenue_ledger
+           (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
+         SELECT ?, ?, ?, 'coin_unlock', ?, ?, ?, ?, 'pending'
+         WHERE EXISTS (SELECT 1 FROM coin_ledger WHERE id = ?)`
+      )
+      .bind(
+        `rev_${randomHex(10)}`, input.story.author_id || null, input.story.id,
+        grossVnd, settings.author_share_percent, authorAmount, revenueRef, ledgerId
+      ),
+  ]);
+
+  if (Number(results[0]?.meta?.changes || 0) > 0) {
+    return { ok: true, alreadyUnlocked: false, pricePaid: price, balance: await getCoinBalance(db, input.userId) };
   }
 
-  const unlockInsert = await db
-    .prepare(
-      `INSERT OR IGNORE INTO chapter_unlocks (user_id, chapter_id, story_id, price_paid)
-       VALUES (?, ?, ?, ?)`
-    )
-    .bind(input.userId, input.chapterId, input.story.id, price)
-    .run()
-    .catch(() => null);
-  if (!unlockInsert?.meta || Number(unlockInsert.meta.changes || 0) === 0) {
-    // Lost a race with a parallel unlock: refund the debit, keep one unlock.
-    await creditCoins(db, {
-      userId: input.userId,
-      amount: price,
-      reason: 'refund',
-      ref: `unlock_refund:${input.userId}:${input.chapterId}:${randomHex(4)}`,
-      storyId: input.story.id,
-      chapterId: input.chapterId,
-    });
+  // Claim lost: either a parallel unlock won, the balance is insufficient,
+  // or a legacy partial spend left a ledger row without an unlock.
+  if (await hasUnlockedChapter(db, input.userId, input.chapterId)) {
     return { ok: true, alreadyUnlocked: true, pricePaid: 0, balance: await getCoinBalance(db, input.userId) };
   }
-
-  const balance = await getCoinBalance(db, input.userId);
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, balance_after, reason, ref, story_id, chapter_id)
-       VALUES (?, ?, ?, ?, 'unlock', ?, ?, ?)`
-    )
-    .bind(`coin_${randomHex(10)}`, input.userId, -price, balance, `unlock:${input.userId}:${input.chapterId}`, input.story.id, input.chapterId)
-    .run()
-    .catch(() => undefined);
-
-  // Author revenue share (recorded pending, paid out manually by admin).
-  const grossVnd = price * COIN_VALUE_VND;
-  const authorAmount = Math.floor(grossVnd * settings.author_share_percent / 100);
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO author_revenue_ledger
-         (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
-       VALUES (?, ?, ?, 'coin_unlock', ?, ?, ?, ?, 'pending')`
-    )
-    .bind(
-      `rev_${randomHex(10)}`,
-      input.story.author_id || null,
-      input.story.id,
-      grossVnd,
-      settings.author_share_percent,
-      authorAmount,
-      `coin_unlock:${input.userId}:${input.chapterId}`
-    )
-    .run()
-    .catch(() => undefined);
-
-  return { ok: true, alreadyUnlocked: false, pricePaid: price, balance };
+  const priorSpend = await db
+    .prepare('SELECT delta FROM coin_ledger WHERE ref = ? LIMIT 1')
+    .bind(ledgerRef)
+    .first<{ delta: number }>()
+    .catch(() => null);
+  if (priorSpend) {
+    // Already charged by an earlier (partial) attempt: grant the unlock and
+    // author revenue now, without charging again. Errors propagate so the
+    // state stays visible for reconciliation instead of silently diverging.
+    const paid = Math.abs(Number(priorSpend.delta || price));
+    const repairGross = paid * COIN_VALUE_VND;
+    await db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO chapter_unlocks (user_id, chapter_id, story_id, price_paid)
+           VALUES (?, ?, ?, ?)`
+        )
+        .bind(input.userId, input.chapterId, input.story.id, paid),
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO author_revenue_ledger
+             (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
+           VALUES (?, ?, ?, 'coin_unlock', ?, ?, ?, ?, 'pending')`
+        )
+        .bind(
+          `rev_${randomHex(10)}`, input.story.author_id || null, input.story.id,
+          repairGross, settings.author_share_percent,
+          Math.floor(repairGross * settings.author_share_percent / 100), revenueRef
+        ),
+    ]);
+    return { ok: true, alreadyUnlocked: true, pricePaid: 0, balance: await getCoinBalance(db, input.userId) };
+  }
+  return { ok: false, error: 'Số dư xu không đủ. Hãy nạp thêm xu để mở khóa chương.', code: 'insufficient' };
 }
 
-/** Record the author-pool share of a VIP payment (allocated later by admin). */
+/**
+ * Record the author-pool share of a VIP payment (allocated later by admin).
+ * Idempotent by ref; errors propagate so fulfilment can be retried instead
+ * of silently losing author-pool money.
+ */
 export async function recordVipPoolRevenue(
   db: D1Database,
   input: { orderId: string; amountVnd: number }
@@ -520,8 +569,7 @@ export async function recordVipPoolRevenue(
        VALUES (?, NULL, NULL, 'vip_pool', ?, ?, ?, ?, 'pool')`
     )
     .bind(`rev_${randomHex(10)}`, input.amountVnd, settings.vip_pool_share_percent, poolAmount, `vip_pool:${input.orderId}`)
-    .run()
-    .catch(() => undefined);
+    .run();
 }
 
 export interface CoinLedgerRow {
@@ -538,7 +586,8 @@ export interface CoinLedgerRow {
 export async function listCoinLedger(db: D1Database, userId: string, limit = 30): Promise<CoinLedgerRow[]> {
   await ensureCoinSchema(db);
   const res = await db
-    .prepare('SELECT * FROM coin_ledger WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?')
+    // vip_grant rows are zero-delta idempotency claims, not coin movements.
+    .prepare("SELECT * FROM coin_ledger WHERE user_id = ? AND reason <> 'vip_grant' ORDER BY created_at DESC, id DESC LIMIT ?")
     .bind(userId, Math.max(1, Math.min(100, limit)))
     .all<CoinLedgerRow>()
     .catch(() => ({ results: [] as CoinLedgerRow[] }));

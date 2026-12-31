@@ -11,6 +11,7 @@ import {
   rebuildChapterPack,
   writeChapterContentToShard,
 } from './shard-service';
+import { purgeStoryPublicArtifacts } from './studio-service';
 
 export type AdminActor = Pick<SessionUser, 'id' | 'email' | 'display_name' | 'role'>;
 
@@ -620,6 +621,11 @@ async function setTargetVisibility(
       `UPDATE stories SET is_published = ?, moderation_status = ?,
        deleted_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, updated_at = datetime('now') WHERE id = ?`
     ).bind(visible ? 1 : 0, visible ? 'visible' : deleted ? 'deleted' : 'hidden', deleted ? 1 : 0, targetId).run();
+    if (!visible && env) {
+      // Hiding/soft-deleting a story must also pull its public R2 packs,
+      // TOC and EPUB cache, or the CDN keeps serving every chapter.
+      await purgeStoryPublicArtifacts(env, targetId).catch(() => {});
+    }
     return { before, after: { is_published: visible ? 1 : 0, moderation_status: visible ? 'visible' : deleted ? 'deleted' : 'hidden' } };
   }
   if (targetType === 'chapter') {
@@ -941,6 +947,7 @@ export async function bulkAdminAction(
           await db.prepare("UPDATE stories SET is_published = 1, moderation_status = 'visible', deleted_at = NULL, updated_at = datetime('now') WHERE id = ?").bind(id).run();
         } else if (input.action === 'hide') {
           await db.prepare("UPDATE stories SET is_published = 0, moderation_status = 'hidden', updated_at = datetime('now') WHERE id = ?").bind(id).run();
+          if (env) await purgeStoryPublicArtifacts(env, id).catch(() => {});
         } else if (input.action === 'feature' || input.action === 'unfeature') {
           await db.prepare("UPDATE stories SET is_featured = ?, updated_at = datetime('now') WHERE id = ?")
             .bind(input.action === 'feature' ? 1 : 0, id).run();

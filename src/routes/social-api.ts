@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import type { AppVariables, CollectionRow, Env } from '../types';
-import { isAdminRole, normalizeEmail } from '../lib/auth';
+import { isAdminRole, normalizeEmail, verifyChapterUnlockValue } from '../lib/auth';
 import {
   addStoryToCollection,
   addStoryToSeries,
   canEditStory,
+  checkChapterReadAccess,
   createCollection,
   createNotification,
   createPseud,
@@ -52,6 +54,8 @@ socialApiRoutes.get('/stories/:storyId/comments', async (c) => {
     : false;
   if (!story.is_published && !canManage) return c.json({ error: 'Truyện đang tạm ẩn.' }, 404);
 
+  const ageConfirmed = getCookie(c, 'omninovel_age_ok') === '1';
+  let passwordUnlocked = false;
   let currentParagraphs;
   if (chapterId) {
     const chapter = await c.env.DB.prepare('SELECT * FROM chapters WHERE id = ? AND story_id = ? LIMIT 1')
@@ -60,9 +64,43 @@ socialApiRoutes.get('/stories/:storyId/comments', async (c) => {
     if (!chapter || (!chapter.is_published && !canManage)) {
       return c.json({ error: 'Không tìm thấy chương.' }, 404);
     }
-    if (paragraphIndex !== null || paragraphId) {
+    passwordUnlocked = await verifyChapterUnlockValue(
+      c.env,
+      chapterId,
+      getCookie(c, `omninovel_unlock_${chapterId}`)
+    ).catch(() => false);
+    const gate = await checkChapterReadAccess(c.env.DB, {
+      storyId,
+      chapterId,
+      viewerUserId: user?.id || null,
+      viewerRole: user?.role || null,
+      ageConfirmed,
+      passwordUnlocked,
+    });
+    const paragraphMode = paragraphIndex !== null || Boolean(paragraphId);
+    if (!gate.allowed && (paragraphMode || gate.reason === 'hidden' || gate.reason === 'not_found')) {
+      return c.json({ error: gate.message }, gate.status as 400 | 402 | 403 | 404);
+    }
+    if (paragraphMode && gate.allowed) {
       const hydrated = await hydrateChapterContent(c.env, chapter).catch(() => null);
       currentParagraphs = extractParagraphAnchors(hydrated?.content_md || chapter.content_md || '');
+    }
+  }
+  // Story-wide lists span chapters: resolve which password chapters this
+  // browser has actually unlocked so their excerpts may be shown.
+  const passwordUnlockedChapterIds: string[] = [];
+  if (!chapterId) {
+    const cookieHeader = c.req.header('cookie') || '';
+    for (const part of cookieHeader.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 1) continue;
+      const name = part.slice(0, eq).trim();
+      if (!name.startsWith('omninovel_unlock_')) continue;
+      const unlockedChapterId = name.slice('omninovel_unlock_'.length);
+      const value = decodeURIComponent(part.slice(eq + 1).trim());
+      if (await verifyChapterUnlockValue(c.env, unlockedChapterId, value).catch(() => false)) {
+        passwordUnlockedChapterIds.push(unlockedChapterId);
+      }
     }
   }
   const result = await listCommentsPage(c.env.DB, {
@@ -72,6 +110,10 @@ socialApiRoutes.get('/stories/:storyId/comments', async (c) => {
     paragraphId,
     currentParagraphs,
     viewerUserId: user?.id || null,
+    viewerRole: user?.role || null,
+    ageConfirmed,
+    passwordUnlocked,
+    passwordUnlockedChapterIds,
     storyAuthorId: story.author_id,
     storyOnly: c.req.query('story_only') === '1',
     sort: (c.req.query('sort') as 'best' | 'newest' | 'oldest') || 'best',
@@ -118,11 +160,32 @@ socialApiRoutes.post('/stories/:storyId/comments', async (c) => {
     let paragraphId = payload.paragraph_id ? String(payload.paragraph_id) : null;
     let paragraphExcerpt = payload.paragraph_excerpt ? String(payload.paragraph_excerpt) : null;
     let resolvedIndex = Number.isFinite(paragraphIndex) ? paragraphIndex : null;
+    const ageConfirmed = getCookie(c, 'omninovel_age_ok') === '1';
+    let passwordUnlocked = false;
     if (chapterId) {
       const chapter = await c.env.DB.prepare('SELECT * FROM chapters WHERE id = ? AND story_id = ? LIMIT 1')
         .bind(chapterId, storyId)
         .first<any>();
       if (!chapter || (!chapter.is_published && !canManage)) throw new Error('Không tìm thấy chương.');
+      passwordUnlocked = await verifyChapterUnlockValue(
+        c.env,
+        chapterId,
+        getCookie(c, `omninovel_unlock_${chapterId}`)
+      ).catch(() => false);
+      const gate = await checkChapterReadAccess(c.env.DB, {
+        storyId,
+        chapterId,
+        viewerUserId: user.id,
+        viewerRole: user.role,
+        ageConfirmed,
+        passwordUnlocked,
+      });
+      const paragraphMode = resolvedIndex !== null || Boolean(paragraphId);
+      if (!gate.allowed && (paragraphMode || gate.reason === 'hidden' || gate.reason === 'not_found')) {
+        // postComment re-checks (incl. replies inheriting a paragraph anchor);
+        // never hydrate a locked chapter to build an excerpt here.
+        throw new Error(gate.message || 'Bạn chưa có quyền đọc chương này.');
+      }
       if (resolvedIndex !== null || paragraphId) {
         const hydrated = await hydrateChapterContent(c.env, chapter).catch(() => null);
         const paragraphs = extractParagraphAnchors(hydrated?.content_md || chapter.content_md || '');
@@ -147,6 +210,9 @@ socialApiRoutes.post('/stories/:storyId/comments', async (c) => {
       body,
       isPrivate,
       isSpoiler,
+      viewerRole: user.role,
+      ageConfirmed,
+      passwordUnlocked,
     });
     if (!isPrivate) {
       try {

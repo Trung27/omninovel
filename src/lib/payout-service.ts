@@ -137,9 +137,26 @@ export function evaluatePayoutEligibility(input: EligibilityInput): Eligibility 
   return { eligible: reasons.length === 0, reasons };
 }
 
+/**
+ * CSV cell escaping + spreadsheet formula-injection guard: a value whose
+ * first non-whitespace character is =, +, - or @ (incl. leading tab/CR,
+ * which Excel strips before evaluating) is prefixed with a single quote so
+ * it renders as text, never as a formula.
+ */
 export function csvEscape(value: unknown): string {
-  const s = String(value ?? '');
+  let s = String(value ?? '');
+  if (/^[\s\uFEFF]*[=+\-@]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * Account / MoMo cell forced to text (="0123...") so Excel keeps leading
+ * zeros instead of coercing the number. Empty stays empty.
+ */
+export function csvTextCell(value: unknown): string {
+  const s = String(value ?? '');
+  if (!s) return '';
+  return `"=""${s.replace(/"/g, '""')}"""`;
 }
 
 export interface PayoutCsvRow {
@@ -162,9 +179,17 @@ export function buildPayoutCsv(rows: PayoutCsvRow[]): string {
   const lines = [header.map(csvEscape).join(',')];
   for (const r of rows) {
     lines.push(
-      [r.authorName, r.username, r.channel, r.bankName, r.account, r.holder, r.amountVnd, r.transferNote, r.status]
-        .map(csvEscape)
-        .join(',')
+      [
+        csvEscape(r.authorName),
+        csvEscape(r.username),
+        csvEscape(r.channel),
+        csvEscape(r.bankName),
+        csvTextCell(r.account),
+        csvEscape(r.holder),
+        csvEscape(r.amountVnd),
+        csvEscape(r.transferNote),
+        csvEscape(r.status),
+      ].join(',')
     );
   }
   // BOM so Excel opens Vietnamese text correctly.
@@ -521,18 +546,59 @@ export async function getVipPoolAvailable(db: D1Database): Promise<{ poolTotalVn
 }
 
 /**
- * Manually allocate part of the VIP pool to an author. The conditional
- * INSERT re-checks the remaining pool atomically, so allocations can
- * never exceed the pool even under concurrent admin clicks.
+ * Manually allocate part of the VIP pool to an author.
+ *
+ * Atomicity: the allocation row and the author's pending revenue row land
+ * in ONE db.batch() transaction (revenue insert conditional on this call's
+ * allocation), so a crash can never consume pool without crediting the
+ * author, or credit without consuming pool. The conditional INSERT
+ * re-checks the remaining pool inside the transaction, so concurrent
+ * allocations can never over-allocate.
+ *
+ * Double-submit guard: an identical allocation (same author/story/amount/
+ * period/note/admin) within 2 minutes is refused as a probable double
+ * click; a genuinely identical repeat must wait or change the note. When
+ * the caller supplies an idempotencyKey, the allocation id is derived from
+ * it and replaying the same key returns the original allocation instead.
  */
 export async function allocateVipPool(
   db: D1Database,
-  input: { authorId: string; storyId?: string | null; amountVnd: number; periodLabel: string; note?: string; createdBy: string }
+  input: {
+    authorId: string;
+    storyId?: string | null;
+    amountVnd: number;
+    periodLabel: string;
+    note?: string;
+    createdBy: string;
+    idempotencyKey?: string;
+  }
 ): Promise<{ ok: true; allocationId: string; availableAfterVnd: number } | { ok: false; error: string }> {
   await ensurePayoutSchema(db);
   const amount = Math.round(Number(input.amountVnd) || 0);
   if (amount <= 0) return { ok: false, error: 'Số tiền phân bổ phải lớn hơn 0.' };
   if (!input.authorId) return { ok: false, error: 'Hãy chọn tác giả nhận phân bổ.' };
+  const periodLabel = String(input.periodLabel || '').trim().slice(0, 40);
+  const note = String(input.note || '').slice(0, 500);
+  const idempotencyKey = String(input.idempotencyKey || '').trim();
+  if (idempotencyKey && !/^[A-Za-z0-9_-]{8,64}$/.test(idempotencyKey)) {
+    return { ok: false, error: 'Khóa chống trùng phân bổ không hợp lệ.' };
+  }
+  const allocationId = idempotencyKey ? `vipalloc_${idempotencyKey}` : `vipalloc_${randomHex(8)}`;
+
+  if (idempotencyKey) {
+    const existing = await db
+      .prepare('SELECT id, author_id, amount_vnd FROM vip_pool_allocations WHERE id = ? LIMIT 1')
+      .bind(allocationId)
+      .first<{ id: string; author_id: string; amount_vnd: number }>()
+      .catch(() => null);
+    if (existing) {
+      if (existing.author_id !== input.authorId || Number(existing.amount_vnd) !== amount) {
+        return { ok: false, error: 'Khóa chống trùng đã dùng cho một phân bổ khác.' };
+      }
+      const pool = await getVipPoolAvailable(db);
+      return { ok: true, allocationId, availableAfterVnd: pool.availableVnd };
+    }
+  }
 
   const author = await db
     .prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
@@ -556,36 +622,77 @@ export async function allocateVipPool(
   }
 
   const settings = await getPayoutSettings(db);
-  const allocationId = `vipalloc_${randomHex(8)}`;
   const ledgerId = `rev_${randomHex(10)}`;
-  const insert = await db
-    .prepare(
-      `INSERT INTO vip_pool_allocations (id, author_id, story_id, amount_vnd, period_label, note, ledger_id, created_by)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE (SELECT COALESCE(SUM(author_amount_vnd), 0) FROM author_revenue_ledger WHERE source = 'vip_pool' AND status = 'pool')
-           - (SELECT COALESCE(SUM(amount_vnd), 0) FROM vip_pool_allocations) >= ?`
-    )
-    .bind(
-      allocationId, input.authorId, storyId, amount,
-      String(input.periodLabel || '').trim().slice(0, 40),
-      String(input.note || '').slice(0, 500), ledgerId, input.createdBy, amount
-    )
-    .run();
-  if (!insert.meta || Number(insert.meta.changes || 0) === 0) {
+  let results: D1Result[];
+  try {
+    results = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO vip_pool_allocations (id, author_id, story_id, amount_vnd, period_label, note, ledger_id, created_by)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?
+           WHERE (SELECT COALESCE(SUM(author_amount_vnd), 0) FROM author_revenue_ledger WHERE source = 'vip_pool' AND status = 'pool')
+               - (SELECT COALESCE(SUM(amount_vnd), 0) FROM vip_pool_allocations) >= ?
+             AND (? = 1 OR NOT EXISTS (
+               SELECT 1 FROM vip_pool_allocations
+               WHERE author_id = ? AND COALESCE(story_id, '') = COALESCE(?, '')
+                 AND amount_vnd = ? AND period_label = ? AND note = ? AND created_by = ?
+                 AND created_at >= datetime('now', '-2 minutes')))`
+        )
+        .bind(
+          allocationId, input.authorId, storyId, amount, periodLabel, note, ledgerId, input.createdBy,
+          amount, idempotencyKey ? 1 : 0,
+          input.authorId, storyId, amount, periodLabel, note, input.createdBy
+        ),
+      db
+        .prepare(
+          `INSERT INTO author_revenue_ledger
+             (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
+           SELECT ?, ?, ?, 'vip_allocation', ?, ?, ?, ?, 'pending'
+           WHERE EXISTS (SELECT 1 FROM vip_pool_allocations WHERE id = ?)`
+        )
+        .bind(ledgerId, input.authorId, storyId, amount, settings.vip_pool_share_percent, amount, `vip_alloc:${allocationId}`, allocationId),
+    ]);
+  } catch (err) {
+    // Concurrent replay with the same idempotency key: the winner's row is
+    // the result (our batch rolled back, nothing double-allocated).
+    if (idempotencyKey) {
+      const existing = await db
+        .prepare('SELECT id, author_id, amount_vnd FROM vip_pool_allocations WHERE id = ? LIMIT 1')
+        .bind(allocationId)
+        .first<{ id: string; author_id: string; amount_vnd: number }>()
+        .catch(() => null);
+      if (existing && existing.author_id === input.authorId && Number(existing.amount_vnd) === amount) {
+        const pool = await getVipPoolAvailable(db);
+        return { ok: true, allocationId, availableAfterVnd: pool.availableVnd };
+      }
+    }
+    throw err;
+  }
+  if (!results[0]?.meta || Number(results[0].meta.changes || 0) === 0) {
+    if (!idempotencyKey) {
+      const duplicate = await db
+        .prepare(
+          `SELECT 1 AS ok FROM vip_pool_allocations
+           WHERE author_id = ? AND COALESCE(story_id, '') = COALESCE(?, '')
+             AND amount_vnd = ? AND period_label = ? AND note = ? AND created_by = ?
+             AND created_at >= datetime('now', '-2 minutes') LIMIT 1`
+        )
+        .bind(input.authorId, storyId, amount, periodLabel, note, input.createdBy)
+        .first<{ ok: number }>()
+        .catch(() => null);
+      if (duplicate) {
+        return {
+          ok: false,
+          error: 'Phân bổ giống hệt vừa được thực hiện trong 2 phút qua (có thể do bấm hai lần). Nếu muốn phân bổ thêm khoản giống hệt, hãy đợi 2 phút hoặc đổi ghi chú.',
+        };
+      }
+    }
     const pool = await getVipPoolAvailable(db);
     return {
       ok: false,
       error: `Quỹ VIP chờ phân bổ chỉ còn ${pool.availableVnd.toLocaleString('vi-VN')}đ, không đủ để phân bổ ${amount.toLocaleString('vi-VN')}đ.`,
     };
   }
-  await db
-    .prepare(
-      `INSERT INTO author_revenue_ledger
-         (id, author_id, story_id, source, gross_vnd, share_percent, author_amount_vnd, ref, status)
-       VALUES (?, ?, ?, 'vip_allocation', ?, ?, ?, ?, 'pending')`
-    )
-    .bind(ledgerId, input.authorId, storyId, amount, settings.vip_pool_share_percent, amount, `vip_alloc:${allocationId}`)
-    .run();
   const pool = await getVipPoolAvailable(db);
   return { ok: true, allocationId, availableAfterVnd: pool.availableVnd };
 }
@@ -663,8 +770,11 @@ export async function listPayoutItems(db: D1Database, batchId: string): Promise<
 
 /**
  * Mark one payout item paid after the admin transferred money manually.
- * Conditional flip pending -> paid makes double-marking a no-op error;
- * linked ledger rows become 'paid' and are locked from then on.
+ * The item flip and the linked-ledger settlement land in ONE db.batch()
+ * transaction; the flip requires the batch to still be 'open', so it can
+ * never race a batch cancellation into a paid item inside a cancelled
+ * batch (or vice versa). Double-marking is a no-op error; paid ledger rows
+ * are locked from then on.
  */
 export async function markPayoutItemPaid(
   db: D1Database,
@@ -688,25 +798,38 @@ export async function markPayoutItemPaid(
   if (item.status === 'paid') return { ok: false, error: 'Khoản này đã được đánh dấu đã chi, không chi hai lần.' };
   if (item.status !== 'pending') return { ok: false, error: 'Khoản chi không còn ở trạng thái chờ chi.' };
 
-  const flip = await db
-    .prepare(
-      `UPDATE payout_items SET status = 'paid', method = ?, txn_ref = ?, paid_date = ?,
-         paid_at = datetime('now'), note = ?
-       WHERE id = ? AND status = 'pending'`
-    )
-    .bind(method, txnRef, paidDate, String(input.note || '').slice(0, 500), input.itemId)
-    .run();
-  if (!flip.meta || Number(flip.meta.changes || 0) === 0) {
+  const results = await db.batch([
+    db
+      .prepare(
+        `UPDATE payout_items SET status = 'paid', method = ?, txn_ref = ?, paid_date = ?,
+           paid_at = datetime('now'), note = ?
+         WHERE id = ? AND status = 'pending'
+           AND EXISTS (SELECT 1 FROM payout_batches WHERE id = payout_items.batch_id AND status = 'open')`
+      )
+      .bind(method, txnRef, paidDate, String(input.note || '').slice(0, 500), input.itemId),
+    db
+      .prepare(
+        `UPDATE author_revenue_ledger SET status = 'paid'
+         WHERE status = 'in_batch'
+           AND id IN (SELECT ledger_id FROM payout_item_ledger WHERE item_id = ? AND active = 1)
+           AND EXISTS (SELECT 1 FROM payout_items WHERE id = ? AND status = 'paid' AND txn_ref = ?)`
+      )
+      .bind(input.itemId, input.itemId, txnRef),
+  ]);
+  if (!results[0]?.meta || Number(results[0].meta.changes || 0) === 0) {
+    const fresh = await db
+      .prepare(
+        `SELECT i.status AS item_status, b.status AS batch_status
+         FROM payout_items i JOIN payout_batches b ON b.id = i.batch_id WHERE i.id = ? LIMIT 1`
+      )
+      .bind(input.itemId)
+      .first<{ item_status: string; batch_status: string }>()
+      .catch(() => null);
+    if (fresh && fresh.batch_status !== 'open') {
+      return { ok: false, error: 'Đợt chi này đã hủy hoặc đã hoàn thành nên không đánh dấu đã chi được nữa.' };
+    }
     return { ok: false, error: 'Khoản này vừa được xử lý ở nơi khác, hãy tải lại trang.' };
   }
-  await db
-    .prepare(
-      `UPDATE author_revenue_ledger SET status = 'paid'
-       WHERE status = 'in_batch' AND id IN (SELECT ledger_id FROM payout_item_ledger WHERE item_id = ? AND active = 1)`
-    )
-    .bind(input.itemId)
-    .run()
-    .catch(() => undefined);
 
   const remaining = await db
     .prepare("SELECT COUNT(*) AS cnt FROM payout_items WHERE batch_id = ? AND status = 'pending'")
@@ -715,65 +838,87 @@ export async function markPayoutItemPaid(
     .catch(() => null);
   let batchCompleted = false;
   if (Number(remaining?.cnt || 0) === 0) {
-    await db
+    const done = await db
       .prepare("UPDATE payout_batches SET status = 'completed', completed_at = datetime('now') WHERE id = ? AND status = 'open'")
       .bind(item.batch_id)
       .run()
-      .catch(() => undefined);
-    batchCompleted = true;
+      .catch(() => null);
+    batchCompleted = Number(done?.meta?.changes || 0) > 0;
+    if (!batchCompleted) {
+      const batch = await db
+        .prepare('SELECT status FROM payout_batches WHERE id = ? LIMIT 1')
+        .bind(item.batch_id)
+        .first<{ status: string }>()
+        .catch(() => null);
+      batchCompleted = batch?.status === 'completed';
+    }
   }
   return { ok: true, amountVnd: Number(item.amount_vnd || 0), batchCompleted };
 }
 
-/** Cancel an unpaid batch: claimed ledger rows return to pending. */
+/**
+ * Cancel an unpaid batch: claimed ledger rows return to pending.
+ *
+ * The batch status is claimed atomically FIRST (open -> cancelled, only
+ * when no item is paid). From that moment markPayoutItemPaid can no longer
+ * flip any item (it requires an open batch), so cancel and mark-paid can
+ * never both win. Releasing items is one db.batch(); if it fails, calling
+ * cancel again on the cancelled batch resumes releasing the rest.
+ */
 export async function cancelPayoutBatch(
   db: D1Database,
   batchId: string
 ): Promise<{ ok: true; releasedVnd: number } | { ok: false; error: string }> {
   await ensurePayoutSchema(db);
-  const batch = await db
-    .prepare('SELECT id, status FROM payout_batches WHERE id = ? LIMIT 1')
-    .bind(batchId)
-    .first<{ id: string; status: string }>()
-    .catch(() => null);
-  if (!batch) return { ok: false, error: 'Không tìm thấy đợt chi.' };
-  if (batch.status === 'cancelled') return { ok: false, error: 'Đợt chi này đã hủy trước đó.' };
-  const paid = await db
-    .prepare("SELECT COUNT(*) AS cnt FROM payout_items WHERE batch_id = ? AND status = 'paid'")
-    .bind(batchId)
-    .first<{ cnt: number }>()
-    .catch(() => null);
-  if (Number(paid?.cnt || 0) > 0) {
-    return { ok: false, error: 'Đợt chi đã có khoản đã chi nên không hủy được. Khoản đã chi được khóa cứng.' };
+  const claim = await db
+    .prepare(
+      `UPDATE payout_batches SET status = 'cancelled'
+       WHERE id = ? AND status = 'open'
+         AND NOT EXISTS (SELECT 1 FROM payout_items WHERE batch_id = ? AND status = 'paid')`
+    )
+    .bind(batchId, batchId)
+    .run();
+  if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
+    const batch = await db
+      .prepare('SELECT id, status FROM payout_batches WHERE id = ? LIMIT 1')
+      .bind(batchId)
+      .first<{ id: string; status: string }>()
+      .catch(() => null);
+    if (!batch) return { ok: false, error: 'Không tìm thấy đợt chi.' };
+    if (batch.status !== 'cancelled') {
+      return { ok: false, error: 'Đợt chi đã có khoản đã chi nên không hủy được. Khoản đã chi được khóa cứng.' };
+    }
+    // Already cancelled: fall through to resume releasing any items a
+    // crashed cancel left behind; error only when nothing is left.
+    const left = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM payout_items WHERE batch_id = ? AND status = 'pending'")
+      .bind(batchId)
+      .first<{ cnt: number }>()
+      .catch(() => null);
+    if (Number(left?.cnt || 0) === 0) {
+      return { ok: false, error: 'Đợt chi này đã hủy trước đó.' };
+    }
   }
   const items = await listPayoutItems(db, batchId);
+  const pendingItems = items.filter((item) => item.status === 'pending');
+  const statements: D1PreparedStatement[] = [];
   let releasedVnd = 0;
-  for (const item of items) {
-    if (item.status !== 'pending') continue;
-    await db
-      .prepare(
-        `UPDATE author_revenue_ledger SET status = 'pending'
-         WHERE status = 'in_batch' AND id IN (SELECT ledger_id FROM payout_item_ledger WHERE item_id = ? AND active = 1)`
-      )
-      .bind(item.id)
-      .run()
-      .catch(() => undefined);
-    await db
-      .prepare('UPDATE payout_item_ledger SET active = 0 WHERE item_id = ?')
-      .bind(item.id)
-      .run()
-      .catch(() => undefined);
-    await db
-      .prepare("UPDATE payout_items SET status = 'cancelled' WHERE id = ? AND status = 'pending'")
-      .bind(item.id)
-      .run()
-      .catch(() => undefined);
+  for (const item of pendingItems) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE author_revenue_ledger SET status = 'pending'
+           WHERE status = 'in_batch' AND id IN (SELECT ledger_id FROM payout_item_ledger WHERE item_id = ? AND active = 1)`
+        )
+        .bind(item.id),
+      db.prepare('UPDATE payout_item_ledger SET active = 0 WHERE item_id = ?').bind(item.id),
+      db
+        .prepare("UPDATE payout_items SET status = 'cancelled' WHERE id = ? AND status = 'pending'")
+        .bind(item.id)
+    );
     releasedVnd += Number(item.amount_vnd || 0);
   }
-  await db
-    .prepare("UPDATE payout_batches SET status = 'cancelled' WHERE id = ?")
-    .bind(batchId)
-    .run();
+  if (statements.length > 0) await db.batch(statements);
   return { ok: true, releasedVnd };
 }
 

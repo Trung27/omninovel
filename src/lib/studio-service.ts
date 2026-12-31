@@ -2,13 +2,24 @@ import type { Env, SessionUser } from '../types';
 import { ensureDot5Schema, isFutureDateTime, normalizeDateTimeInput, writeDot5Audit } from './dot5-schema';
 import { contentHash, countWords, slugify } from './markdown';
 import {
+  invalidateStoryEpubCache,
   notifyStoryFollowers,
   recalculateStoryStats,
   stripChapterTitlePrefix,
   updateChapterDetails,
 } from './novel-service';
 import { normalizeSearchText } from './search-text';
-import { hydrateChapterContent } from './shard-service';
+import { r2PackObjectKey, r2TocObjectKey } from './r2';
+import {
+  computePackIndex,
+  getShardBinding,
+  hydrateChapterContent,
+  hydrateChaptersContent,
+  listBoundShardIds,
+  pickBestWriteShard,
+  rebuildChapterPack,
+  writeChapterContentToShard,
+} from './shard-service';
 import { canEditStory } from './social-service';
 
 export interface StoryStudioMetadata {
@@ -39,10 +50,161 @@ export async function getStoryCategoryIds(db: D1Database, storyId: string): Prom
   return story?.category_id ? [story.category_id] : [];
 }
 
+
+/**
+ * Remove every public artifact of a story that just became hidden/scheduled:
+ * R2 chapter packs (directly fetchable from the public CDN), the R2 TOC and
+ * the cached EPUB. Packed chapters keep their prose: text whose only copy
+ * lives in a pack is restored to the private chapter store / D1 first, the
+ * same preservation setChapterVisibilitySafely does for a single chapter.
+ * rebuildChapterPack alone cannot do this at story level because it only
+ * filters on chapters.is_published, which stays 1 when a story is hidden.
+ */
+export async function purgeStoryPublicArtifacts(
+  env: Env,
+  storyId: string
+): Promise<{ packedChapters: number; restored: number; unrecovered: number }> {
+  const db = env.DB;
+  const packedRes = await db
+    .prepare(
+      `SELECT * FROM chapters
+       WHERE story_id = ? AND COALESCE(pack_shard, 0) >= 1
+       ORDER BY chapter_number ASC`
+    )
+    .bind(storyId)
+    .all<any>()
+    .catch(() => ({ results: [] as any[] }));
+  const packed = packedRes.results || [];
+  let restored = 0;
+  let unrecovered = 0;
+  if (packed.length) {
+    const needHydrate = packed.filter(
+      (ch) => !ch.content_md && Number(ch.content_shard || 0) < 1
+    );
+    if (needHydrate.length) {
+      await hydrateChaptersContent(env, needHydrate).catch(() => needHydrate);
+    }
+    const updates: D1PreparedStatement[] = [];
+    for (const ch of packed) {
+      let nextContentMd = ch.content_md || '';
+      let nextContentShard = Number(ch.content_shard || 0);
+      if (nextContentMd && nextContentShard < 1) {
+        // Prose only existed in the pack; move it to the private store.
+        if (env.MEDIA_BUCKET) {
+          const written = await writeChapterContentToShard(env, {
+            shardId: 0,
+            chapterId: ch.id,
+            storyId,
+            contentMd: nextContentMd,
+            isNew: true,
+          }).catch(() => ({ ok: false }));
+          if (written.ok) nextContentMd = '';
+        } else {
+          const targetShard = await pickBestWriteShard(env).catch(() => 0);
+          if (targetShard >= 1) {
+            const written = await writeChapterContentToShard(env, {
+              shardId: targetShard,
+              chapterId: ch.id,
+              storyId,
+              contentMd: nextContentMd,
+              isNew: true,
+            }).catch(() => ({ ok: false }));
+            if (written.ok) {
+              nextContentShard = targetShard;
+              nextContentMd = '';
+            }
+          }
+        }
+        restored++;
+      } else if (!nextContentMd && nextContentShard < 1) {
+        // Pack copy could not be read back. The public pack still has to go
+        // (hiding must not keep serving the text); count it for the caller.
+        unrecovered++;
+      }
+      updates.push(
+        db
+          .prepare(
+            'UPDATE chapters SET content_md = ?, content_shard = ?, pack_shard = 0 WHERE id = ?'
+          )
+          .bind(nextContentMd, nextContentShard, ch.id)
+      );
+    }
+    for (let i = 0; i < updates.length; i += 50) {
+      const slice = updates.slice(i, i + 50);
+      await db.batch(slice).catch(async () => {
+        for (const stmt of slice) await stmt.run().catch(() => {});
+      });
+    }
+  }
+
+  if (env.MEDIA_BUCKET) {
+    const keys = new Set<string>([r2TocObjectKey(storyId)]);
+    if (packed.length) {
+      const maxPackIndex = computePackIndex(
+        Math.max(...packed.map((ch) => Number(ch.chapter_number || 1)))
+      );
+      for (let idx = 0; idx <= maxPackIndex; idx++) keys.add(r2PackObjectKey(storyId, idx));
+    }
+    try {
+      let cursor: string | undefined = undefined;
+      do {
+        const listed = await env.MEDIA_BUCKET.list({
+          prefix: `packs/${storyId}/`,
+          cursor,
+          limit: 500,
+        });
+        for (const obj of listed.objects || []) keys.add(obj.key);
+        cursor = listed.truncated ? listed.cursor : undefined;
+      } while (cursor);
+    } catch {}
+    const keyList = Array.from(keys);
+    for (let i = 0; i < keyList.length; i += 500) {
+      await env.MEDIA_BUCKET.delete(keyList.slice(i, i + 500)).catch(() => {});
+    }
+  }
+
+  // Legacy D1-shard packs (no R2): same removal + stats unwind as story delete.
+  for (const shardId of listBoundShardIds(env)) {
+    const shardDb = getShardBinding(env, shardId);
+    if (!shardDb) continue;
+    const agg = await shardDb
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(compressed_bytes), 0) AS comp,
+                COALESCE(SUM(raw_bytes), 0) AS raw
+         FROM chapter_packs WHERE story_id = ?`
+      )
+      .bind(storyId)
+      .first<{ cnt: number; comp: number; raw: number }>()
+      .catch(() => null);
+    if (!agg?.cnt) continue;
+    await shardDb
+      .prepare('DELETE FROM chapter_packs WHERE story_id = ?')
+      .bind(storyId)
+      .run()
+      .catch(() => {});
+    await db
+      .prepare(
+        `UPDATE content_shards
+         SET pack_count = MAX(0, COALESCE(pack_count, 0) - ?),
+             pack_compressed_bytes = MAX(0, COALESCE(pack_compressed_bytes, 0) - ?),
+             pack_raw_bytes = MAX(0, COALESCE(pack_raw_bytes, 0) - ?),
+             updated_at = datetime('now')
+         WHERE shard_id = ?`
+      )
+      .bind(agg.cnt, agg.comp || 0, agg.raw || 0, shardId)
+      .run()
+      .catch(() => {});
+  }
+
+  await invalidateStoryEpubCache(env, storyId).catch(() => {});
+  return { packedChapters: packed.length, restored, unrecovered };
+}
+
 export async function saveStoryStudioMetadata(
   db: D1Database,
   storyId: string,
-  input: Partial<StoryStudioMetadata>
+  input: Partial<StoryStudioMetadata>,
+  env?: Env
 ): Promise<{ scheduled: boolean }> {
   await ensureDot5Schema(db);
   const categoryIds = Array.from(
@@ -112,6 +274,19 @@ export async function saveStoryStudioMetadata(
     });
   }
   await db.batch(statements);
+  if (env) {
+    // Scheduling (or saving metadata on an already-unpublished story, e.g.
+    // right after updateStoryDetails hid it) must not leave public packs,
+    // TOC or EPUB behind on the CDN.
+    const story = await db
+      .prepare('SELECT is_published FROM stories WHERE id = ? LIMIT 1')
+      .bind(storyId)
+      .first<{ is_published: number }>()
+      .catch(() => null);
+    if (scheduled || (story && !story.is_published)) {
+      await purgeStoryPublicArtifacts(env, storyId).catch(() => {});
+    }
+  }
   return { scheduled };
 }
 
@@ -263,11 +438,27 @@ export async function deleteChapterAutosave(
 export async function scheduleChapterPublication(
   db: D1Database,
   chapterId: string,
-  scheduledRaw: string | null
+  scheduledRaw: string | null,
+  env?: Env
 ): Promise<{ scheduled: boolean; scheduledPublishAt: string | null }> {
   await ensureDot5Schema(db);
   const scheduledPublishAt = scheduledRaw ? normalizeDateTimeInput(scheduledRaw) : null;
   const scheduled = Boolean(scheduledPublishAt && isFutureDateTime(scheduledPublishAt));
+  const before = scheduled
+    ? await db
+        .prepare(
+          `SELECT story_id, chapter_number, is_published, COALESCE(pack_shard, 0) AS pack_shard
+           FROM chapters WHERE id = ? LIMIT 1`
+        )
+        .bind(chapterId)
+        .first<{
+          story_id: string;
+          chapter_number: number;
+          is_published: number;
+          pack_shard: number;
+        }>()
+        .catch(() => null)
+    : null;
   await db
     .prepare(
       `UPDATE chapters SET scheduled_publish_at = ?,
@@ -276,6 +467,15 @@ export async function scheduleChapterPublication(
     )
     .bind(scheduled ? scheduledPublishAt : null, scheduled ? 1 : 0, chapterId)
     .run();
+  if (scheduled && env && before && (before.is_published || before.pack_shard >= 1)) {
+    // A previously public chapter must leave the public pack/TOC/EPUB now,
+    // not at its scheduled time. Rebuild restores its prose to D1/private
+    // storage before overwriting the pack and re-syncs the TOC.
+    await rebuildChapterPack(env, before.story_id, computePackIndex(before.chapter_number), {
+      purgePlainAfterPack: true,
+    }).catch(() => {});
+    await invalidateStoryEpubCache(env, before.story_id).catch(() => {});
+  }
   return { scheduled, scheduledPublishAt: scheduled ? scheduledPublishAt : null };
 }
 

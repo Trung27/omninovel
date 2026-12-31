@@ -371,22 +371,143 @@ export async function getVipOrderForUser(db: D1Database, orderId: string, userId
   return order;
 }
 
+const PLAN_RANK_SQL = (expr: string): string =>
+  `(CASE ${expr} WHEN 'patron' THEN 3 WHEN 'supporter' THEN 2 WHEN 'reader' THEN 1 ELSE 0 END)`;
+
+/**
+ * Grant/extend VIP for one paid order, exactly once per order.
+ *
+ * Idempotency + atomicity: a zero-delta coin_ledger claim row
+ * (ref vip_grant:{orderId}) and the entitlement upsert land in ONE
+ * db.batch() transaction; the upsert only runs when this call inserted the
+ * claim, so retrying fulfilment for the same order never extends twice.
+ * The extension itself is computed in SQL from the stored vip_until
+ * (MAX(vip_until, paidAt) + grant days), so two different orders fulfilled
+ * concurrently stack their days instead of overwriting each other, and a
+ * lower plan never downgrades plan_id while a higher plan is still active.
+ */
 async function grantVip(db: D1Database, order: VipOrderRow, paidAt: Date): Promise<string> {
-  const current = await db
+  await ensureCoinSchema(db);
+  const paidAtIso = paidAt.toISOString();
+  const claimRef = `vip_grant:${order.id}`;
+  const [current, markers] = await Promise.all([
+    db
+      .prepare('SELECT plan_id, vip_until, updated_at FROM vip_entitlements WHERE user_id = ? LIMIT 1')
+      .bind(order.user_id)
+      .first<{ plan_id: string; vip_until: string; updated_at: string }>()
+      .catch(() => null),
+    db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM coin_ledger WHERE ref = ?) AS claim_count,
+           (SELECT COUNT(*) FROM coin_ledger WHERE ref = ?) AS bonus_count,
+           (SELECT COUNT(*) FROM author_revenue_ledger WHERE ref = ?) AS pool_count,
+           (SELECT COUNT(*) FROM coin_ledger WHERE user_id = ? AND reason = 'vip_grant') AS user_claims`
+      )
+      .bind(claimRef, `vip_bonus:${order.id}`, `vip_pool:${order.id}`, order.user_id)
+      .first<{ claim_count: number; bonus_count: number; pool_count: number; user_claims: number }>()
+      .catch(() => null),
+  ]);
+  const candidate = computeVipUntil(current?.vip_until, paidAt);
+  if (Number(markers?.claim_count || 0) > 0) {
+    // Already granted for this order (fulfilment retry): no second extension.
+    return current?.vip_until || candidate;
+  }
+  // Legacy orders fulfilled before the vip_grant claim existed: bonus/pool
+  // rows are written after the grant, so their presence proves the grant
+  // already happened. The updated_at equality covers a crash between grant
+  // and bonus on a user with no claims yet. Backfill the claim only.
+  const legacyGranted = Boolean(
+    current &&
+      (Number(markers?.bonus_count || 0) > 0 ||
+        Number(markers?.pool_count || 0) > 0 ||
+        (current.updated_at === paidAtIso && Number(markers?.user_claims || 0) === 0))
+  );
+  const claimId = `coin_${randomHex(10)}`;
+  const claimStmt = db
+    .prepare(
+      `INSERT OR IGNORE INTO coin_ledger (id, user_id, delta, balance_after, reason, ref, story_id, chapter_id)
+       VALUES (?, ?, 0, 0, 'vip_grant', ?, NULL, NULL)`
+    )
+    .bind(claimId, order.user_id, claimRef);
+  if (legacyGranted) {
+    await claimStmt.run();
+    return current?.vip_until || candidate;
+  }
+  await db.batch([
+    claimStmt,
+    db
+      .prepare(
+        `INSERT INTO vip_entitlements (user_id, plan_id, vip_until, updated_at)
+         SELECT ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM coin_ledger WHERE id = ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           plan_id = CASE
+             WHEN vip_entitlements.vip_until > excluded.updated_at
+              AND ${PLAN_RANK_SQL('vip_entitlements.plan_id')} > ${PLAN_RANK_SQL('excluded.plan_id')}
+             THEN vip_entitlements.plan_id ELSE excluded.plan_id END,
+           vip_until = strftime('%Y-%m-%dT%H:%M:%fZ',
+             MAX(vip_entitlements.vip_until, excluded.updated_at), '+${VIP_GRANT_DAYS} days'),
+           updated_at = excluded.updated_at`
+      )
+      .bind(order.user_id, order.plan_id, candidate, paidAtIso, claimId),
+  ]);
+  const after = await db
     .prepare('SELECT vip_until FROM vip_entitlements WHERE user_id = ? LIMIT 1')
     .bind(order.user_id)
     .first<{ vip_until: string }>()
     .catch(() => null);
-  const vipUntil = computeVipUntil(current?.vip_until, paidAt);
-  await db
-    .prepare(
-      `INSERT INTO vip_entitlements (user_id, plan_id, vip_until, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET plan_id = excluded.plan_id,
-         vip_until = excluded.vip_until, updated_at = excluded.updated_at`
-    )
-    .bind(order.user_id, order.plan_id, vipUntil, paidAt.toISOString())
-    .run();
-  return vipUntil;
+  return after?.vip_until || candidate;
+}
+
+/**
+ * Whether every side effect of a paid order is already recorded. Used to
+ * make fulfilment safely retryable: a paid-but-unfulfilled order (crash or
+ * DB error after the paid claim) can be fulfilled again because every step
+ * is idempotent by ref.
+ */
+export async function isPaidOrderFulfilled(db: D1Database, order: VipOrderRow): Promise<boolean> {
+  await ensureCoinSchema(db);
+  const refs =
+    order.order_type === 'coin'
+      ? [`topup:${order.id}`]
+      : [
+          `vip_grant:${order.id}`,
+          ...(vipBonusCoins(order.plan_id) > 0 ? [`vip_bonus:${order.id}`] : []),
+        ];
+  for (const ref of refs) {
+    const row = await db
+      .prepare('SELECT 1 AS ok FROM coin_ledger WHERE ref = ? LIMIT 1')
+      .bind(ref)
+      .first<{ ok: number }>()
+      .catch(() => null);
+    if (!row) {
+      // Legacy VIP grant without a claim row: bonus/pool markers prove it.
+      if (ref.startsWith('vip_grant:')) {
+        const pool = await db
+          .prepare('SELECT 1 AS ok FROM author_revenue_ledger WHERE ref = ? LIMIT 1')
+          .bind(`vip_pool:${order.id}`)
+          .first<{ ok: number }>()
+          .catch(() => null);
+        const bonus = await db
+          .prepare('SELECT 1 AS ok FROM coin_ledger WHERE ref = ? LIMIT 1')
+          .bind(`vip_bonus:${order.id}`)
+          .first<{ ok: number }>()
+          .catch(() => null);
+        if (pool || bonus) continue;
+      }
+      return false;
+    }
+  }
+  if (order.order_type !== 'coin') {
+    const pool = await db
+      .prepare('SELECT 1 AS ok FROM author_revenue_ledger WHERE ref = ? LIMIT 1')
+      .bind(`vip_pool:${order.id}`)
+      .first<{ ok: number }>()
+      .catch(() => null);
+    if (!pool) return false;
+  }
+  return true;
 }
 
 /** Fulfil a paid order exactly once (refs make every side effect idempotent). */
@@ -427,6 +548,46 @@ export interface SepayProcessResult {
   coinsCredited?: number;
 }
 
+interface SepayTxRow {
+  sepay_id: number;
+  amount_vnd: number;
+  status: string;
+  reason: string;
+  order_id: string | null;
+  transfer_type: string;
+  payment_code: string | null;
+}
+
+async function getSepayTx(db: D1Database, sepayId: number): Promise<SepayTxRow | null> {
+  return db
+    .prepare('SELECT * FROM sepay_transactions WHERE sepay_id = ? LIMIT 1')
+    .bind(sepayId)
+    .first<SepayTxRow>()
+    .catch(() => null);
+}
+
+async function getOrderById(db: D1Database, orderId: string): Promise<VipOrderRow | null> {
+  return db
+    .prepare('SELECT * FROM vip_orders WHERE id = ? LIMIT 1')
+    .bind(orderId)
+    .first<VipOrderRow>()
+    .catch(() => null);
+}
+
+/**
+ * Fulfil an order that is already marked paid but whose entitlement/ledger
+ * side effects are missing (crash or DB error after the paid claim).
+ * fulfilPaidOrder is idempotent by ref, so this is safe to run any number
+ * of times; it uses the original paid_at so VIP days are not re-based.
+ */
+export async function retryFulfilPaidOrder(
+  db: D1Database,
+  order: VipOrderRow
+): Promise<{ vipUntil?: string; coinsCredited?: number }> {
+  const paidAt = order.paid_at ? new Date(order.paid_at) : new Date();
+  return fulfilPaidOrder(db, order, Number.isNaN(paidAt.getTime()) ? new Date() : paidAt);
+}
+
 export async function processSepayWebhook(
   db: D1Database,
   payload: SepayPayload,
@@ -444,7 +605,7 @@ export async function processSepayWebhook(
       `INSERT OR IGNORE INTO sepay_transactions
          (sepay_id, gateway, account_last4, content, payment_code, amount_vnd,
           transfer_type, status, reason, transaction_date, reference_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'unmatched', 'processing', ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'processing', '', ?, ?)`
     )
     .bind(
       sepayId,
@@ -459,7 +620,43 @@ export async function processSepayWebhook(
     )
     .run();
   if (!insert.meta || Number(insert.meta.changes || 0) === 0) {
-    return { status: 'duplicate' };
+    // Webhook retry. If the first attempt crashed after claiming the order
+    // paid but before fulfilling, finish fulfilment now instead of dropping
+    // the retry as a duplicate forever.
+    const tx = await getSepayTx(db, sepayId);
+    if (!tx || tx.status === 'matched' || tx.status === 'manual_matched') {
+      return { status: 'duplicate' };
+    }
+    const linkedOrder = tx.order_id
+      ? await getOrderById(db, tx.order_id)
+      : paymentCode
+        ? await db
+            .prepare('SELECT * FROM vip_orders WHERE payment_code = ? LIMIT 1')
+            .bind(paymentCode)
+            .first<VipOrderRow>()
+            .catch(() => null)
+        : null;
+    if (linkedOrder && linkedOrder.status === 'paid' && Number(tx.amount_vnd) === Number(linkedOrder.amount_vnd)) {
+      if (await isPaidOrderFulfilled(db, linkedOrder)) return { status: 'duplicate' };
+      const fulfilled = await retryFulfilPaidOrder(db, linkedOrder);
+      await db
+        .prepare("UPDATE sepay_transactions SET status = 'matched', reason = '', order_id = ? WHERE sepay_id = ? AND status NOT IN ('matched', 'manual_matched')")
+        .bind(linkedOrder.id, sepayId)
+        .run();
+      return { status: 'matched', orderId: linkedOrder.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+    }
+    // First attempt crashed before claiming the order: resume matching,
+    // claimed atomically so two retries cannot both resume.
+    const resume = await db
+      .prepare(
+        `UPDATE sepay_transactions SET status = 'processing', reason = ''
+         WHERE sepay_id = ? AND status = 'unmatched' AND reason IN ('processing', 'fulfil_failed')`
+      )
+      .bind(sepayId)
+      .run();
+    if (!resume.meta || Number(resume.meta.changes || 0) === 0) {
+      return { status: 'duplicate' };
+    }
   }
 
   const order = paymentCode
@@ -472,11 +669,26 @@ export async function processSepayWebhook(
 
   const outcome = evaluateSepayMatch(payload, order, expectedAccount, now);
   if (outcome.kind === 'unmatched') {
+    // A new transfer for an already-paid but unfulfilled order finishes the
+    // fulfilment (amount must still match exactly).
+    if (
+      outcome.reason === 'order_already_paid' &&
+      outcome.order &&
+      Number(payload.transferAmount) === Number(outcome.order.amount_vnd) &&
+      !(await isPaidOrderFulfilled(db, outcome.order))
+    ) {
+      const fulfilled = await retryFulfilPaidOrder(db, outcome.order);
+      await db
+        .prepare("UPDATE sepay_transactions SET status = 'matched', reason = '', order_id = ? WHERE sepay_id = ?")
+        .bind(outcome.order.id, sepayId)
+        .run();
+      return { status: 'matched', orderId: outcome.order.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+    }
     if (outcome.order && outcome.reason === 'order_expired' && outcome.order.status === 'pending') {
       await db.prepare("UPDATE vip_orders SET status = 'expired' WHERE id = ? AND status = 'pending'").bind(outcome.order.id).run().catch(() => undefined);
     }
     await db
-      .prepare("UPDATE sepay_transactions SET status = 'unmatched', reason = ?, order_id = ? WHERE sepay_id = ?")
+      .prepare("UPDATE sepay_transactions SET status = 'unmatched', reason = ?, order_id = ? WHERE sepay_id = ? AND status = 'processing'")
       .bind(outcome.reason, outcome.order?.id ?? null, sepayId)
       .run();
     return { status: 'unmatched', reason: outcome.reason, orderId: outcome.order?.id };
@@ -493,20 +705,37 @@ export async function processSepayWebhook(
     .run();
   if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
     await db
-      .prepare("UPDATE sepay_transactions SET status = 'unmatched', reason = 'order_already_paid', order_id = ? WHERE sepay_id = ?")
+      .prepare("UPDATE sepay_transactions SET status = 'unmatched', reason = 'order_already_paid', order_id = ? WHERE sepay_id = ? AND status = 'processing'")
       .bind(matched.id, sepayId)
       .run();
     return { status: 'unmatched', reason: 'order_already_paid', orderId: matched.id };
   }
-  const fulfilled = await fulfilPaidOrder(db, matched, now);
-  await db
-    .prepare("UPDATE sepay_transactions SET status = 'matched', reason = '', order_id = ? WHERE sepay_id = ?")
-    .bind(matched.id, sepayId)
-    .run();
-  return { status: 'matched', orderId: matched.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+  try {
+    const fulfilled = await fulfilPaidOrder(db, matched, now);
+    await db
+      .prepare("UPDATE sepay_transactions SET status = 'matched', reason = '', order_id = ? WHERE sepay_id = ?")
+      .bind(matched.id, sepayId)
+      .run();
+    return { status: 'matched', orderId: matched.id, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+  } catch (err) {
+    // Order stays paid; mark the transfer retryable and rethrow so the
+    // provider retries the webhook (or admin re-activates manually).
+    await db
+      .prepare("UPDATE sepay_transactions SET status = 'unmatched', reason = 'fulfil_failed', order_id = ? WHERE sepay_id = ?")
+      .bind(matched.id, sepayId)
+      .run()
+      .catch(() => undefined);
+    throw err;
+  }
 }
 
-/** Admin fallback: attach an unmatched (correct-amount) transfer to an order. */
+/**
+ * Admin fallback: attach an unmatched (correct-amount) transfer to an order.
+ * The transaction is claimed atomically BEFORE the order, so one transfer
+ * can never activate two orders under concurrent admin clicks. Also the
+ * recovery path for a paid-but-unfulfilled order: re-running with its
+ * transfer finishes fulfilment idempotently.
+ */
 export async function manualActivateFromTransaction(
   db: D1Database,
   sepayId: number,
@@ -514,28 +743,66 @@ export async function manualActivateFromTransaction(
   now = new Date()
 ): Promise<{ ok: true; vipUntil?: string; coinsCredited?: number } | { ok: false; error: string }> {
   await ensureSepaySchema(db);
-  const tx = await db
-    .prepare('SELECT * FROM sepay_transactions WHERE sepay_id = ? LIMIT 1')
-    .bind(sepayId)
-    .first<{ sepay_id: number; amount_vnd: number; status: string; transfer_type: string }>()
-    .catch(() => null);
+  const tx = await getSepayTx(db, sepayId);
   if (!tx) return { ok: false, error: 'Không tìm thấy giao dịch SePay.' };
-  if (tx.status === 'matched' || tx.status === 'manual_matched') {
-    return { ok: false, error: 'Giao dịch này đã được dùng để kích hoạt VIP.' };
-  }
   if (String(tx.transfer_type).toLowerCase() !== 'in') {
     return { ok: false, error: 'Chỉ giao dịch tiền vào mới kích hoạt được VIP.' };
   }
-  const order = await db
-    .prepare('SELECT * FROM vip_orders WHERE id = ? LIMIT 1')
-    .bind(orderId)
-    .first<VipOrderRow>()
-    .catch(() => null);
+  const order = await getOrderById(db, orderId);
   if (!order) return { ok: false, error: 'Không tìm thấy đơn.' };
-  if (order.status === 'paid') return { ok: false, error: 'Đơn này đã thanh toán.' };
   if (Number(tx.amount_vnd) !== Number(order.amount_vnd)) {
     return { ok: false, error: 'Số tiền giao dịch không khớp giá gói của đơn.' };
   }
+
+  const alreadyLinked = tx.order_id === order.id;
+  if (tx.status === 'matched' || (tx.status === 'manual_matched' && !alreadyLinked)) {
+    return { ok: false, error: 'Giao dịch này đã được dùng để kích hoạt VIP.' };
+  }
+
+  if (order.status === 'paid') {
+    if (await isPaidOrderFulfilled(db, order)) {
+      return { ok: false, error: 'Đơn này đã thanh toán và đã kích hoạt đầy đủ.' };
+    }
+    // Paid but unfulfilled: claim the transfer if it is still free, then
+    // finish fulfilment. A transfer already linked to this order (previous
+    // manual attempt that crashed mid-fulfil) may simply retry.
+    if (tx.status === 'unmatched') {
+      const claimTx = await db
+        .prepare(
+          `UPDATE sepay_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ?
+           WHERE sepay_id = ? AND status = 'unmatched' AND LOWER(transfer_type) = 'in'`
+        )
+        .bind(order.id, sepayId)
+        .run();
+      if (!claimTx.meta || Number(claimTx.meta.changes || 0) === 0) {
+        return { ok: false, error: 'Giao dịch vừa được dùng bởi lượt khác.' };
+      }
+    } else if (!(tx.status === 'manual_matched' && alreadyLinked)) {
+      return { ok: false, error: 'Giao dịch đang được xử lý, hãy thử lại sau ít phút.' };
+    }
+    const fulfilled = await retryFulfilPaidOrder(db, order);
+    return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+  }
+
+  if (tx.status === 'processing') {
+    return { ok: false, error: 'Giao dịch đang được xử lý tự động, hãy thử lại sau ít phút.' };
+  }
+  if (tx.status === 'manual_matched' && alreadyLinked) {
+    // Previous manual attempt claimed the transfer but crashed before
+    // claiming the order: resume below without re-claiming the transfer.
+  } else {
+    const claimTx = await db
+      .prepare(
+        `UPDATE sepay_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ?
+         WHERE sepay_id = ? AND status = 'unmatched' AND LOWER(transfer_type) = 'in'`
+      )
+      .bind(order.id, sepayId)
+      .run();
+    if (!claimTx.meta || Number(claimTx.meta.changes || 0) === 0) {
+      return { ok: false, error: 'Giao dịch vừa được dùng bởi lượt khác.' };
+    }
+  }
+
   const claim = await db
     .prepare(
       `UPDATE vip_orders SET status = 'paid', paid_at = ?, sepay_transaction_id = ?
@@ -544,13 +811,23 @@ export async function manualActivateFromTransaction(
     .bind(now.toISOString(), sepayId, order.id)
     .run();
   if (!claim.meta || Number(claim.meta.changes || 0) === 0) {
+    const fresh = await getOrderById(db, order.id);
+    if (fresh && fresh.status === 'paid' && !(await isPaidOrderFulfilled(db, fresh))) {
+      const fulfilled = await retryFulfilPaidOrder(db, fresh);
+      return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
+    }
+    // Release the transfer claim so it can be attached elsewhere.
+    await db
+      .prepare(
+        `UPDATE sepay_transactions SET status = 'unmatched', reason = 'order_already_paid', order_id = NULL
+         WHERE sepay_id = ? AND status = 'manual_matched' AND order_id = ?`
+      )
+      .bind(sepayId, order.id)
+      .run()
+      .catch(() => undefined);
     return { ok: false, error: 'Đơn vừa được xử lý bởi lượt khác.' };
   }
   const fulfilled = await fulfilPaidOrder(db, order, now);
-  await db
-    .prepare("UPDATE sepay_transactions SET status = 'manual_matched', reason = 'admin_manual', order_id = ? WHERE sepay_id = ?")
-    .bind(order.id, sepayId)
-    .run();
   return { ok: true, vipUntil: fulfilled.vipUntil, coinsCredited: fulfilled.coinsCredited };
 }
 

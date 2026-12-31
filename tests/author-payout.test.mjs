@@ -29,6 +29,19 @@ function makeDb() {
   return {
     sqlite,
     prepare: (sql) => wrap(sql),
+    // D1 batch = one transaction: all statements land or none do.
+    batch: async (stmts) => {
+      sqlite.exec('BEGIN');
+      try {
+        const results = [];
+        for (const stmt of stmts) results.push(await stmt.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
   };
 }
 
