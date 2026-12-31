@@ -74,7 +74,7 @@ export const ProfilePage: FC<{
           <a href="/library" class="btn btn-sm">📚 Tủ Sách</a>
           <a href="/settings" class="btn btn-sm">⚙ Cài đặt</a>
           <a href="/requests" class="btn btn-sm">📚 Yêu cầu truyện</a>
-          <a href="/feedback/tickets" class="btn btn-sm">🎫 Ticket của tôi</a>
+          <a href="/feedback/tickets" class="btn btn-sm">🛠 Phiếu hỗ trợ của tôi</a>
         </div>
       </div>
 

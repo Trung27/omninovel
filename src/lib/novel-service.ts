@@ -977,12 +977,15 @@ async function listSearchCandidates(
     );
     binds.push(like, like, like, like, like);
   }
-  const ftsTokens = Array.from(new Set([...rawTokens, ...tokens])).slice(0, 12);
+  // FTS index holds diacritic-folded text, so AND over folded tokens keeps
+  // no-diacritic recall while shrinking the candidate pool (OR over a short
+  // token like "la" matched nearly every summary containing "là").
+  const ftsTokens = Array.from(new Set(tokens)).slice(0, 8);
   let ftsClause = '';
   let ftsBind: string | null = null;
   if (ftsTokens.length > 0) {
     ftsClause = ' OR s.id IN (SELECT story_id FROM stories_fts WHERE stories_fts MATCH ?)';
-    ftsBind = ftsTokens.map((token) => `"${token.replace(/"/g, '')}"*`).join(' OR ');
+    ftsBind = ftsTokens.map((token) => `"${token.replace(/"/g, '')}"*`).join(' AND ');
   }
   const ageClause = opts.ageGateAccepted ? '' : " AND s.rating NOT IN ('M', 'E')";
   // Browse filters belong in this SQL, BEFORE the candidate LIMIT: taking
@@ -1082,7 +1085,28 @@ async function listSearchCandidates(
     rows = res.results || [];
   }
 
+  // Strong-match gate: a query containing a short token (<=2 chars, e.g.
+  // "la" from "Đấu La", which folds onto the function word "là") must match
+  // in title/slug/author, or as an intact phrase in tag/category/summary.
+  // Scattered weak matches (tag "Cung Đấu" + "là" in the summary) are not
+  // relevance. Queries of only longer tokens keep summary topic search.
+  const phrase = tokens.join(' ');
+  const hasShortToken = tokens.some((t) => t.length <= 2);
+  const phraseIn = (text: string | null | undefined) =>
+    tokens.length > 1 && ` ${normalizeSearchText(text)} `.includes(` ${phrase} `);
+  const keepRow = (row: SearchCandidateRow) => {
+    if (!hasShortToken) return true;
+    const strong = scoreSearchFields(query, [
+      { text: row.title, weight: 10 },
+      { text: row.slug.replace(/-/g, ' '), weight: 9 },
+      { text: row.original_author, weight: 7 },
+      { text: row.author_name, weight: 7 },
+      { text: row.author_username, weight: 5 },
+    ]);
+    return strong >= 0 || phraseIn(row.tags_text) || phraseIn(row.category_name) || phraseIn(row.summary);
+  };
   return rows
+    .filter(keepRow)
     .map((row) => ({
       ...row,
       score: scoreSearchFields(query, [
@@ -1984,6 +2008,8 @@ export interface PaginatedChaptersResult {
   access: ChapterAccessFilter;
   firstChapterNum: number;
   lastChapterNum: number;
+  /** Coin/early-access gate so the TOC can badge locked chapters. */
+  coinGate?: ChapterCoinGate | null;
 }
 
 export interface ChapterCoinGate {
@@ -2075,9 +2101,7 @@ export async function getStoryChaptersPage(
       )
       .bind(storyId)
       .first<{ cnt: number }>(),
-    access === 'all'
-      ? Promise.resolve(null)
-      : db
+    db
           .prepare(
             `SELECT s.work_type, COALESCE(s.is_exclusive_original, 0) AS is_exclusive_original,
                     cfg.lock_from_chapter, cs.early_access_days, cs.early_access_from
@@ -2099,13 +2123,14 @@ export async function getStoryChaptersPage(
   const totalChapters = countRow?.cnt || 0;
 
   const baseWhere = includeDrafts ? 'story_id = ?' : 'story_id = ? AND is_published = 1';
-  const accessWhere = chapterAccessWhere(access, {
+  const coinGate: ChapterCoinGate = {
     isExclusiveOriginal:
       gateRow?.work_type === 'original' && Number(gateRow?.is_exclusive_original || 0) === 1,
     coinLockFromChapter: gateRow?.lock_from_chapter,
     earlyAccessFrom: gateRow?.early_access_from,
     earlyAccessDays: gateRow?.early_access_days,
-  });
+  };
+  const accessWhere = chapterAccessWhere(access, coinGate);
   const numMatch = rawQ.match(/^(?:ch(?:ương|uong)?\s*|c\.\s*)?(\d+)$/i);
   const orderDir = sort === 'desc' ? 'DESC' : 'ASC';
 
@@ -2231,6 +2256,7 @@ export async function getStoryChaptersPage(
     access,
     firstChapterNum: firstRow?.chapter_number || chapters[0]?.chapter_number || 1,
     lastChapterNum: lastRow?.chapter_number || totalChapters || 1,
+    coinGate,
   };
 }
 

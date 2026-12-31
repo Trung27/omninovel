@@ -64,7 +64,7 @@ test('header is one-row discovery with search, account menu and admin guard', ()
   assert.match(layout, /omni_search_history/);
   assert.match(layout, /ArrowDown/);
   assert.match(layout, /AbortController/);
-  assert.match(layout, /Thể loại ▾/);
+  assert.match(layout, /Khám phá ▾/);
   assert.match(layout, /account-summary/);
   assert.match(layout, /\{isAdmin && <a class="dropdown-link" href="\/admin">/);
   assert.doesNotMatch(layout, /title=\{`Hồ sơ tài khoản \(\$\{user\.email\}\)`\}/);

@@ -239,7 +239,7 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
               style="border:0;color:#071014;font-weight:800;background:linear-gradient(135deg,#22d3ee,#818cf8 55%,#c084fc);"
               title="Truyện sáng tác gốc độc quyền tại Thế Giới Mới"
             >
-              ✦ Độc quyền
+              ★ Độc quyền
             </span>
           )}
           <span class="pill" style={formatAudiencePillStyle(story.audience)}>
@@ -636,7 +636,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
     <section style="margin-top:24px;" aria-labelledby="home-original-title">
       <div class="section-head" style="margin-top:0;">
         <div>
-          <h2 id="home-original-title" style="margin:0;">✦ Truyện Gốc Thế Giới Mới</h2>
+          <h2 id="home-original-title" style="margin:0;">★ Truyện Gốc Thế Giới Mới</h2>
           <p class="muted" style="margin:3px 0 0;font-size:0.84rem;">Sáng tác gốc &amp; độc quyền của nhà — đọc sớm, ủng hộ trực tiếp tác giả qua VIP.</p>
         </div>
         <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
@@ -658,7 +658,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
           </p>
           <span style="display:inline-flex;gap:8px;flex-wrap:wrap;">
             <a href="/studio" class="btn btn-primary btn-sm">✍ Đăng truyện gốc</a>
-            <a href="/truyen-goc" class="btn btn-sm">✦ Xem khu truyện gốc</a>
+            <a href="/truyen-goc" class="btn btn-sm">★ Xem khu truyện gốc</a>
           </span>
         </div>
       )}
@@ -2478,6 +2478,19 @@ export const StoryDetailPage: FC<{
   error,
 }) => {
   const totalChapters = chapterPagination ? chapterPagination.totalChapters : chapters.length;
+  const coinGate = chapterPagination?.coinGate || null;
+  const chapterGateBadge = (ch: ChapterRow): string | null => {
+    if (!coinGate?.isExclusiveOriginal || !ch.is_published) return null;
+    const lockFrom = Math.floor(Number(coinGate.coinLockFromChapter) || 0);
+    if (lockFrom > 0 && ch.chapter_number >= lockFrom) return '🪙 Khóa xu';
+    const days = Math.floor(Number(coinGate.earlyAccessDays) || 0);
+    const fromMs = coinGate.earlyAccessFrom ? Date.parse(String(coinGate.earlyAccessFrom).replace(' ', 'T') + (String(coinGate.earlyAccessFrom).endsWith('Z') ? '' : 'Z')) : NaN;
+    const pubMs = ch.published_at ? Date.parse(String(ch.published_at).replace(' ', 'T') + (String(ch.published_at).endsWith('Z') ? '' : 'Z')) : NaN;
+    if (days > 0 && Number.isFinite(pubMs) && (!Number.isFinite(fromMs) || pubMs > fromMs) && Date.now() < pubMs + days * 86400000) {
+      return '👑 Đọc sớm VIP';
+    }
+    return null;
+  };
   const filteredChaptersCount = chapterPagination ? chapterPagination.filteredCount : chapters.length;
   const tocPage = chapterPagination ? chapterPagination.page : 1;
   const tocPageSize = chapterPagination ? chapterPagination.pageSize : 100;
@@ -2688,7 +2701,7 @@ export const StoryDetailPage: FC<{
               aria-label="Truyện gốc độc quyền: đọc chương 1 và VIP đọc sớm"
             >
               <p style="margin:0;line-height:1.65;max-width:620px;">
-                <strong>✦ Truyện gốc độc quyền của Thế Giới Mới.</strong>{' '}
+                <strong>★ Truyện gốc độc quyền của Thế Giới Mới.</strong>{' '}
                 <span class="muted">
                   Bắt đầu từ chương 1; chương mới VIP đọc ngay khi đăng, độc giả thường chờ 3 ngày
                   hoặc mở khóa bằng xu để đọc vĩnh viễn.
@@ -3277,10 +3290,10 @@ export const StoryDetailPage: FC<{
               <button type="submit" class="btn btn-sm" style="min-height:36px;">Nhảy</button>
             </form>
             <a href={buildTocUrl(1, { sort: tocSort === 'asc' ? 'desc' : 'asc' })} class="btn btn-sm" style="padding:4px 9px;min-height:36px;font-size:0.78rem;">
-              {tocSort === 'desc' ? '⇅ Cũ nhất trước' : '⇅ Mới nhất trước'}
+              {tocSort === 'desc' ? '⇅ Đang mới → cũ · đảo thứ tự' : '⇅ Đang cũ → mới · đảo thứ tự'}
             </a>
             <a href={`/story/${story.slug}/chapter/${lastChapterNum}`} class="btn btn-sm" style="min-height:36px;">
-              Chương mới nhất
+              Đọc chương cuối (C.{lastChapterNum})
             </a>
             {lastReadChapterNum && (
               <a href={buildTocUrl(1, { q: '', access: 'all', focus: lastReadChapterNum })} class="btn btn-sm" style="min-height:36px;">
@@ -3307,6 +3320,7 @@ export const StoryDetailPage: FC<{
           {latestChapters.map((ch) => (
             <a href={`/story/${story.slug}/chapter/${ch.chapter_number}`} class="pill">
               C.{ch.chapter_number}
+              {chapterGateBadge(ch) ? ` · ${chapterGateBadge(ch)}` : ''}
               {ch.is_vip ? ' · VIP' : ''}
               {ch.password_hash ? ' · 🔒' : ''}
             </a>
@@ -3393,6 +3407,7 @@ export const StoryDetailPage: FC<{
                       <span class="toc-ch-num">C.{ch.chapter_number}</span>
                       <span class="toc-ch-title">{ch.title}</span>
                       {Boolean(ch.is_vip) && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">Thành viên/VIP</span>}
+                      {chapterGateBadge(ch) && <span class="pill" style="padding:1px 5px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);" title="Chương đang khóa xu hoặc trong thời gian đọc sớm VIP; bấm vào để xem lựa chọn mở khóa">{chapterGateBadge(ch)}</span>}
                       {ch.password_hash && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">🔒 Mật khẩu</span>}
                       {isCurrent && <span class="pill" style="padding:1px 5px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);">Đang đọc</span>}
                       {!ch.is_published && (
@@ -4229,7 +4244,7 @@ export const ReaderPage: FC<{
                   onclick="toggleReaderToolPanel('font')"
                   title="Đóng/mở cài đặt giao diện & cỡ chữ"
                 >
-                  <span>Aa Cỡ chữ</span>
+                  <span>Aa Cài đặt đọc</span>
                   <span id="rt-size-badge" style="opacity:0.78;font-weight:500;">19px</span>
                   <span id="rt-arrow-font">▾</span>
                 </button>
@@ -4260,7 +4275,7 @@ export const ReaderPage: FC<{
                 onclick="setReaderToolbarCollapsed(true)"
                 title="Thu gọn thanh công cụ thành nút nhỏ ở góc để không chiếm chỗ và che chữ"
               >
-                ▴ Thu gọn
+                ▴ Thu thanh công cụ
               </button>
             </div>
 
@@ -4301,7 +4316,7 @@ export const ReaderPage: FC<{
                     style="font-size:0.78rem;display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);"
                     title="Độ dãn dòng (khoảng cách giữa các dòng chữ)"
                   >
-                    <span>↕ Dãn dòng</span>
+                    <span>↕ Giãn dòng</span>
                     <strong id="r-lh-label" style="color:var(--text);min-width:24px;text-align:center;">1.9</strong>
                     <input
                       id="r-lh"
@@ -4346,7 +4361,7 @@ export const ReaderPage: FC<{
                   </button>
                   <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:5px;">
                     Tốc độ
-                    <input id="r-autoscroll-speed" type="range" min="10" max="120" step="10" value="40" oninput="applyReaderPrefs()" style="width:70px;" />
+                    <input id="r-autoscroll-speed" type="range" min="10" max="120" step="10" value="40" oninput="applyReaderPrefs()" style="width:70px;" /><output id="r-autoscroll-speed-label" style="min-width:28px;text-align:center;">40</output>
                   </label>
                   <button type="button" id="reader-focus-btn" class="btn btn-sm" onclick="toggleReaderFocusMode()">
                     ◎ Tập trung
@@ -4356,7 +4371,7 @@ export const ReaderPage: FC<{
                   </button>
                 </div>
                 <button type="button" class="reader-collapse-btn" onclick="toggleReaderToolPanel('font')">
-                  ▴ Đóng mục này
+                  ▴ Đóng cài đặt
                 </button>
               </div>
             </div>
@@ -4445,7 +4460,7 @@ export const ReaderPage: FC<{
                   style="margin-left:auto;"
                   onclick="toggleReaderToolPanel('tts')"
                 >
-                  ▴ Đóng mục này
+                  ▴ Đóng cài đặt
                 </button>
               </div>
             </div>
@@ -4505,7 +4520,7 @@ export const ReaderPage: FC<{
                 style="margin-left:auto;"
                 onclick="toggleReaderToolPanel('bgm')"
               >
-                ▴ Đóng mục này
+                ▴ Đóng cài đặt
               </button>
             </div>
           </div>
@@ -6687,6 +6702,8 @@ function applyReaderPrefs() {
   if (paper) paper.setAttribute('data-reader-bg', prefs.background);
   const badge = document.getElementById('rt-size-badge');
   if (badge) badge.textContent = prefs.size + 'px';
+  const spdLbl = document.getElementById('r-autoscroll-speed-label');
+  if (spdLbl) spdLbl.textContent = prefs.autoscrollSpeed;
   const lhLbl = document.getElementById('r-lh-label');
   if (lhLbl) lhLbl.textContent = lh;
   try { localStorage.setItem('omni_reader_prefs', JSON.stringify(prefs)); } catch(e) {}
@@ -8908,7 +8925,7 @@ export const AuthPage: FC<{
           <span class="auth-showcase-watermark" aria-hidden="true">界</span>
 
           <div style="position:relative;z-index:2;">
-            <span class="pill pill-fandom" style="margin-bottom:14px;">✦ CỔNG TÀI KHOẢN THẾ GIỚI MỚI</span>
+            <span class="pill pill-fandom" style="margin-bottom:14px;">★ CỔNG TÀI KHOẢN THẾ GIỚI MỚI</span>
             <h1 style="margin:0 0 10px;font-size:clamp(1.65rem,2.6vw,2.15rem);line-height:1.3;">
               Bước Vào{' '}
               <span
@@ -10877,7 +10894,7 @@ export const AdminPage: FC<{
           </div>
         </form>
         <form action="/api/admin/stories/exclusive" method="post" class="grid" style="gap:10px;">
-          <strong>✦ Gắn / gỡ nhãn “Độc quyền” cho truyện gốc</strong>
+          <strong>★ Gắn / gỡ nhãn “Độc quyền” cho truyện gốc</strong>
           <p class="muted" style="margin:0;line-height:1.7;">
             Chỉ truyện sáng tác gốc mới gắn được nhãn này; hệ thống tự từ chối truyện dịch/convert.
             Danh sách dưới đây gồm các truyện gốc mới nhất.
@@ -12669,7 +12686,7 @@ export const OfflineReaderPage: FC<{
                   id="off-tab-font"
                   onclick="toggleOfflineFontPanel()"
                 >
-                  <span>Aa Cỡ chữ</span>
+                  <span>Aa Cài đặt đọc</span>
                   <span id="off-size-badge" style="opacity:0.78;font-weight:500;">19px</span>
                   <span id="off-arrow-font">▾</span>
                 </button>
@@ -12724,7 +12741,7 @@ export const OfflineReaderPage: FC<{
                 style="font-size:0.78rem;display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);"
                 title="Độ dãn dòng"
               >
-                <span>↕ Dãn dòng</span>
+                <span>↕ Giãn dòng</span>
                 <strong id="off-r-lh-label" style="color:var(--text);min-width:24px;text-align:center;">1.9</strong>
                 <input
                   id="off-r-lh"
@@ -12743,7 +12760,7 @@ export const OfflineReaderPage: FC<{
                 style="margin-left:auto;"
                 onclick="toggleOfflineFontPanel()"
               >
-                ▴ Đóng mục này
+                ▴ Đóng cài đặt
               </button>
             </div>
           </div>

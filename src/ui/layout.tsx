@@ -1265,35 +1265,52 @@ body.reader-tool-panel-open .reader-toolbar-wrap { z-index: 69; }
   background: #ffffff; color: #1f2937;
   --surface: rgba(243, 244, 246, 0.92); --surface-solid: #ffffff; --surface-2: #f3f4f6;
   --text: #1f2937; --muted: #4b5563; --border: rgba(17, 24, 39, 0.14); --border-strong: rgba(17, 24, 39, 0.28);
-  --accent: #4338ca; --accent-2: #0284c7;
+  --accent: #4338ca; --accent-2: #0284c7; --accent-text: #ffffff;
 }
 .reader-paper[data-reader-bg="paper"] {
   background: #f7f0dc; color: #33291d;
   --surface: rgba(242, 232, 209, 0.94); --surface-solid: #f7f0dc; --surface-2: #ede2c8;
   --text: #33291d; --muted: #6b5d4f; --border: rgba(82, 56, 26, 0.16); --border-strong: rgba(82, 56, 26, 0.34);
-  --accent: #9a3412; --accent-2: #b45309;
+  --accent: #9a3412; --accent-2: #b45309; --accent-text: #fff9f0;
 }
 .reader-paper[data-reader-bg="sepia"] {
   background: #ead9b8; color: #3b2d1d;
   --surface: rgba(227, 208, 173, 0.94); --surface-solid: #ead9b8; --surface-2: #dfcba3;
   --text: #3b2d1d; --muted: #6b533b; --border: rgba(82, 56, 26, 0.2); --border-strong: rgba(82, 56, 26, 0.38);
-  --accent: #9a3412; --accent-2: #b45309;
+  --accent: #9a3412; --accent-2: #b45309; --accent-text: #fff9f0;
 }
 .reader-paper[data-reader-bg="dark-blue"] {
   background: #0d1b2e; color: #dbeafe;
   --surface: rgba(18, 35, 58, 0.92); --surface-solid: #0d1b2e; --surface-2: #152842;
   --text: #dbeafe; --muted: #93c5fd; --border: rgba(147, 197, 253, 0.18); --border-strong: rgba(147, 197, 253, 0.36);
-  --accent: #38bdf8; --accent-2: #818cf8;
+  --accent: #38bdf8; --accent-2: #818cf8; --accent-text: #04101d;
 }
 .reader-paper[data-reader-bg="dark"] {
   background: #111318; color: #e5e7eb;
   --surface: rgba(24, 28, 36, 0.94); --surface-solid: #111318; --surface-2: #1b202b;
   --text: #e5e7eb; --muted: #9ca3af; --border: rgba(255, 255, 255, 0.14); --border-strong: rgba(255, 255, 255, 0.28);
-  --accent: #fbbf24; --accent-2: #38bdf8;
+  --accent: #fbbf24; --accent-2: #38bdf8; --accent-text: #14110a;
 }
 .reader-paper[data-reader-bg="light"] .muted,
 .reader-paper[data-reader-bg="paper"] .muted,
 .reader-paper[data-reader-bg="sepia"] .muted { color: #6b5d4f; }
+/* Reader paper owns its text colour in every site theme: title/body/buttons
+   inside a light paper must never inherit pale dark-theme text, and the
+   reverse for dark papers. No colour transition on the paper itself, so a
+   background switch never passes through white-on-white. */
+.reader-paper { transition: none; }
+.reader-paper[data-reader-bg="light"], .reader-paper[data-reader-bg="paper"], .reader-paper[data-reader-bg="sepia"] { color-scheme: light; }
+.reader-paper[data-reader-bg="dark-blue"], .reader-paper[data-reader-bg="dark"] { color-scheme: dark; }
+.reader-paper h1, .reader-paper h2, .reader-paper .reader-content, .reader-paper .reader-content p { color: inherit; }
+.reader-paper .btn:not(.btn-primary):not(.btn-danger) { color: var(--text); background: var(--surface-2); border-color: var(--border-strong); }
+.reader-paper .btn-primary { color: var(--accent-text); }
+/* Toolbar/tab focus + active state stay legible in every theme combo. */
+.reader-tab-btn:focus-visible, .reader-collapse-btn:focus-visible, .reader-mini-pill:focus-visible,
+.btn:focus-visible, .theme-btn:focus-visible, a:focus-visible, button:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.reader-tab-btn.active { color: var(--accent-text); }
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
 .reader-content { text-align: var(--reader-align, left); overflow-wrap: break-word; }
 .reader-content p { margin-bottom: 1.15em; }
 .reader-paragraph.find-hit { background: color-mix(in srgb, var(--accent) 24%, transparent); outline: 1px solid var(--accent); }
@@ -3215,6 +3232,22 @@ img.story-cover {
   white-space: normal; overflow: visible; text-overflow: clip;
   overflow-wrap: break-word; line-height: 1.4;
 }
+/* Tester round 20261231-2: floating UI never covers page bottom content,
+   footer sticks to viewport bottom on short pages, form controls keep
+   Vietnamese diacritics unclipped, story-card badges stay bounded. */
+body { display: flex; flex-direction: column; }
+body > main { flex: 1 0 auto; width: 100%; }
+body:has(.omni-install-pill.show) { padding-bottom: calc(150px + env(safe-area-inset-bottom, 0px)); scroll-padding-bottom: 150px; }
+body:has(.toc-drawer.open) .omni-install-pill, body:has(.p-drawer.open) .omni-install-pill,
+body:has(.toc-drawer.open) .admin-chat-dock, body:has(.p-drawer.open) .admin-chat-dock { display: none !important; }
+select.input, .input select, select { min-height: 44px; line-height: 1.45; padding-right: 32px; }
+.reader-tool-panel.open { max-height: min(36dvh, max(120px, calc(100dvh - var(--topbar-h, 68px) - 190px - env(safe-area-inset-bottom, 0px)))); }
+@media (max-width: 820px) {
+  .reader-tool-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .reader-tool-tabs::-webkit-scrollbar { display: none; }
+  .toc-scroll-box { max-height: none; overflow-y: visible; }
+}
+
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -3330,7 +3363,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
               <a href="/vip" class={`nav-link ${activePath === '/vip' ? 'active' : ''}`}>VIP</a>
               <a href="/ranking" class={`nav-link ${activePath === '/ranking' ? 'active' : ''}`}>Xếp Hạng</a>
               <details class="header-menu genre-menu">
-                <summary class="nav-link" aria-label="Mở danh mục thể loại">Thể loại ▾</summary>
+                <summary class="nav-link" aria-label="Mở menu khám phá: thể loại, bộ sưu tập, thử thách">Khám phá ▾</summary>
                 <div class="dropdown-panel">
                   <div class="genre-grid">
                     <a class="dropdown-link" href="/browse?category=tien-hiep">Tiên Hiệp</a>
@@ -3406,6 +3439,8 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                     <div class="search-suggest-head">{user.display_name} · {formatRoleVi(user.role)}</div>
                     <a class="dropdown-link" href="/profile">👤 Hồ sơ</a>
                     <a class="dropdown-link" href="/library">🔖 Tủ sách &amp; đọc tiếp</a>
+                    <a class="dropdown-link" href="/xu#lich-su-xu">🪙 Xu của tôi <span data-coin-balance></span></a>
+                    <a class="dropdown-link" href="/vip">👑 VIP / Ủng hộ <span data-vip-state></span></a>
                     <a class="dropdown-link" href="/notifications">🔔 Thông báo{unreadNotifications > 0 ? ` (${unreadNotifications})` : ''}</a>
                     <a class="dropdown-link" href="/studio">✍ Phòng Sáng Tác</a>
                     <a class="dropdown-link" href="/convert-studio">🔄 Phòng Chuyển Ngữ</a>
@@ -3479,7 +3514,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
               <div class="mobile-drawer-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
                 <a href="/" class="btn btn-sm">🏠 Trang Chủ</a>
                 <a href="/browse" class="btn btn-sm">📚 Kho Truyện</a>
-                <a href="/truyen-goc" class="btn btn-sm">✦ Truyện Gốc</a>
+                <a href="/truyen-goc" class="btn btn-sm">★ Truyện Gốc</a>
                 <a href="/vip" class="btn btn-sm">👑 VIP / Ủng Hộ</a>
                 <a href="/ranking" class="btn btn-sm">🏆 Bảng Xếp Hạng</a>
                 <a href="/collections" class="btn btn-sm">🗂 Bộ Sưu Tập</a>
@@ -3565,7 +3600,9 @@ function syncThemeButtons(theme) {
   });
 }
 function switchOmniTheme(theme) {
+  document.documentElement.classList.add('theme-switching');
   document.documentElement.setAttribute('data-theme', theme);
+  requestAnimationFrame(function(){ requestAnimationFrame(function(){ document.documentElement.classList.remove('theme-switching'); }); });
   var themeColors = { xianxia: '#071014', scifi: '#050814', paper: '#f4ecdc', light: '#f3f6fb' };
   var themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta && themeColors[theme]) themeMeta.setAttribute('content', themeColors[theme]);
@@ -3578,6 +3615,19 @@ function switchOmniTheme(theme) {
 (function(){
   var cur = document.documentElement.getAttribute('data-theme') || 'scifi';
   syncThemeButtons(cur);
+})();
+// Account menu coin/VIP state, fetched once (only rendered when logged in).
+(function(){
+  var balEl = document.querySelector('[data-coin-balance]');
+  if (!balEl) return;
+  fetch('/api/coin/balance', { credentials: 'same-origin' })
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .then(function(d){
+      if (!d) return;
+      balEl.textContent = '· ' + Number(d.balance || 0).toLocaleString('vi-VN') + ' xu';
+      var vipEl = document.querySelector('[data-vip-state]');
+      if (vipEl) vipEl.textContent = d.entitlement && d.entitlement.active ? '· đang VIP' : '· chưa VIP';
+    }).catch(function(){});
 })();
 
 // --- CHAPTER/TOC NAV LOADING + START-TOP (begin) ---

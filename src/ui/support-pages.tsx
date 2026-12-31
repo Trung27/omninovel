@@ -655,7 +655,7 @@ export const FeedbackPage: FC<{
           </p>
         </div>
         <span style="display:flex;gap:8px;flex-wrap:wrap;">
-          {user && <a href="/feedback/tickets" class="btn btn-sm">🎫 Ticket của tôi</a>}
+          {user && <a href="/feedback/tickets" class="btn btn-sm">🛠 Phiếu hỗ trợ của tôi</a>}
           <a href="/" class="btn btn-sm">← Về Trang Chủ</a>
         </span>
       </div>

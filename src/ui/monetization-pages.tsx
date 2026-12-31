@@ -34,7 +34,7 @@ export const OriginalStoriesPage: FC<{
   >
     <section style={heroStyle}>
       <div style={`display:inline-block;padding:4px 14px;border-radius:999px;font-weight:800;font-size:0.8rem;color:#071014;background:${BRAND_GRADIENT};`}>
-        ✦ TRUYỆN GỐC · ĐỘC QUYỀN
+        ★ TRUYỆN GỐC · ĐỘC QUYỀN
       </div>
       <h1 style="margin:12px 0 8px;font-size:clamp(1.5rem,4vw,2.2rem);">Truyện Gốc Thế Giới Mới</h1>
       <p class="muted" style="max-width:680px;margin:0 auto;line-height:1.7;">
@@ -50,7 +50,7 @@ export const OriginalStoriesPage: FC<{
     </section>
 
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
-      <span class="btn btn-sm btn-primary" aria-current="page">✦ Truyện gốc Độc quyền đã sẵn sàng</span>
+      <span class="btn btn-sm btn-primary" aria-current="page">★ Truyện gốc Độc quyền đã sẵn sàng</span>
       <span class="muted" style="font-size:0.86rem;">
         {total.toLocaleString('vi-VN')} truyện · Chỉ hiển thị tác phẩm gốc đã hoàn thiện và được ban quản trị xác nhận
       </span>
@@ -130,7 +130,7 @@ export const VipPage: FC<{
     {user && (
       <p style="text-align:center;margin:0 0 16px;">
         Số dư xu của bạn: <strong style="color:var(--accent);">🪙 {coinBalance.toLocaleString('vi-VN')} xu</strong>
-        {' · '}<a href="/xu">Nạp xu / xem lịch sử xu</a>
+        {' · '}<a href="/xu#lich-su-xu">Nạp xu / xem lịch sử xu</a>
       </p>
     )}
     {entitlement?.active && (
@@ -207,7 +207,7 @@ export const VipPage: FC<{
           <div id="vip-order-panel" class="card" style="display:none;padding:20px;text-align:center;margin-bottom:16px;border-color:var(--accent);">
             <h3 style="margin-top:0;">⚡ Đơn VIP của bạn</h3>
             <p id="vip-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ thanh toán… trang sẽ tự cập nhật khi tiền vào.</p>
-            <p style="margin:12px 0 0;"><a id="vip-order-pay-link" href="#" class="btn btn-primary" style="display:none;">Mở trang thanh toán payOS</a></p>
+            <p style="margin:12px 0 0;"><a id="vip-order-pay-link" href="/xu" class="btn btn-primary" style="display:none;">Mở trang thanh toán payOS</a></p>
           </div>
           <div class="grid grid-2">
             {payment.hasMomo && (
@@ -246,7 +246,7 @@ export const VipPage: FC<{
             {payment.contactNote ? ` ${payment.contactNote}` : ''}
           </p>
           <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
-            <a href="/truyen-goc" class="btn btn-primary">✦ Đọc truyện gốc</a>
+            <a href="/truyen-goc" class="btn btn-primary">★ Đọc truyện gốc</a>
             <a href="/feedback" class="btn">💬 Liên hệ admin</a>
           </div>
         </>
@@ -555,12 +555,15 @@ export const CoinPage: FC<{
     <section class="card" id="coin-order-panel" style="display:none;margin-top:20px;padding:20px;text-align:center;border-color:var(--accent);">
       <h3 style="margin-top:0;">⚡ Đơn nạp xu của bạn</h3>
       <p id="coin-order-status" style="font-weight:700;margin:10px 0 0;">⏳ Đang chờ thanh toán… xu sẽ tự cộng khi tiền vào, kể cả ban đêm.</p>
-      <p style="margin:12px 0 0;"><a id="coin-order-pay-link" href="#" class="btn btn-primary" style="display:none;">Mở trang thanh toán payOS</a></p>
+      <p style="margin:12px 0 0;"><a id="coin-order-pay-link" href="/xu" class="btn btn-primary" style="display:none;">Mở trang thanh toán payOS</a></p>
     </section>
 
-    {user && ledger.length > 0 && (
-      <section class="card" style="margin-top:20px;padding:22px;">
+    {user && (
+      <section class="card" id="lich-su-xu" style="margin-top:20px;padding:22px;">
         <h2 style="margin-top:0;">Lịch sử xu</h2>
+        {ledger.length === 0 ? (
+          <p class="muted" style="margin:0;line-height:1.7;">Chưa có giao dịch xu nào. Khi bạn nạp xu, nhận xu thưởng VIP hoặc mở khóa chương, lịch sử sẽ hiện tại đây.</p>
+        ) : (
         <div style="display:grid;gap:8px;">
           {ledger.map((row) => (
             <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:8px;">
@@ -572,6 +575,13 @@ export const CoinPage: FC<{
             </div>
           ))}
         </div>
+        )}
+      </section>
+    )}
+    {!user && (
+      <section class="card" id="lich-su-xu" style="margin-top:20px;padding:22px;">
+        <h2 style="margin-top:0;">Lịch sử xu</h2>
+        <p class="muted" style="margin:0;line-height:1.7;"><a href="/auth?next=/xu%23lich-su-xu">Đăng nhập</a> để xem lịch sử nạp xu, xu thưởng và mở khóa chương của bạn.</p>
       </section>
     )}
 
@@ -679,9 +689,10 @@ export const CoinGatePage: FC<{
         <p style="max-width:540px;margin:14px auto 0;">
           {reason === 'early_access' ? (
             <>
-              Đây là chương gốc mới đăng. <strong>VIP đọc ngay</strong>, độc giả thường chờ tới{' '}
-              <strong>{freeAt ? formatDateVi(freeAt) : 'sau 3 ngày'}</strong> sẽ đọc miễn phí —
-              hoặc mở khóa ngay bằng xu, đọc vĩnh viễn.
+              Chương này đang trong thời gian đọc sớm kể từ khi đăng.{' '}
+              <strong>VIP đọc miễn phí ngay</strong>, độc giả thường đọc miễn phí từ{' '}
+              <strong>{freeAt ? formatDateVi(freeAt) : 'sau 3 ngày'}</strong> —
+              hoặc mở khóa ngay bằng xu để đọc vĩnh viễn.
             </>
           ) : (
             <>Tác giả khóa chương này bằng xu để có thu nhập từ tác phẩm gốc. Mở khóa một lần, đọc vĩnh viễn chương này.</>
@@ -689,8 +700,12 @@ export const CoinGatePage: FC<{
         </p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:18px 0 6px;">
           <span class="pill" style="padding:8px 14px;font-size:0.95rem;">
-            Giá mở khóa: <strong>{priceCoins.toLocaleString('vi-VN')} xu</strong>
-            {isVipActive ? <> · VIP giảm 20% còn <strong style="color:var(--accent);">{vipPriceCoins.toLocaleString('vi-VN')} xu</strong></> : <> · VIP chỉ {vipPriceCoins.toLocaleString('vi-VN')} xu</>}
+            {reason === 'early_access' ? (
+              <>Mở khóa đọc vĩnh viễn: <strong>{priceCoins.toLocaleString('vi-VN')} xu</strong> · VIP đọc ngay, không tốn xu</>
+            ) : (
+              <>Giá mở khóa: <strong>{priceCoins.toLocaleString('vi-VN')} xu</strong>
+              {isVipActive ? <> · VIP giảm 20% còn <strong style="color:var(--accent);">{vipPriceCoins.toLocaleString('vi-VN')} xu</strong></> : <> · VIP giảm 20% còn {vipPriceCoins.toLocaleString('vi-VN')} xu</>}</>
+            )}
           </span>
           {user && (
             <span class="pill" style="padding:8px 14px;font-size:0.95rem;">Số dư: <strong>🪙 {balance.toLocaleString('vi-VN')} xu</strong></span>
@@ -709,7 +724,7 @@ export const CoinGatePage: FC<{
         ) : (
           <p style="margin-top:16px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
             <a href="/xu" class="btn btn-primary">Nạp xu để mở khóa</a>
-            {!isVipActive && <a href="/vip" class="btn">👑 Đăng ký VIP đọc sớm + giảm 20%</a>}
+            {!isVipActive && <a href="/vip" class="btn">👑 Đăng ký VIP đọc sớm</a>}
           </p>
         )}
         <p class="muted" style="font-size:0.9rem;margin-top:14px;">
