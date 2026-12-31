@@ -211,7 +211,9 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
     // story is in the list); slicing the first 3 in storage order hid it
     // behind unrelated secondary categories.
     .sort((a, b) => Number(b.slug === highlightCategorySlug) - Number(a.slug === highlightCategorySlug))
-    .slice(0, 3);
+    // Cap at 2: with the badge row no longer clipped, 3 secondary badges
+    // stretched narrow desktop cards to 7+ badge rows.
+    .slice(0, 2);
   const updatedLabel = formatRelativeTimeVi(story.last_chapter_at || story.updated_at);
   const ratingAvg = story.rating_avg ? Number(story.rating_avg) : 0;
   return (

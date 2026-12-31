@@ -1706,7 +1706,7 @@ img.story-cover { display: block; }
      HTML, invisible on screen). min-height keeps rows roughly aligned. */
   margin-bottom: 6px; min-height: 58px; height: auto; overflow: visible;
 }
-.story-card-badges .pill { line-height: 1.35; white-space: nowrap; }
+.story-card-badges .pill { line-height: 1.35; white-space: nowrap; padding: 3px 8px; font-size: 0.72rem; }
 .story-card-title {
   margin: 3px 0 7px; font-size: 1.16rem; line-height: 1.32; min-height: 2.64em;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;

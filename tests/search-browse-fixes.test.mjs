@@ -229,7 +229,7 @@ test('filtered category badge wins a slot even when it is the 4th secondary', as
     html.indexOf('Phụ · Tiên Hiệp') < html.indexOf('Phụ · Võng Du'),
     'filtered category badge comes first among secondary badges'
   );
-  assert.equal((html.match(/>\s*Phụ · /g) || []).length, 3, 'still at most 3 secondary badges');
+  assert.equal((html.match(/>\s*Phụ · /g) || []).length, 2, 'at most 2 secondary badges so unclipped cards stay compact');
 });
 
 test('story card badge row never clips category badges (desktop + mobile)', () => {
