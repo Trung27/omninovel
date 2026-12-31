@@ -19,7 +19,12 @@
 
 export function isD1OverloadError(err: unknown): boolean {
   const msg = String((err as Error)?.message || err || '');
-  return /D1_ERROR.*overloaded|DB is overloaded|too many resources consumed|exceeded.*D1|D1.*daily row/i.test(
+  // Transient D1 states: overload, a long-running import holding the
+  // database (Sentry 2026-12-31 20:25 VN, cron resyncFtsBatch while a
+  // chapter publish/import was writing), throttling/429 and SQLite locks.
+  // Callers retry briefly or skip the tick; none of these is a code bug
+  // worth a Sentry exception.
+  return /D1_ERROR.*overloaded|DB is overloaded|too many resources consumed|exceeded.*D1|D1.*daily row|currently processing a long-running import|\b429\b|too many requests|rate.?limit|throttl|SQLITE_BUSY|database is locked/i.test(
     msg
   );
 }

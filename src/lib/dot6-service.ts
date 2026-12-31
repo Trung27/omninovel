@@ -3,7 +3,7 @@ import { isAdminRole } from './auth';
 import { buildEpub3Binary } from './epub';
 import { canEditStory } from './social-service';
 import { hydrateChaptersContent } from './shard-service';
-import { schemaSentinelExists } from './d1-resilience';
+import { isD1OverloadError, schemaSentinelExists } from './d1-resilience';
 
 export const SITE_ORIGIN = 'https://thegioimoiomninovel.id.vn';
 export const SITEMAP_PAGE_SIZE = 1000;
@@ -688,29 +688,60 @@ export function validatePushSubscription(input: unknown): { endpoint: string; p2
 export async function resyncFtsBatch(
   db: D1Database,
   syncStory: (db: D1Database, storyId: string) => Promise<void>,
-  limit = 25
-): Promise<{ processed: number; cursor: string; done: boolean; totalProcessed: number }> {
+  limit = 25,
+  opts: { force?: boolean } = {}
+): Promise<{ processed: number; cursor: string; done: boolean; totalProcessed: number; skipped?: boolean }> {
   await ensureDot6Schema(db);
   const safeLimit = Math.min(100, Math.max(1, Math.floor(limit || 25)));
   const state = await db.prepare('SELECT cursor_story_id, processed_count FROM fts_resync_state WHERE id = 1')
     .first<{ cursor_story_id: string; processed_count: number }>().catch(() => null);
   const cursor = state?.cursor_story_id || '';
-  const res = await db.prepare(
-    `SELECT id FROM stories WHERE is_published = 1 AND id > ? ORDER BY id ASC LIMIT ?`
-  ).bind(cursor, safeLimit).all<{ id: string }>();
-  const ids = (res.results || []).map((r) => r.id);
+  const baseTotal = Number(state?.processed_count || 0);
+  // Anti-overlap lease: cron ticks every 5 minutes and a batch normally
+  // finishes in seconds, so a last_run_at younger than 4 minutes means
+  // another run (cron or manual) is in flight — skip instead of piling
+  // duplicate FTS writes onto D1. Manual admin resync passes force.
+  if (!opts.force) {
+    try {
+      const claim = await db.prepare(
+        `UPDATE fts_resync_state SET last_run_at = datetime('now')
+         WHERE id = 1 AND (last_run_at IS NULL OR last_run_at <= datetime('now', '-4 minutes'))`
+      ).run();
+      if (!claim.meta?.changes) {
+        return { processed: 0, cursor, done: false, totalProcessed: baseTotal, skipped: true };
+      }
+    } catch (error) {
+      if (isD1OverloadError(error)) {
+        return { processed: 0, cursor, done: false, totalProcessed: baseTotal, skipped: true };
+      }
+      throw error;
+    }
+  }
   let last = cursor;
+  let processed = 0;
   try {
-    for (const id of ids) { await syncStory(db, id); last = id; }
+    const res = await db.prepare(
+      `SELECT id FROM stories WHERE is_published = 1 AND id > ? ORDER BY id ASC LIMIT ?`
+    ).bind(cursor, safeLimit).all<{ id: string }>();
+    const ids = (res.results || []).map((r) => r.id);
+    for (const id of ids) { await syncStory(db, id); last = id; processed += 1; }
     const done = ids.length < safeLimit;
-    const totalProcessed = Number(state?.processed_count || 0) + ids.length;
+    const totalProcessed = baseTotal + processed;
     await db.prepare(
       `UPDATE fts_resync_state SET cursor_story_id = ?, processed_count = ?, last_run_at = datetime('now'), last_error = '' WHERE id = 1`
     ).bind(done ? '' : last, done ? 0 : totalProcessed).run();
-    return { processed: ids.length, cursor: done ? '' : last, done, totalProcessed };
+    return { processed, cursor: done ? '' : last, done, totalProcessed };
   } catch (error) {
-    await db.prepare(`UPDATE fts_resync_state SET last_run_at = datetime('now'), last_error = ? WHERE id = 1`)
-      .bind(String((error as Error)?.message || error).slice(0, 500)).run().catch(() => {});
+    const message = String((error as Error)?.message || error).slice(0, 500);
+    // Transient D1 (long-running import / overload / 429): keep the
+    // progress already made, note the error, and let the next tick
+    // resume from the cursor instead of throwing to Sentry.
+    await db.prepare(
+      `UPDATE fts_resync_state SET cursor_story_id = ?, processed_count = ?, last_run_at = datetime('now'), last_error = ? WHERE id = 1`
+    ).bind(last, baseTotal + processed, message).run().catch(() => {});
+    if (isD1OverloadError(error)) {
+      return { processed, cursor: last, done: false, totalProcessed: baseTotal + processed, skipped: true };
+    }
     throw error;
   }
 }

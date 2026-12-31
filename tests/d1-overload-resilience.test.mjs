@@ -91,3 +91,25 @@ test('chapter route: secondary queries optional, coin gate fail-closed, no prod 
   const social = readFileSync(path.join(root, 'src/lib/social-service.ts'), 'utf8');
   assert.ok(!social.includes('CREATE TABLE IF NOT EXISTS vip_entitlements (user_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, vip_until TEXT NOT NULL, updated_at TEXT NOT NULL)`).run()'));
 });
+
+test('transient D1 import/429/lock errors are recognised, code bugs are not', async () => {
+  const mod = await bundle('src/lib/d1-resilience.ts', 'omninovel-d1res-');
+  // Sentry 2026-12-31 20:25 VN: cron resyncFtsBatch during a publish import.
+  assert.equal(mod.isD1OverloadError(new Error(
+    'D1_ERROR: Currently processing a long-running import.'
+  )), true);
+  assert.equal(mod.isD1OverloadError(new Error('HTTP 429 Too Many Requests')), true);
+  assert.equal(mod.isD1OverloadError(new Error('SQLITE_BUSY: database is locked')), true);
+  assert.equal(mod.isD1OverloadError(new Error('no such table: stories_fts')), false);
+  assert.equal(mod.isD1OverloadError(new Error('Cannot read properties of undefined')), false);
+});
+
+test('cron skips transient D1 ticks without Sentry; FTS resync has lease + resume', () => {
+  const index = readFileSync(path.join(root, 'src/index.tsx'), 'utf8');
+  assert.match(index, /isD1OverloadError\(err\)/);
+  assert.match(index, /skipped, transient D1/);
+  const dot6 = readFileSync(path.join(root, 'src/lib/dot6-service.ts'), 'utf8');
+  assert.match(dot6, /last_run_at <= datetime\('now', '-4 minutes'\)/);
+  assert.match(dot6, /skipped: true/);
+  assert.match(dot6, /isD1OverloadError\(error\)/);
+});

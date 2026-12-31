@@ -4,7 +4,7 @@ import { getCookie } from 'hono/cookie';
 import type { AppVariables, CategoryItem, CollectionRow, Env, SeriesRow, StoryRow, TagRow } from './types';
 import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole, verifyChapterUnlockValue } from './lib/auth';
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
-import { optionalD1, withD1Retry } from './lib/d1-resilience';
+import { isD1OverloadError, optionalD1, withD1Retry } from './lib/d1-resilience';
 import { BUILD_VERSION } from './lib/build-version';
 import { isCompleteHomeLatest, isCompleteHomeShared, isHomeDegraded } from './lib/home-health';
 import {
@@ -2739,7 +2739,13 @@ export default {
       try {
         await job();
       } catch (err) {
-        if (/exceeded D1.*daily row read limit/i.test(String(err))) return;
+        // Transient D1 states (overload, long-running import, 429
+        // throttling): skip this tick quietly, next cron run retries.
+        // Not a code bug, so no Sentry exception.
+        if (isD1OverloadError(err)) {
+          console.warn(`[cron] ${name} skipped, transient D1: ${String((err as Error)?.message || err).slice(0, 200)}`);
+          return;
+        }
         await captureServerException(env, err, {
           source: 'cron',
           url: `cron://*/5 * * * * (${name})`,

@@ -165,6 +165,6 @@ dot6ApiRoutes.post('/admin/fts/resync', async (c) => {
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ quản trị viên.' }, 403);
   const body = await c.req.json().catch(() => ({})) as { limit?: number };
-  const result = await resyncFtsBatch(c.env.DB, syncStoryFts, Number(body.limit || 25));
+  const result = await resyncFtsBatch(c.env.DB, syncStoryFts, Number(body.limit || 25), { force: true });
   return c.json({ ok: true, ...result });
 });
