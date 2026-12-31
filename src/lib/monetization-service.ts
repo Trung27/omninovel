@@ -33,7 +33,7 @@ export const VIP_PLANS: VipPlan[] = [
     priceVnd: 29000,
     tagline: 'Đọc sớm truyện gốc, ủng hộ tác giả nhà.',
     perks: [
-      'Đọc sớm chương gốc mới ngay khi đăng (độc giả thường chờ 3 ngày)',
+      'Đọc sớm chương gốc mới từ chương 11 ngay khi đăng (10 chương đầu miễn phí; độc giả thường chờ 3 ngày)',
       'Giảm 20% giá mở khóa chương bằng xu',
       'Tặng 50 xu mỗi kỳ VIP',
       'Huy hiệu VIP cạnh tên trong bình luận',

@@ -467,25 +467,36 @@ test('Exclusive-original early-access chapter never enters public pack, even via
     "INSERT OR REPLACE INTO coin_settings (id, author_share_percent, vip_pool_share_percent, default_price_coins, early_access_days, early_access_from) VALUES (1, 60, 50, 3, 3, datetime('now', '-1 day'))"
   );
 
+  // Chapters 1-10 are the free sample; the early-access gate starts at 11.
+  for (let n = 1; n <= 10; n++) {
+    await worker.fetch(
+      new Request('http://127.0.0.1:8788/api/chapters', {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: 'http://127.0.0.1:8788', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ story_id: story.id, title: `Chương ${n}`, content_md: `Nội dung mẫu chương ${n}.` }),
+      }),
+      env,
+      ctx
+    );
+  }
   const secret = 'Chính văn đọc sớm tuyệt đối không được nằm trong pack CDN công khai.';
   await worker.fetch(
     new Request('http://127.0.0.1:8788/api/chapters', {
       method: 'POST',
       headers: { Cookie: cookie, Origin: 'http://127.0.0.1:8788', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ story_id: story.id, title: 'Chương 1', content_md: secret }),
+      body: new URLSearchParams({ story_id: story.id, title: 'Chương 11', content_md: secret }),
     }),
     env,
     ctx
   );
 
   const rowAfterPublish = await env.DB.prepare(
-    'SELECT pack_shard, content_shard, content_md FROM chapters WHERE story_id = ? AND chapter_number = 1'
+    'SELECT pack_shard, content_shard, content_md FROM chapters WHERE story_id = ? AND chapter_number = 11'
   ).bind(story.id).first();
   assert.equal(Number(rowAfterPublish.pack_shard), 0, 'early-access chapter must stay unpacked');
   assert.equal(rowAfterPublish.content_md, secret, 'early-access prose must be preserved in D1');
-  assert.equal(env.MEDIA_BUCKET.store.has(`packs/${story.id}/p50-0.json.gz`), false, 'no public pack for a locked-only window');
 
-  const guest = await worker.fetch(new Request(`http://127.0.0.1:8788/story/${story.slug}/chapter/1`), env, ctx);
+  const guest = await worker.fetch(new Request(`http://127.0.0.1:8788/story/${story.slug}/chapter/11`), env, ctx);
   assert.equal(guest.status, 402);
   assert.doesNotMatch(await guest.text(), /Chính văn đọc sớm tuyệt đối/);
 
@@ -500,14 +511,21 @@ test('Exclusive-original early-access chapter never enters public pack, even via
   );
   assert.equal(packRun.status, 302);
   const rowAfterPackRun = await env.DB.prepare(
-    'SELECT pack_shard, content_md FROM chapters WHERE story_id = ? AND chapter_number = 1'
+    'SELECT pack_shard, content_md FROM chapters WHERE story_id = ? AND chapter_number = 11'
   ).bind(story.id).first();
   assert.equal(Number(rowAfterPackRun.pack_shard), 0, 'admin pack run must not pack early-access chapter');
   assert.equal(rowAfterPackRun.content_md, secret);
-  assert.equal(env.MEDIA_BUCKET.store.has(`packs/${story.id}/p50-0.json.gz`), false);
 
   // After the early-access window expires the chapter packs normally.
   sqlite.prepare("UPDATE chapters SET published_at = datetime('now', '-4 days') WHERE story_id = ?").run(story.id);
+  await worker.fetch(
+    new Request('http://127.0.0.1:8788/api/admin/shards/migrate-legacy', {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: 'http://127.0.0.1:8788' },
+    }),
+    env,
+    ctx
+  );
   const packRes = await worker.fetch(
     new Request(`http://127.0.0.1:8788/api/stories/${story.id}/chapter-pack/0`),
     env,
@@ -517,7 +535,7 @@ test('Exclusive-original early-access chapter never enters public pack, even via
   const raw = Buffer.from(await packRes.arrayBuffer());
   const text = packRes.headers.get('content-encoding') === 'gzip' ? zlib.gunzipSync(raw).toString('utf8') : raw.toString('utf8');
   const packJson = JSON.parse(text);
-  assert.equal(packJson.chapters.some((c) => c.n === 1 && c.md === secret), true);
+  assert.equal(packJson.chapters.some((c) => c.n === 11 && c.md === secret), true);
 });
 
 test('Web, iOS, and Android UI/CSS invariants (anti-copy editable inputs, non-overlapping fixed bars, reader paper contrast)', () => {

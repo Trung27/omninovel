@@ -1199,8 +1199,8 @@ export async function migrateLegacyChaptersToShards(
   // coin-locked are not packable and must not count as "remaining" either,
   // otherwise every admin pack run would rebuild their pack forever.
   const guestLockedSql = `(
-    s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1 AND (
-      (cfg.lock_from_chapter > 0 AND c.chapter_number >= cfg.lock_from_chapter)
+    s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1 AND c.chapter_number > 10 AND (
+      (COALESCE(cfg.lock_from_chapter, 0) > 0 AND c.chapter_number >= cfg.lock_from_chapter)
       OR (
         c.published_at > cs.early_access_from
         AND c.published_at > datetime('now', '-' || cs.early_access_days || ' days')

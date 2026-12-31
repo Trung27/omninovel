@@ -629,7 +629,7 @@ test('D29 evaluateChapterAccess parses stored published_at as UTC consistently',
   const published = '2026-12-31 00:00:00';
   const base = {
     story: { work_type: 'original', is_exclusive_original: 1 },
-    chapterNumber: 10,
+    chapterNumber: 11,
     config: null,
     settings: {
       default_price_coins: 3, early_access_days: 3,

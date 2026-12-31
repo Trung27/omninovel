@@ -77,18 +77,37 @@ test('translated/convert and non-house originals are never coin-locked', () => {
 });
 
 test('coin lock from author-chosen chapter, free chapters before it', () => {
-  const cfg = { story_id: 's1', lock_from_chapter: 10, price_coins: 6 };
-  assert.equal(access({ chapterNumber: 9, config: cfg }).allowed, true);
-  const locked = access({ chapterNumber: 10, config: cfg });
+  const cfg = { story_id: 's1', lock_from_chapter: 11, price_coins: 6 };
+  assert.equal(access({ chapterNumber: 10, config: cfg }).allowed, true);
+  const locked = access({ chapterNumber: 11, config: cfg });
   assert.equal(locked.allowed, false);
   assert.equal(locked.reason, 'coin_locked');
   assert.equal(locked.priceCoins, 6);
   assert.equal(locked.vipPriceCoins, 4); // floor(6 * 0.8)
   // VIP does not bypass a coin lock for free, only discounts it.
-  assert.equal(access({ chapterNumber: 10, config: cfg, isVipActive: true }).allowed, false);
+  assert.equal(access({ chapterNumber: 11, config: cfg, isVipActive: true }).allowed, false);
   // Unlocked / owner always read.
-  assert.equal(access({ chapterNumber: 10, config: cfg, hasUnlocked: true }).reason, 'unlocked');
-  assert.equal(access({ chapterNumber: 10, config: cfg, isOwnerOrAdmin: true }).allowed, true);
+  assert.equal(access({ chapterNumber: 11, config: cfg, hasUnlocked: true }).reason, 'unlocked');
+  assert.equal(access({ chapterNumber: 11, config: cfg, isOwnerOrAdmin: true }).allowed, true);
+});
+
+test('free sample: chapters 1-10 of exclusive originals always free, 11+ gated', () => {
+  assert.equal(svc.FREE_SAMPLE_CHAPTERS, 10);
+  const cfg = { story_id: 's1', lock_from_chapter: 1, price_coins: 6 };
+  const publishedAt = '2026-12-30T12:00:00.000Z';
+  const day1 = new Date('2026-12-31T12:00:00.000Z');
+  for (const n of [1, 10]) {
+    const a = access({ chapterNumber: n, config: cfg, publishedAt, now: day1 });
+    assert.equal(a.allowed, true);
+    assert.equal(a.reason, 'free');
+  }
+  const ch11 = access({ chapterNumber: 11, publishedAt, now: day1 });
+  assert.equal(ch11.allowed, false);
+  assert.equal(ch11.reason, 'early_access');
+  // TOC badge + filters mirror the gate.
+  assert.match(read('src/ui/pages.tsx'), /chapter_number <= 10/);
+  assert.match(read('src/lib/novel-service.ts'), /chapter_number > 10/);
+  assert.match(read('src/lib/dot6-service.ts'), /c\.chapter_number > 10/);
 });
 
 test('VIP early access: 3 days, then free for everyone', () => {

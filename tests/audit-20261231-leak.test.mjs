@@ -350,14 +350,14 @@ function seedCommentStory(sqlite, { rating = 'G', exclusive = 1 } = {}) {
       VALUES ('s1', 'truyen-1', 'Truyện Một', 'author1', 'cat1', '${rating}', 'original',
         ${exclusive}, 1);
     INSERT INTO story_coauthors (story_id, user_id) VALUES ('s1', 'coauthor1');
-    -- c1 free, c2 coin-locked (lock from 2), c3 password, c4 VIP chapter
+    -- c1 free sample, c2 coin-locked ch12 (lock from 12), c3 password ch13, c4 VIP ch14
     INSERT INTO chapters (id, story_id, chapter_number, title, content_md, is_published, is_vip, password_hash, published_at)
       VALUES ('c1', 's1', 1, 'Một', 'Đoạn mở đầu công khai.', 1, 0, NULL, '2020-06-01'),
-             ('c2', 's1', 2, 'Hai', 'Đoạn khóa xu bí mật.', 1, 0, NULL, '2020-06-02'),
-             ('c3', 's1', 3, 'Ba', 'Đoạn mật khẩu bí mật.', 1, 0, 'hash', '2020-06-03'),
-             ('c4', 's1', 4, 'Bốn', 'Đoạn VIP bí mật.', 1, 1, NULL, '2020-06-04');
+             ('c2', 's1', 12, 'Mười hai', 'Đoạn khóa xu bí mật.', 1, 0, NULL, '2020-06-02'),
+             ('c3', 's1', 13, 'Mười ba', 'Đoạn mật khẩu bí mật.', 1, 0, 'hash', '2020-06-03'),
+             ('c4', 's1', 14, 'Mười bốn', 'Đoạn VIP bí mật.', 1, 1, NULL, '2020-06-04');
     INSERT INTO story_coin_config (story_id, lock_from_chapter, price_coins)
-      VALUES ('s1', 2, 3);
+      VALUES ('s1', 12, 3);
   `);
 }
 
@@ -474,10 +474,10 @@ test('B/D7 age gate and VIP-early access also block paragraph excerpts/comments'
   const { sqlite, db } = seedDb();
   seedCommentStory(sqlite, { rating: 'M', exclusive: 1 });
   // Fresh chapter inside the 3-day VIP early-access window, not coin-locked
-  // by config alone for a free story check: use chapter 5 published now.
+  // by config alone for a free story check: use chapter 15 published now.
   sqlite.exec(`
     INSERT INTO chapters (id, story_id, chapter_number, title, content_md, is_published, published_at)
-      VALUES ('c5', 's1', 5, 'Năm', 'Đoạn đọc sớm bí mật.', 1, datetime('now'));
+      VALUES ('c5', 's1', 15, 'Mười lăm', 'Đoạn đọc sớm bí mật.', 1, datetime('now'));
     UPDATE story_coin_config SET lock_from_chapter = 0 WHERE story_id = 's1';
     INSERT INTO comments (id, story_id, chapter_id, paragraph_index, paragraph_excerpt, user_id, body)
       VALUES ('m5', 's1', 'c5', 0, 'Đoạn đọc sớm bí mật.', 'author1', 'Gốc');

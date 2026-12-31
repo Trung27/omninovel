@@ -267,7 +267,7 @@ const PUBLIC_STORY_WHERE = `s.is_published = 1 AND COALESCE(s.moderation_status,
 // evaluateChapterAccess in coin-service: exclusive original only,
 // lock_from_chapter, and published_at after the early-access epoch and
 // inside the last early_access_days. Requires the cfg/cs joins below.
-const GUEST_LOCKED_CHAPTER_SQL = `(s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1 AND ((cfg.lock_from_chapter > 0 AND c.chapter_number >= cfg.lock_from_chapter) OR (cs.id IS NOT NULL AND c.published_at > cs.early_access_from AND c.published_at > datetime('now', '-' || cs.early_access_days || ' days'))))`;
+const GUEST_LOCKED_CHAPTER_SQL = `(s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1 AND c.chapter_number > 10 AND ((COALESCE(cfg.lock_from_chapter, 0) > 0 AND c.chapter_number >= cfg.lock_from_chapter) OR (cs.id IS NOT NULL AND c.published_at > cs.early_access_from AND c.published_at > datetime('now', '-' || cs.early_access_days || ' days'))))`;
 const PUBLIC_CHAPTER_FROM = `FROM chapters c JOIN stories s ON s.id = c.story_id LEFT JOIN story_coin_config cfg ON cfg.story_id = c.story_id LEFT JOIN coin_settings cs ON cs.id = 1`;
 const PUBLIC_CHAPTER_WHERE = `c.is_published = 1 AND COALESCE(c.moderation_status, 'visible') = 'visible' AND c.deleted_at IS NULL AND (c.scheduled_publish_at IS NULL OR c.scheduled_publish_at <= datetime('now')) AND COALESCE(c.is_vip, 0) = 0 AND (c.password_hash IS NULL OR c.password_hash = '') AND NOT ${GUEST_LOCKED_CHAPTER_SQL}`;
 

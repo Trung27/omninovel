@@ -2045,12 +2045,12 @@ export function chapterAccessWhere(access: ChapterAccessFilter, gate?: ChapterCo
   let early = '0';
   if (gate?.isExclusiveOriginal) {
     const lockFrom = Math.floor(Number(gate.coinLockFromChapter) || 0);
-    if (lockFrom > 0) coin = `chapter_number >= ${lockFrom}`;
+    if (lockFrom > 0) coin = `(chapter_number > 10 AND chapter_number >= ${lockFrom})`;
     const days = Math.floor(Number(gate.earlyAccessDays) || 0);
     const from = String(gate.earlyAccessFrom || '').trim();
     if (days > 0 && /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?Z?)?$/.test(from)) {
       early =
-        `(published_at IS NOT NULL AND datetime(published_at) > datetime('${from.replace('T', ' ').replace(/Z$/, '')}')` +
+        `(chapter_number > 10 AND published_at IS NOT NULL AND datetime(published_at) > datetime('${from.replace('T', ' ').replace(/Z$/, '')}')` +
         ` AND datetime(published_at) > datetime('now', '-${days} days'))`;
     }
   }

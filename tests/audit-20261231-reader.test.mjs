@@ -297,15 +297,15 @@ test('B19 TOC free/locked knows coin + early, totalChapters counted directly', a
     INSERT INTO chapters (id, story_id, chapter_number, published_at)
       VALUES ('c6','s1',6,'2020-06-01 00:00:00');
   `);
-  // Chapter 6 is past lock_from=3, so it is coin-locked too; free = c1 only.
-  // (c2 is early-access, c3/c6 coin, c4 vip, c5 password.)
+  // Free sample 1-10: c2 early and c3/c6 coin-locked are still free.
+  // Locked = c4 vip, c5 password only.
   const free = await novel.getStoryChaptersPage(db, 's1', { access: 'free', knownPublishedCount: 999 });
-  assert.deepEqual(free.chapters.map((c) => c.chapter_number), [1]);
+  assert.deepEqual(free.chapters.map((c) => c.chapter_number), [1, 2, 3, 6]);
   assert.equal(free.totalChapters, 6);
   const locked = await novel.getStoryChaptersPage(db, 's1', { access: 'locked' });
-  assert.deepEqual(locked.chapters.map((c) => c.chapter_number), [2, 3, 4, 5, 6]);
+  assert.deepEqual(locked.chapters.map((c) => c.chapter_number), [4, 5]);
   const vip = await novel.getStoryChaptersPage(db, 's1', { access: 'vip' });
-  assert.deepEqual(vip.chapters.map((c) => c.chapter_number), [2, 4]);
+  assert.deepEqual(vip.chapters.map((c) => c.chapter_number), [4]);
 
   const neighbors = await novel.getStoryChapterWithNeighbors(db, 's1', 3, false, 999);
   assert.equal(neighbors.totalChapters, 6);

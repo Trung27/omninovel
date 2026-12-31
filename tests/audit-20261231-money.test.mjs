@@ -319,7 +319,7 @@ db.sqlite.prepare(
   "INSERT OR REPLACE INTO story_coin_config (story_id, lock_from_chapter, price_coins) VALUES ('story-d4', 1, 6)"
 ).run();
 const unlockInput = (userId, chapterId) => ({
-  userId, story, chapterId, chapterNumber: 5,
+  userId, story, chapterId, chapterNumber: 15,
   publishedAt: '2020-01-01T00:00:00.000Z', isVipActive: false,
 });
 

@@ -25,6 +25,9 @@ export const DEFAULT_CHAPTER_PRICE_COINS = 3;
 export const MIN_CHAPTER_PRICE_COINS = 3;
 export const MAX_CHAPTER_PRICE_COINS = 6;
 export const EARLY_ACCESS_DAYS = 3;
+/** Free sample: first 10 chapters of an exclusive original are always free
+ * (user decision 2026-12-31); VIP early access / coin lock start at 11. */
+export const FREE_SAMPLE_CHAPTERS = 10;
 
 export type ChapterPriceValidation =
   | { ok: true; priceCoins: number }
@@ -160,9 +163,10 @@ export function parseStoredTimestampMs(value: string | null | undefined): number
 }
 
 /**
- * Pure access decision (unit-testable). A chapter needs payment only when
- * BOTH the story is an exclusive original AND (author coin-locked it OR it is
- * inside the VIP early-access window). Chapters published before the coin
+ * Pure access decision (unit-testable). Chapters 1-10 of an exclusive
+ * original are a free sample. From chapter 11 a chapter needs payment only
+ * when BOTH the story is an exclusive original AND (author coin-locked it OR
+ * it is inside the VIP early-access window). Chapters published before the coin
  * system existed (published_at <= earlyAccessFrom) are never early-locked.
  */
 export function evaluateChapterAccess(input: {
@@ -190,6 +194,7 @@ export function evaluateChapterAccess(input: {
     freeAt: null,
   };
   if (!isExclusiveOriginal(input.story)) return base;
+  if (input.chapterNumber <= FREE_SAMPLE_CHAPTERS) return base;
   if (input.isOwnerOrAdmin) return base;
   if (input.hasUnlocked) return { ...base, reason: 'unlocked' };
 

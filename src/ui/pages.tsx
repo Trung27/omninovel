@@ -2481,6 +2481,7 @@ export const StoryDetailPage: FC<{
   const coinGate = chapterPagination?.coinGate || null;
   const chapterGateBadge = (ch: ChapterRow): string | null => {
     if (!coinGate?.isExclusiveOriginal || !ch.is_published) return null;
+    if (ch.chapter_number <= 10) return null; // free sample 1-10
     const lockFrom = Math.floor(Number(coinGate.coinLockFromChapter) || 0);
     if (lockFrom > 0 && ch.chapter_number >= lockFrom) return '🪙 Khóa xu';
     const days = Math.floor(Number(coinGate.earlyAccessDays) || 0);
@@ -2703,7 +2704,7 @@ export const StoryDetailPage: FC<{
               <p style="margin:0;line-height:1.65;max-width:620px;">
                 <strong>★ Truyện gốc độc quyền của Thế Giới Mới.</strong>{' '}
                 <span class="muted">
-                  Bắt đầu từ chương 1; chương mới VIP đọc ngay khi đăng, độc giả thường chờ 3 ngày
+                  Đọc miễn phí 10 chương đầu; từ chương 11, chương mới VIP đọc ngay khi đăng, độc giả thường chờ 3 ngày
                   hoặc mở khóa bằng xu để đọc vĩnh viễn.
                 </span>
               </p>

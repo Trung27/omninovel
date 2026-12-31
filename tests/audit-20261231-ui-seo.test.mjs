@@ -72,8 +72,8 @@ function seedDb() {
       ('tr', 'truyen-dich', 'Truyện Dịch', 'translated', 0),
       ('nh', 'truyen-goc-nha-khac', 'Gốc Nhà Khác', 'original', 0);
     INSERT INTO story_coin_config VALUES ('ex', 5, 3), ('tr', 1, 3), ('nh', 1, 3);
-    -- Exclusive original: 1 free (old), 2 early-access, 3 free (window
-    -- expired), 5 coin-locked, 6 coin+early, 7 VIP, 8 password.
+    -- Exclusive original: 1-10 free sample (incl. 2 early, 5 coin, 6
+    -- coin+early), 7 VIP, 8 password; bulk 100+ coin-locked.
     INSERT INTO chapters (id, story_id, chapter_number, published_at, updated_at) VALUES
       ('ex1', 'ex', 1, datetime('now', '-20 days'), datetime('now', '-20 days')),
       ('ex2', 'ex', 2, datetime('now', '-1 day'), datetime('now', '-1 day')),
@@ -108,9 +108,12 @@ test('F2: sitemap excludes coin-locked and early-access chapters (query + count)
   assert.match(chapters, /\/story\/truyen-doc-quyen\/chapter\/3</);
   assert.match(chapters, /\/story\/truyen-dich\/chapter\/1</);
   assert.match(chapters, /\/story\/truyen-goc-nha-khac\/chapter\/1</);
-  // Locked chapters are gone: early (2), coin (5), coin+early (6),
-  // VIP (7), password (8) and every bulk coin-locked chapter.
-  for (const n of [2, 5, 6, 7, 8, 100, 1104]) {
+  // Free sample 1-10 stays even when early/coin-locked.
+  for (const n of [2, 5, 6]) {
+    assert.match(chapters, new RegExp(`/story/truyen-doc-quyen/chapter/${n}<`), `free-sample chapter ${n} in sitemap`);
+  }
+  // Locked chapters are gone: VIP (7), password (8), bulk coin-locked.
+  for (const n of [7, 8, 100, 1104]) {
     assert.doesNotMatch(chapters, new RegExp(`/story/truyen-doc-quyen/chapter/${n}<`), `chapter ${n} must not be in sitemap`);
   }
   const sitemapIndex = await svc.buildSitemapIndex(env);

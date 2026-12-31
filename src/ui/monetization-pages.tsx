@@ -108,7 +108,7 @@ export const VipPage: FC<{
     user={user}
     activePath="/vip"
     unreadNotifications={unreadNotifications}
-    description="Gói VIP Thế Giới Mới từ 29.000đ/tháng: đọc sớm chương gốc mới 3 ngày, giảm 20% mở khóa xu, tặng xu mỗi kỳ, huy hiệu VIP, TTS ưu tiên. Không thu phí truyện dịch."
+    description="Gói VIP Thế Giới Mới từ 29.000đ/tháng: 10 chương đầu truyện độc quyền miễn phí, đọc sớm chương gốc mới từ chương 11 trong 3 ngày, giảm 20% mở khóa xu, tặng xu mỗi kỳ, huy hiệu VIP, TTS ưu tiên. Không thu phí truyện dịch."
     canonicalUrl="https://thegioimoiomninovel.id.vn/vip"
   >
     <section style={heroStyle}>
@@ -118,7 +118,7 @@ export const VipPage: FC<{
       <h1 style="margin:12px 0 8px;font-size:clamp(1.5rem,4vw,2.2rem);">Đồng hành cùng Thế Giới Mới</h1>
       <p class="muted" style="max-width:700px;margin:0 auto;line-height:1.7;">
         Gói VIP chỉ gắn với <strong style="color:var(--accent);">truyện sáng tác gốc và độc quyền</strong> của
-        Thế Giới Mới: <strong>đọc sớm chương mới ngay khi đăng</strong> (độc giả thường chờ 3 ngày),
+        Thế Giới Mới: <strong>10 chương đầu đọc miễn phí</strong>, từ chương 11 <strong>đọc sớm chương mới ngay khi đăng</strong> (độc giả thường chờ 3 ngày),
         <strong> giảm 20% giá mở khóa xu</strong> (chương khóa 3–6 xu, VIP còn 2–4 xu), tặng xu mỗi kỳ, huy hiệu VIP, nghe TTS ưu tiên.
         Một phần tiền VIP vào quỹ chia cho tác giả gốc.
       </p>
