@@ -38,6 +38,23 @@ function clamp(value: unknown, min: number, max: number, fallback: number): numb
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 }
 
+/**
+ * Boolean from JSON/form payloads: the string "false" (and "0"/"off"/"")
+ * must mean false — Boolean("false") is true and silently flipped prefs.
+ * Returns undefined for absent/unrecognized values so callers can keep
+ * the previous/default value.
+ */
+export function parsePreferenceBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (['true', '1', 'on', 'yes'].includes(v)) return true;
+    if (['false', '0', 'off', 'no', ''].includes(v)) return false;
+  }
+  return undefined;
+}
+
 export function normalizeReaderPreferences(input: Partial<ReaderPreferences> | null | undefined): ReaderPreferences {
   const raw = input || {};
   return {
@@ -52,7 +69,7 @@ export function normalizeReaderPreferences(input: Partial<ReaderPreferences> | n
       : 'theme',
     align: (READER_ALIGNS as readonly string[]).includes(String(raw.align || '')) ? String(raw.align) : 'left',
     autoscrollSpeed: Math.round(clamp(raw.autoscrollSpeed, 0, 120, 0)),
-    focusMode: Boolean(raw.focusMode),
+    focusMode: parsePreferenceBoolean(raw.focusMode) ?? false,
     mode: (READER_MODES as readonly string[]).includes(String(raw.mode || '')) ? String(raw.mode) : 'scroll',
   };
 }
@@ -103,9 +120,33 @@ export async function getReaderPreferences(db: D1Database, userId: string): Prom
 export async function saveReaderPreferences(
   db: D1Database,
   userId: string,
-  input: Partial<ReaderPreferences>
+  input: Partial<ReaderPreferences> | Record<string, unknown>
 ): Promise<ReaderPreferences> {
-  const prefs = normalizeReaderPreferences(input);
+  // Partial update: fields the client did not send keep their stored
+  // values instead of resetting to defaults.
+  const existing = await getReaderPreferences(db, userId);
+  const raw = (input || {}) as Record<string, unknown>;
+  const pick = (...keys: string[]) => {
+    for (const key of keys) if (raw[key] !== undefined) return raw[key];
+    return undefined;
+  };
+  const merged: Record<string, unknown> = { ...existing };
+  const fields: Array<[keyof ReaderPreferences, string[]]> = [
+    ['font', ['font', 'font_family']],
+    ['size', ['size', 'font_size']],
+    ['lineHeight', ['lineHeight', 'line_height']],
+    ['width', ['width', 'max_width']],
+    ['background', ['background', 'reader_bg']],
+    ['align', ['align', 'reader_align']],
+    ['autoscrollSpeed', ['autoscrollSpeed', 'autoscroll_speed']],
+    ['focusMode', ['focusMode', 'focus_mode']],
+    ['mode', ['mode', 'reader_mode']],
+  ];
+  for (const [key, aliases] of fields) {
+    const value = pick(...aliases);
+    if (value !== undefined) merged[key] = value;
+  }
+  const prefs = normalizeReaderPreferences(merged as Partial<ReaderPreferences>);
   await db
     .prepare(
       `INSERT INTO user_prefs (
@@ -199,9 +240,11 @@ export function normalizeTtsPreferences(
     rate: Math.round(clamp(raw.rate ?? raw.tts_rate, 0.6, 2, 1) * 10) / 10,
     pitch: Math.round(clamp(raw.pitch ?? raw.tts_pitch, 0.5, 1.8, 1) * 10) / 10,
     volume: Math.round(clamp(raw.volume ?? raw.tts_volume, 0.1, 1, 1) * 100) / 100,
-    continueNext: raw.continueNext === undefined && raw.tts_continue_next === undefined
-      ? true
-      : Boolean(raw.continueNext ?? raw.tts_continue_next),
+    // "false"/"0" from form payloads must stay false (Boolean("false")
+    // is true); absent/unrecognized keeps the default true here, and
+    // saveTtsPreferences merges with the stored value before normalizing.
+    continueNext:
+      parsePreferenceBoolean(raw.continueNext ?? raw.tts_continue_next) ?? true,
   };
 }
 
@@ -222,9 +265,28 @@ export async function getTtsPreferences(db: D1Database, userId: string): Promise
 export async function saveTtsPreferences(
   db: D1Database,
   userId: string,
-  input: Partial<TtsPreferences>
+  input: Partial<TtsPreferences> | Record<string, unknown>
 ): Promise<TtsPreferences> {
-  const prefs = normalizeTtsPreferences(input);
+  // Partial update: unsent fields keep their stored values.
+  const existing = await getTtsPreferences(db, userId);
+  const raw = (input || {}) as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...existing };
+  const fields: Array<[keyof TtsPreferences, string[]]> = [
+    ['voice', ['voice', 'tts_voice']],
+    ['rate', ['rate', 'tts_rate']],
+    ['pitch', ['pitch', 'tts_pitch']],
+    ['volume', ['volume', 'tts_volume']],
+    ['continueNext', ['continueNext', 'tts_continue_next']],
+  ];
+  for (const [key, aliases] of fields) {
+    for (const alias of aliases) {
+      if (raw[alias] !== undefined) {
+        merged[key] = raw[alias];
+        break;
+      }
+    }
+  }
+  const prefs = normalizeTtsPreferences(merged);
   await db
     .prepare(
       `INSERT INTO user_prefs (
@@ -279,13 +341,18 @@ export async function saveListeningPosition(
     .bind(input.chapterId, input.storyId, input.chapterNumber)
     .first();
   if (!chapter) throw new Error('Chương nghe không thuộc truyện này.');
+  // Listening position only: never touch last_chapter_*/scroll_percent/
+  // paragraph_* reading progress. On first insert last_chapter_id stays
+  // NULL (no fabricated reading progress at 0%); last_chapter_number is
+  // NOT NULL in the schema, so it carries the listening chapter number
+  // until real reading progress overwrites the row.
   await db
     .prepare(
       `INSERT INTO reading_history (
          user_id, story_id, last_chapter_id, last_chapter_number, scroll_percent,
          listening_chapter_id, listening_chapter_number, listening_paragraph_index,
          listening_paragraph_id, listening_updated_at, updated_at
-       ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, datetime('now'), datetime('now'))
+       ) VALUES (?, ?, NULL, ?, 0, ?, ?, ?, ?, datetime('now'), datetime('now'))
        ON CONFLICT(user_id, story_id) DO UPDATE SET
          listening_chapter_id = excluded.listening_chapter_id,
          listening_chapter_number = excluded.listening_chapter_number,
@@ -296,7 +363,6 @@ export async function saveListeningPosition(
     .bind(
       userId,
       input.storyId,
-      input.chapterId,
       input.chapterNumber,
       input.chapterId,
       input.chapterNumber,
@@ -320,11 +386,21 @@ export function splitTtsText(text: string, maxLength = 175): string[] {
     }
     let current = '';
     for (const word of sentence.split(' ')) {
-      if (current && `${current} ${word}`.length > maxLength) {
-        out.push(current);
-        current = word;
-      } else {
-        current = current ? `${current} ${word}` : word;
+      // A single token longer than the chunk limit (URL, unspaced run)
+      // is hard-split so no chunk ever exceeds maxLength upstream.
+      const pieces =
+        word.length > maxLength
+          ? Array.from({ length: Math.ceil(word.length / maxLength) }, (_, i) =>
+              word.slice(i * maxLength, (i + 1) * maxLength)
+            )
+          : [word];
+      for (const piece of pieces) {
+        if (current && `${current} ${piece}`.length > maxLength) {
+          out.push(current);
+          current = piece;
+        } else {
+          current = current ? `${current} ${piece}` : piece;
+        }
       }
     }
     if (current) out.push(current);

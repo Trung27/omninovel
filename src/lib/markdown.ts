@@ -212,11 +212,13 @@ export function renderChapterMarkdown(md: string): string {
         return `<h2 ${attrs}>${formatInline(block.slice(3))}</h2>`;
       }
       if (block.startsWith('> ')) {
+        // Format each line first, then join: joining with '<br />' before
+        // formatInline would escape it into a literal &lt;br /&gt;.
         const quote = block
           .split('\n')
-          .map((line) => line.replace(/^>\s?/, ''))
+          .map((line) => formatInline(line.replace(/^>\s?/, '')))
           .join('<br />');
-        return `<blockquote ${attrs}>${formatInline(quote)}</blockquote>`;
+        return `<blockquote ${attrs}>${quote}</blockquote>`;
       }
       const html = formatInline(block).replace(/\n/g, '<br />');
       return `<p class="reader-paragraph" ${attrs}>${html}</p>`;

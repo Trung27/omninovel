@@ -241,7 +241,12 @@ export async function postTrollBoxMessage(
   user: SessionUser,
   rawBody: string
 ): Promise<TrollBoxMessageRow> {
-  await ensureTrollBoxTables(env.DB);
+  // Fresh settings read (not the L1/Redis snapshot cache): when the box is
+  // disabled in admin, posting must stop immediately, not just hide the UI.
+  const settings = await getTrollBoxSettings(env.DB);
+  if (!settings.enabled) {
+    throw new Error('Khu tán gẫu đang tạm tắt.');
+  }
   const trimmed = rawBody.replace(/\s+/g, ' ').trim();
   if (!trimmed) {
     throw new Error('Vui lòng nhập nội dung tán gẫu.');

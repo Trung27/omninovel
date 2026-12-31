@@ -1,5 +1,5 @@
 import type { Env, SessionUser } from '../types';
-import { ensureDot5Schema, isFutureDateTime, normalizeDateTimeInput, writeDot5Audit } from './dot5-schema';
+import { ensureDot5Schema, requireFutureScheduledPublishAt, writeDot5Audit } from './dot5-schema';
 import { contentHash, countWords, slugify } from './markdown';
 import {
   invalidateStoryEpubCache,
@@ -9,7 +9,7 @@ import {
   updateChapterDetails,
 } from './novel-service';
 import { normalizeSearchText } from './search-text';
-import { r2PackObjectKey, r2TocObjectKey } from './r2';
+import { hasPrivateR2Storage, r2PackObjectKey, r2TocObjectKey } from './r2';
 import {
   computePackIndex,
   getShardBinding,
@@ -90,7 +90,7 @@ export async function purgeStoryPublicArtifacts(
       let nextContentShard = Number(ch.content_shard || 0);
       if (nextContentMd && nextContentShard < 1) {
         // Prose only existed in the pack; move it to the private store.
-        if (env.MEDIA_BUCKET) {
+        if (hasPrivateR2Storage(env)) {
           const written = await writeChapterContentToShard(env, {
             shardId: 0,
             chapterId: ch.id,
@@ -220,10 +220,13 @@ export async function saveStoryStudioMetadata(
     const valid = new Set((rows.results || []).map((row) => row.id));
     validCategoryIds = categoryIds.filter((id) => valid.has(id));
   }
-  const scheduledPublishAt = input.scheduledPublishAt
-    ? normalizeDateTimeInput(input.scheduledPublishAt)
-    : null;
-  const scheduled = Boolean(scheduledPublishAt && isFutureDateTime(scheduledPublishAt));
+  // A typed schedule that is malformed/past throws instead of being
+  // silently dropped (which published the story immediately).
+  const scheduledPublishAt = requireFutureScheduledPublishAt(
+    input.scheduledPublishAt,
+    'Lịch đăng truyện'
+  );
+  const scheduled = Boolean(scheduledPublishAt);
   const coverCrop = String(input.coverCropJson || '').slice(0, 2000);
   let safeCoverCrop = '';
   if (coverCrop) {
@@ -442,8 +445,10 @@ export async function scheduleChapterPublication(
   env?: Env
 ): Promise<{ scheduled: boolean; scheduledPublishAt: string | null }> {
   await ensureDot5Schema(db);
-  const scheduledPublishAt = scheduledRaw ? normalizeDateTimeInput(scheduledRaw) : null;
-  const scheduled = Boolean(scheduledPublishAt && isFutureDateTime(scheduledPublishAt));
+  // A typed schedule that is malformed/past throws instead of being
+  // silently dropped (which stranded the chapter as a forever-draft).
+  const scheduledPublishAt = requireFutureScheduledPublishAt(scheduledRaw, 'Lịch đăng chương');
+  const scheduled = Boolean(scheduledPublishAt);
   const before = scheduled
     ? await db
         .prepare(
@@ -722,7 +727,10 @@ export async function processScheduledPublications(env: Env, limit = 50): Promis
     .prepare(
       `SELECT id, slug, title FROM stories
        WHERE scheduled_publish_at IS NOT NULL AND scheduled_publish_at <= datetime('now')
-         AND is_published = 0 LIMIT ?`
+         AND is_published = 0
+         AND COALESCE(moderation_status, 'visible') = 'visible'
+         AND deleted_at IS NULL
+       ORDER BY scheduled_publish_at ASC LIMIT ?`
     )
     .bind(Math.max(1, Math.min(100, limit)))
     .all<{ id: string; slug: string; title: string }>();
@@ -732,7 +740,9 @@ export async function processScheduledPublications(env: Env, limit = 50): Promis
       .prepare(
         `UPDATE stories SET is_published = 1, scheduled_publish_at = NULL,
                 updated_at = datetime('now')
-         WHERE id = ? AND is_published = 0 AND scheduled_publish_at <= datetime('now')`
+         WHERE id = ? AND is_published = 0 AND scheduled_publish_at <= datetime('now')
+           AND COALESCE(moderation_status, 'visible') = 'visible'
+           AND deleted_at IS NULL`
       )
       .bind(story.id)
       .run();
@@ -747,7 +757,12 @@ export async function processScheduledPublications(env: Env, limit = 50): Promis
       `SELECT c.*, s.slug AS story_slug, s.title AS story_title, s.is_published AS story_published
        FROM chapters c JOIN stories s ON s.id = c.story_id
        WHERE c.scheduled_publish_at IS NOT NULL AND c.scheduled_publish_at <= datetime('now')
-         AND c.is_published = 0 LIMIT ?`
+         AND c.is_published = 0
+         AND COALESCE(c.moderation_status, 'visible') = 'visible'
+         AND c.deleted_at IS NULL
+         AND COALESCE(s.moderation_status, 'visible') = 'visible'
+         AND s.deleted_at IS NULL
+       ORDER BY c.scheduled_publish_at ASC LIMIT ?`
     )
     .bind(Math.max(1, Math.min(100, limit)))
     .all<any>();
@@ -755,11 +770,25 @@ export async function processScheduledPublications(env: Env, limit = 50): Promis
   for (const chapter of dueChapters.results || []) {
     const hydrated = await hydrateChapterContent(env, chapter).catch(() => null);
     const content = hydrated?.content_md || chapter.content_md || '';
-    if (!content.trim()) continue;
+    if (!content.trim()) {
+      // Empty chapter: clear its schedule (stays a draft) so it cannot
+      // head-of-line block every later due chapter on each cron tick.
+      await env.DB
+        .prepare(
+          `UPDATE chapters SET scheduled_publish_at = NULL, updated_at = datetime('now')
+           WHERE id = ? AND is_published = 0 AND scheduled_publish_at <= datetime('now')`
+        )
+        .bind(chapter.id)
+        .run()
+        .catch(() => {});
+      continue;
+    }
     const claimed = await env.DB
       .prepare(
         `UPDATE chapters SET scheduled_publish_at = NULL, updated_at = datetime('now')
-         WHERE id = ? AND is_published = 0 AND scheduled_publish_at <= datetime('now')`
+         WHERE id = ? AND is_published = 0 AND scheduled_publish_at <= datetime('now')
+           AND COALESCE(moderation_status, 'visible') = 'visible'
+           AND deleted_at IS NULL`
       )
       .bind(chapter.id)
       .run();

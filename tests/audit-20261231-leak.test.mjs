@@ -294,7 +294,8 @@ test('D6 scheduling a published chapter rebuilds its pack without it and drops E
   const pack = JSON.parse(await gunzipText(bucket.store.get('packs/s1/p50-0.json.gz')));
   assert.deepEqual(pack.chapters.map((c) => c.id), ['c1'], 'scheduled chapter left the public pack');
   const toc = JSON.parse(await gunzipText(bucket.store.get('toc/s1.json.gz')));
-  assert.deepEqual(toc.chapters.map((c) => c.id), ['c1'], 'TOC re-synced without scheduled chapter');
+  assert.deepEqual(toc.chapters.map((c) => c.n), [1], 'TOC re-synced without scheduled chapter');
+  assert.ok(toc.chapters.every((c) => !('id' in c)), 'public TOC carries no chapter id (C1)');
   assert.equal(bucket.store.has('epub/s1.epub'), false);
   // Scheduled chapter prose restored (D1 or private store), not lost with the pack.
   const c2 = sqlite.prepare("SELECT content_md, pack_shard FROM chapters WHERE id='c2'").get();

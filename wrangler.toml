@@ -107,6 +107,12 @@ crons = ["*/5 * * * *"]
 binding = "MEDIA_BUCKET"
 bucket_name = "omninovel-media"
 
+# Bucket riêng tư KHÔNG gắn public domain/CDN: chương VIP/nháp, audio TTS,
+# ảnh báo lỗi và EPUB. Key đoán được cũng không tải được từ CDN công khai.
+[[r2_buckets]]
+binding = "PRIVATE_BUCKET"
+bucket_name = "omninovel-private"
+
 # Cloudflare Durable Objects (SQLite-backed Free/Paid): Khu tán gẫu cộng đồng (Troll Box) thời gian thực khi lượng người online tăng lên
 [[durable_objects.bindings]]
 name = "TROLL_BOX_DO"

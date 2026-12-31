@@ -1,5 +1,6 @@
 import type { Env } from '../types';
 import { extractParagraphAnchors } from './markdown';
+import { getR2Object, hasPrivateR2Storage, headR2Object, putR2Object } from './r2';
 
 /**
  * Continuous chapter TTS for lock-screen / background listening.
@@ -17,8 +18,13 @@ import { extractParagraphAnchors } from './markdown';
  * public URL or cache.
  */
 
-export const TTS_CHAPTER_MAX_CHARS = 24000;
-export const TTS_CHAPTER_MAX_SEGMENTS = 220;
+// Raised from 24k chars / 220 segments: long chapters lost background
+// listening entirely. 60k chars ≈ 480 upstream chunks ≈ 65+ minutes of
+// audio; the merged MP3 stays ~35 MB, safe inside the Worker memory limit
+// alongside the per-segment parts. Longer than this still falls back to
+// per-paragraph playback in the reader.
+export const TTS_CHAPTER_MAX_CHARS = 60000;
+export const TTS_CHAPTER_MAX_SEGMENTS = 480;
 const CHUNK_MAX_LEN = 175;
 const UPSTREAM_CONCURRENCY = 6;
 
@@ -85,11 +91,21 @@ export function splitVietnameseChunks(text: string, maxLen = CHUNK_MAX_LEN): str
         } else {
           let wbuf = '';
           for (const w of p.split(' ')) {
-            if ((wbuf + ' ' + w).trim().length <= maxLen) {
-              wbuf = (wbuf + ' ' + w).trim();
-            } else {
-              if (wbuf) out.push(wbuf);
-              wbuf = w;
+            // Hard-split a single token longer than maxLen (URL, unspaced
+            // run) so no upstream chunk ever exceeds the limit.
+            const pieces =
+              w.length > maxLen
+                ? Array.from({ length: Math.ceil(w.length / maxLen) }, (_, i) =>
+                    w.slice(i * maxLen, (i + 1) * maxLen)
+                  )
+                : [w];
+            for (const piece of pieces) {
+              if ((wbuf + ' ' + piece).trim().length <= maxLen) {
+                wbuf = (wbuf + ' ' + piece).trim();
+              } else {
+                if (wbuf) out.push(wbuf);
+                wbuf = piece;
+              }
             }
           }
           buf = wbuf;
@@ -251,6 +267,49 @@ interface CachedMeta {
 }
 
 /**
+ * In-flight prepare lock, per isolate: concurrent meta/audio requests for
+ * the same chapter+content must not each fan out hundreds of upstream TTS
+ * calls. Only a timestamp lives at module scope — never a Promise (a
+ * Promise created by one request and awaited by another triggers
+ * Cloudflare's cross-request promise resolution error). Waiters poll the
+ * R2 cache, which the lock holder fills before releasing the lock.
+ * Keyed by content hash so an edited chapter never waits on a stale prepare.
+ */
+const _ttsPrepareLocks = new Map<string, number>();
+const TTS_PREPARE_LOCK_TTL_MS = 180_000;
+const TTS_PREPARE_POLL_MS = 150;
+
+async function readCachedChapterTtsAudio(
+  env: Env,
+  key: string,
+  segments: TtsSegment[],
+  hash: string,
+  started: number
+): Promise<ChapterTtsAudio | null> {
+  if (!hasPrivateR2Storage(env)) return null;
+  const [head, metaObj] = await Promise.all([
+    headR2Object(env, key),
+    getR2Object(env, `${key}.json`),
+  ]);
+  if (!head || !metaObj) return null;
+  try {
+    const meta = JSON.parse(await metaObj.text()) as CachedMeta;
+    if (meta.timings?.length === segments.length && meta.bytes > 0) {
+      return {
+        key,
+        hash,
+        bytes: meta.bytes,
+        durationSeconds: meta.durationSeconds,
+        timings: meta.timings,
+        cached: true,
+        prepareMs: Date.now() - started,
+      };
+    }
+  } catch {}
+  return null;
+}
+
+/**
  * Return the continuous chapter audio, building + caching it in R2 on first
  * request. Callers MUST have already authorized reading this chapter.
  */
@@ -270,31 +329,61 @@ export async function ensureChapterTtsAudio(
   }
   const hash = await ttsContentHash(segments);
   const key = ttsChapterObjectKey(storyId, chapterId, hash);
-  const metaKey = `${key}.json`;
-  const bucket = env.MEDIA_BUCKET;
 
-  if (bucket) {
-    const [head, metaObj] = await Promise.all([
-      bucket.head(key).catch(() => null),
-      bucket.get(metaKey).catch(() => null),
-    ]);
-    if (head && metaObj) {
-      try {
-        const meta = JSON.parse(await metaObj.text()) as CachedMeta;
-        if (meta.timings?.length === segments.length && meta.bytes > 0) {
-          return {
-            key,
-            hash,
-            bytes: meta.bytes,
-            durationSeconds: meta.durationSeconds,
-            timings: meta.timings,
-            cached: true,
-            prepareMs: Date.now() - started,
-          };
-        }
-      } catch {}
-    }
+  // R2 cache is always checked before any upstream synthesis.
+  const cached = await readCachedChapterTtsAudio(env, key, segments, hash, started);
+  if (cached) return cached;
+  if (!hasPrivateR2Storage(env)) {
+    return prepareChapterTtsAudio(env, storyId, chapterId, segments, hash);
   }
+
+  const flightKey = `${storyId}:${chapterId}:${hash}`;
+  const waitDeadline = Date.now() + TTS_PREPARE_LOCK_TTL_MS;
+  for (;;) {
+    const lockedAt = _ttsPrepareLocks.get(flightKey);
+    if (!lockedAt || Date.now() - lockedAt > TTS_PREPARE_LOCK_TTL_MS) {
+      // Claim the prepare. Check-and-set is synchronous, so exactly one
+      // caller in this isolate wins.
+      const claim = Date.now();
+      _ttsPrepareLocks.set(flightKey, claim);
+      try {
+        // Re-check the cache under the lock: a previous holder may have
+        // finished between our first check and this claim.
+        const hit = await readCachedChapterTtsAudio(env, key, segments, hash, started);
+        if (hit) return hit;
+        return await prepareChapterTtsAudio(env, storyId, chapterId, segments, hash);
+      } finally {
+        if (_ttsPrepareLocks.get(flightKey) === claim) {
+          _ttsPrepareLocks.delete(flightKey);
+        }
+      }
+    }
+    if (Date.now() > waitDeadline) {
+      // Holder is stuck beyond the lock TTL: prepare here rather than
+      // hang the listener forever (cache re-checked inside prepare).
+      return prepareChapterTtsAudio(env, storyId, chapterId, segments, hash);
+    }
+    await new Promise((resolve) => setTimeout(resolve, TTS_PREPARE_POLL_MS));
+    const hit = await readCachedChapterTtsAudio(env, key, segments, hash, started);
+    if (hit) return hit;
+  }
+}
+
+async function prepareChapterTtsAudio(
+  env: Env,
+  storyId: string,
+  chapterId: string,
+  segments: TtsSegment[],
+  hash: string
+): Promise<ChapterTtsAudio> {
+  const started = Date.now();
+  const key = ttsChapterObjectKey(storyId, chapterId, hash);
+  const metaKey = `${key}.json`;
+  const bucket = hasPrivateR2Storage(env);
+
+  // R2 cache is always checked before any upstream synthesis.
+  const cached = await readCachedChapterTtsAudio(env, key, segments, hash, started);
+  if (cached) return cached;
 
   const parts: Uint8Array[] = new Array(segments.length);
   let cursor = 0;
@@ -318,10 +407,10 @@ export async function ensureChapterTtsAudio(
 
   if (bucket) {
     await Promise.all([
-      bucket.put(key, merged, {
+      putR2Object(env, key, merged, {
         httpMetadata: { contentType: 'audio/mpeg', cacheControl: 'private, no-store' },
       }),
-      bucket.put(metaKey, JSON.stringify(meta), {
+      putR2Object(env, metaKey, JSON.stringify(meta), {
         httpMetadata: { contentType: 'application/json', cacheControl: 'private, no-store' },
       }),
     ]);

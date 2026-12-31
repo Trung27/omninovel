@@ -71,6 +71,7 @@ import {
   BrowsePage,
   ForgotPasswordPage,
   HomePage,
+  NotFoundPage,
   OfflineReaderPage,
   RankingPage,
   ReaderPage,
@@ -103,7 +104,7 @@ import {
   searchPineconeSemanticStories,
 } from './lib/pinecone-service';
 import { getShardingOverview, hydrateChapterContent } from './lib/shard-service';
-import { getR2Overview } from './lib/r2';
+import { getR2Overview, migratePrivateR2Batch } from './lib/r2';
 import {
   CollectionDetailPage,
   CollectionsPage,
@@ -127,7 +128,7 @@ import { expireImportJobs, getImportJob } from './lib/import-service';
 import { getTtsPreferences } from './lib/reader-service';
 import { getChapterAutosave, getStoryCategoryIds, listGlossaryTerms, listTagSuggestions, processScheduledPublications } from './lib/studio-service';
 import { getReporterFeedbackTicket, listReporterFeedbackTickets } from './lib/support-service';
-import { ensureDot5Schema, isSameOriginRequest } from './lib/dot5-schema';
+import { ensureDot5Schema, isSameOriginRequest, safeLocalPath } from './lib/dot5-schema';
 import {
   getFeedbackTicketById,
   getSiteAnnouncement,
@@ -1580,7 +1581,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
   const user = c.get('user');
   const chapterNum = Number(c.req.param('num'));
   if (!Number.isFinite(chapterNum) || chapterNum < 1) {
-    return c.text('Số chương không hợp lệ.', 404);
+    return c.html(<NotFoundPage user={user} message="Số chương không hợp lệ." />, 404);
   }
   // One D1 batch for story + chapter + neighbors + coin gate data.
   // Fallback to the sequential path on partially migrated DBs.
@@ -1597,7 +1598,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       const query = new URL(c.req.url).search;
       return c.redirect(`/story/${redirectSlug}/chapter/${c.req.param('num')}${query}`, 301);
     }
-    return c.text('Không tìm thấy truyện.', 404);
+    return c.html(<NotFoundPage user={user} message="Không tìm thấy truyện này." />, 404);
   }
 
   const canManage = user
@@ -1606,7 +1607,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       : await canEditStory(c.env.DB, story.id, user.id, false)
     : false;
   if (!story.is_published && !canManage) {
-    return c.text('Tác phẩm này đang tạm ẩn.', 404);
+    return c.html(<NotFoundPage user={user} message="Tác phẩm này đang tạm ẩn." />, 404);
   }
 
   let nav: { chapter: typeof core extends null ? never : NonNullable<typeof core>['chapter']; prevNum: number | null; nextNum: number | null; totalChapters: number };
@@ -1622,14 +1623,21 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       getStoryChapterWithNeighbors(c.env.DB, story.id, chapterNum, canManage, story.chapter_count)
     );
   }
-  if (!nav.chapter) return c.text('Không tìm thấy chương này.', 404);
+  if (!nav.chapter) return c.html(<NotFoundPage user={user} message="Không tìm thấy chương này." />, 404);
 
   const chapter = nav.chapter;
   const isOwnerOrAdmin = Boolean(canManage || (user && (user.id === story.author_id || isAdminRole(user.role))));
   const currentUrl = `/story/${story.slug}/chapter/${chapter.chapter_number}`;
+  // F3: locked/gated/personalized chapter responses are never shared-cacheable.
+  const noStoreChapter = () => {
+    c.header('Cache-Control', 'private, no-store');
+    c.header('CDN-Cache-Control', 'no-store');
+  };
+  let lockedForGuests = false;
 
   // Content Gating: 1) Age Gate (M/E), 2) VIP Gate, 3) Chapter Password Gate
   if (!isOwnerOrAdmin && (story.rating === 'E' || story.rating === 'M') && getCookie(c, 'omninovel_age_ok') !== '1') {
+    noStoreChapter();
     return c.html(
       <ContentGatePage
         user={user}
@@ -1642,6 +1650,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
     );
   }
   if (!isOwnerOrAdmin && chapter.is_vip && !user) {
+    noStoreChapter();
     return c.html(
       <ContentGatePage
         user={user}
@@ -1654,6 +1663,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
     );
   }
   if (!isOwnerOrAdmin && chapter.password_hash && !(await verifyChapterUnlockValue(c.env, chapter.id, getCookie(c, `omninovel_unlock_${chapter.id}`)))) {
+    noStoreChapter();
     return c.html(
       <ContentGatePage
         user={user}
@@ -1669,7 +1679,7 @@ app.get('/story/:slug/chapter/:num', async (c) => {
 
   // Coin lock / VIP early-access gate (exclusive originals only). Runs
   // before content hydration so locked text never reaches the page.
-  if (!isOwnerOrAdmin && story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && chapter.is_published) {
+  if (story.work_type === 'original' && Number(story.is_exclusive_original) === 1 && chapter.is_published) {
     const [coinConfig, coinSettings, entitlement, unlocked, coinBalance, gateUnread] = await Promise.all([
       core ? Promise.resolve(core.coinConfig) : withD1Retry(() => getStoryCoinConfig(c.env.DB, story.id)),
       core?.coinSettings
@@ -1690,7 +1700,18 @@ app.get('/story/:slug/chapter/:num', async (c) => {
       hasUnlocked: unlocked,
       isOwnerOrAdmin,
     });
+    lockedForGuests = !evaluateChapterAccess({
+      story,
+      chapterNumber: chapter.chapter_number,
+      publishedAt: chapter.published_at,
+      config: coinConfig,
+      settings: coinSettings,
+      isVipActive: false,
+      hasUnlocked: false,
+      isOwnerOrAdmin: false,
+    }).allowed;
     if (!access.allowed) {
+      noStoreChapter();
       return c.html(
         <CoinGatePage
           user={user}
@@ -1763,12 +1784,29 @@ app.get('/story/:slug/chapter/:num', async (c) => {
         .catch(() => null)
     : null;
 
+  // F3: only a free chapter rendered for a guest may be shared-cached
+  // (same CDN policy as the homepage; browsers still revalidate).
+  // Logged-in, VIP, password, age-gated (M/E), coin/early-locked, draft
+  // and flash-message renders stay private + no-store.
+  const guestCacheableChapter = Boolean(
+    !user && story.is_published && chapter.is_published && !chapter.is_vip &&
+    !chapter.password_hash && story.rating !== 'M' && story.rating !== 'E' &&
+    !lockedForGuests && !c.req.query('msg') && !c.req.query('err') && !c.req.query('error')
+  );
+  if (guestCacheableChapter) {
+    c.header('Cache-Control', 'no-cache, must-revalidate');
+    c.header('CDN-Cache-Control', 'public, s-maxage=180, stale-while-revalidate=300');
+    c.header('Vary', 'Cookie');
+  } else {
+    noStoreChapter();
+  }
   return c.html(
     <ReaderPage
       user={user}
       unreadNotifications={unread}
       story={story}
       chapter={chapter}
+      lockedForGuests={lockedForGuests}
       serverProgress={readerProgress}
       prevNum={nav.prevNum}
       nextNum={nav.nextNum}
@@ -1877,9 +1915,14 @@ app.get('/collections/:slug', async (c) => {
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        WHERE ci.collection_id = ?
+         AND (
+           ? = 1
+           OR (s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL)
+           OR s.author_id = ?
+         )
        ORDER BY ci.added_at DESC`
     )
-      .bind(col.id)
+      .bind(col.id, user && isAdminRole(user.role) ? 1 : 0, user?.id || '')
       .all<StoryRow & { curator_note: string }>(),
     getUnreadNotificationCount(c.env.DB, user?.id),
     canManage
@@ -1888,7 +1931,10 @@ app.get('/collections/:slug', async (c) => {
            FROM stories s
            JOIN users u ON u.id = s.author_id
            LEFT JOIN pseuds p ON p.id = s.pseud_id
-           WHERE (s.is_published = 1 OR s.author_id = ?)
+           WHERE (
+             (s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL)
+             OR s.author_id = ?
+           )
              AND s.id NOT IN (SELECT story_id FROM collection_items WHERE collection_id = ?)
            ORDER BY s.updated_at DESC
            LIMIT 150`
@@ -1932,9 +1978,14 @@ app.get('/series/:slug', async (c) => {
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        WHERE si.series_id = ?
+         AND (
+           ? = 1
+           OR (s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL)
+           OR s.author_id = ?
+         )
        ORDER BY si.position ASC`
     )
-      .bind(ser.id)
+      .bind(ser.id, user && isAdminRole(user.role) ? 1 : 0, user?.id || '')
       .all<StoryRow & { position: number }>(),
     getUnreadNotificationCount(c.env.DB, user?.id),
   ]);
@@ -1978,8 +2029,14 @@ app.get('/challenges', async (c) => {
   const [challenges, challengeEntries, recentVotes, userStoriesRes, nominationStatus, unread] =
     await Promise.all([
       listChallenges(c.env.DB),
-      listAllChallengeEntries(c.env.DB),
-      listRecentChallengeVotes(c.env.DB, null, 25),
+      listAllChallengeEntries(c.env.DB, {
+        viewerId: user?.id,
+        isAdmin: Boolean(user && isAdminRole(user.role)),
+      }),
+      listRecentChallengeVotes(c.env.DB, null, 25, {
+        viewerId: user?.id,
+        isAdmin: Boolean(user && isAdminRole(user.role)),
+      }),
       user
         ? c.env.DB.prepare('SELECT id, slug, title FROM stories WHERE author_id = ? ORDER BY updated_at DESC')
             .bind(user.id)
@@ -2140,10 +2197,7 @@ const renderAuthHandler = async (c: any) => {
       initialMode={c.req.query('mode') === 'register' ? 'register' : 'login'}
       error={c.req.query('error') || c.req.query('err')}
       message={c.req.query('msg')}
-      nextPath={(() => {
-        const next = c.req.query('next') || '';
-        return next.startsWith('/') && !next.startsWith('//') ? next : undefined;
-      })()}
+      nextPath={safeLocalPath(c.req.query('next'), '') || undefined}
     />
   );
 };
@@ -2549,7 +2603,7 @@ app.get('/admin', async (c) => {
          ORDER BY s.created_at DESC LIMIT 50`
       ).all<StoryRow>(),
       listChallenges(c.env.DB, 100),
-      listAllChallengeEntries(c.env.DB),
+      listAllChallengeEntries(c.env.DB, { viewerId: user.id, isAdmin: true }),
       listDiscoverCollections(c.env.DB, { viewerUserId: user.id, sort: 'featured', limit: 60 }),
       c.env.DB.prepare('SELECT id, target_type, target_id, reason, status, created_at FROM reports ORDER BY created_at DESC LIMIT 30').all<ReportRow>(),
       c.env.DB.prepare('SELECT id, word, replacement FROM word_filters ORDER BY created_at DESC').all<WordFilterRow>(),
@@ -2681,28 +2735,42 @@ export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     const isProd = String(env.APP_ENV || '').toLowerCase() === 'production';
-    ctx.waitUntil(
-      (isProd ? Promise.resolve() : ensurePerformanceIndexesOnce(env.DB))
-        .then(() => flushPendingViews(env))
-        .then(() => (isProd ? Promise.resolve() : ensureDot5Schema(env.DB)))
-        .then(() =>
-          Promise.all([
-            processScheduledPublications(env),
-            expireStoryRequests(env.DB),
-            expireImportJobs(env.DB),
-            processDueAccountDeletions(env.DB),
-            (isProd ? Promise.resolve() : ensureDot6Schema(env.DB)).then(() => resyncFtsBatch(env.DB, syncStoryFts, 10)).catch(() => null),
-          ])
-        )
-        .catch((err) =>
-          /exceeded D1.*daily row read limit/i.test(String(err))
-            ? undefined
-            : captureServerException(env, err, {
-                source: 'cron',
-          url: 'cron://*/5 * * * * (flushPendingViews)',
+    // Each cron job is isolated: one failing job must never block the rest.
+    const runJob = async (name: string, job: () => Promise<unknown>): Promise<void> => {
+      try {
+        await job();
+      } catch (err) {
+        if (/exceeded D1.*daily row read limit/i.test(String(err))) return;
+        await captureServerException(env, err, {
+          source: 'cron',
+          url: `cron://*/5 * * * * (${name})`,
           method: 'CRON',
-        })
-      )
+        }).catch(() => {});
+      }
+    };
+    ctx.waitUntil(
+      (async () => {
+        if (!isProd) {
+          await runJob('ensurePerformanceIndexesOnce', () => ensurePerformanceIndexesOnce(env.DB));
+        }
+        await runJob('flushPendingViews', () => flushPendingViews(env));
+        if (!isProd) {
+          await runJob('ensureDot5Schema', () => ensureDot5Schema(env.DB));
+        }
+        await Promise.all([
+          runJob('processScheduledPublications', () => processScheduledPublications(env)),
+          runJob('expireStoryRequests', () => expireStoryRequests(env.DB)),
+          runJob('expireImportJobs', () => expireImportJobs(env.DB)),
+          runJob('processDueAccountDeletions', () => processDueAccountDeletions(env.DB)),
+          runJob('resyncFtsBatch', async () => {
+            if (!isProd) await ensureDot6Schema(env.DB);
+            return resyncFtsBatch(env.DB, syncStoryFts, 10);
+          }),
+          // Move legacy private objects off the public-CDN bucket, ~200 per
+          // tick; self-terminates once the legacy prefixes are empty.
+          runJob('migratePrivateR2Batch', () => migratePrivateR2Batch(env, 200)),
+        ]);
+      })()
     );
   },
 };

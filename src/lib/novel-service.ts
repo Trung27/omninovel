@@ -11,6 +11,7 @@ import {
 } from './shard-service';
 import { ensureNominationTablesOnce } from './nomination-service';
 import { escapeLikePattern, normalizeSearchText, scoreSearchFields, searchTokens } from './search-text';
+import { deleteR2Object } from './r2';
 
 let _perfIndexesReady = false;
 let _perfIndexesInFlight = false;
@@ -531,6 +532,28 @@ export async function publishChapter(
   return { id, chapterNumber, storySlug: story.slug };
 }
 
+/**
+ * The one public-visibility rule for story listings (browse, search,
+ * rankings, related, originals): published, moderation-visible, not
+ * soft-deleted, and not scheduled into the future. Alias `s` required.
+ * Age rating is deliberately NOT part of this rule: M/E stories keep
+ * showing in the catalog/homepage until a policy is decided (the chapter
+ * itself stays age-gated).
+ */
+export const PUBLIC_STORY_WHERE_SQL =
+  "s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' " +
+  "AND s.deleted_at IS NULL " +
+  "AND (s.scheduled_publish_at IS NULL OR s.scheduled_publish_at <= datetime('now'))";
+
+/**
+ * Category match honoring multi-category stories: primary category_id OR
+ * any story_categories row. Needs two binds of the same slug.
+ */
+export const STORY_CATEGORY_MATCH_SQL =
+  "(c.slug = ? OR EXISTS (SELECT 1 FROM story_categories sc " +
+  "JOIN categories sc2 ON sc2.id = sc.category_id " +
+  "WHERE sc.story_id = s.id AND sc2.slug = ?))";
+
 export interface BrowseFilters {
   q?: string;
   category?: string;
@@ -593,7 +616,7 @@ export async function getRankedStories(
     month: '-30 days',
   };
   const windowExpr = windowMap[opts.period] || '-1 day';
-  const where: string[] = ['s.is_published = 1'];
+  const where: string[] = [PUBLIC_STORY_WHERE_SQL];
   const binds: unknown[] = [windowExpr];
 
   if (opts.workType === 'original' || opts.workType === 'translated' || opts.workType === 'convert') {
@@ -605,8 +628,8 @@ export async function getRankedStories(
     binds.push(opts.audience);
   }
   if (opts.category) {
-    where.push('c.slug = ?');
-    binds.push(opts.category);
+    where.push(STORY_CATEGORY_MATCH_SQL);
+    binds.push(opts.category, opts.category);
   }
   if (opts.status && ['ongoing', 'completed', 'hiatus', 'oneshot'].includes(opts.status)) {
     where.push('s.status = ?');
@@ -707,7 +730,7 @@ export async function getBoardRankedStories(
     });
   }
 
-  const where: string[] = ['s.is_published = 1'];
+  const where: string[] = [PUBLIC_STORY_WHERE_SQL];
   const binds: unknown[] = [];
   if (opts.workType === 'original' || opts.workType === 'translated' || opts.workType === 'convert') {
     where.push('s.work_type = ?');
@@ -718,8 +741,8 @@ export async function getBoardRankedStories(
     binds.push(opts.audience);
   }
   if (opts.category) {
-    where.push('c.slug = ?');
-    binds.push(opts.category);
+    where.push(STORY_CATEGORY_MATCH_SQL);
+    binds.push(opts.category, opts.category);
   }
   if (opts.status && ['ongoing', 'completed', 'hiatus', 'oneshot'].includes(opts.status)) {
     where.push('s.status = ?');
@@ -884,10 +907,21 @@ interface SearchCandidateRow extends SearchSuggestionStory {
   tags_text: string;
 }
 
+export interface SearchStoryFilters {
+  category?: string;
+  tag?: string;
+  rating?: string;
+  status?: string;
+  workType?: string;
+  audience?: string;
+  minChapters?: number | null;
+  maxChapters?: number | null;
+}
+
 async function listSearchCandidates(
   db: D1Database,
   query: string,
-  opts: { ageGateAccepted?: boolean; limit?: number } = {}
+  opts: { ageGateAccepted?: boolean; limit?: number; filters?: SearchStoryFilters } = {}
 ): Promise<Array<SearchCandidateRow & { score: number }>> {
   const tokens = searchTokens(query);
   if (tokens.length === 0) return [];
@@ -915,11 +949,53 @@ async function listSearchCandidates(
   }
   const ftsTokens = Array.from(new Set([...rawTokens, ...tokens])).slice(0, 12);
   let ftsClause = '';
+  let ftsBind: string | null = null;
   if (ftsTokens.length > 0) {
     ftsClause = ' OR s.id IN (SELECT story_id FROM stories_fts WHERE stories_fts MATCH ?)';
-    binds.push(ftsTokens.map((token) => `"${token.replace(/"/g, '')}"*`).join(' OR '));
+    ftsBind = ftsTokens.map((token) => `"${token.replace(/"/g, '')}"*`).join(' OR ');
   }
   const ageClause = opts.ageGateAccepted ? '' : " AND s.rating NOT IN ('M', 'E')";
+  // Browse filters belong in this SQL, BEFORE the candidate LIMIT: taking
+  // the top-N unfiltered matches first and filtering afterwards silently
+  // drops valid stories whenever >N higher-view stories fail the filter.
+  const filterClauses: string[] = [];
+  const filterBinds: unknown[] = [];
+  const f = opts.filters || {};
+  if (f.category) {
+    filterClauses.push(STORY_CATEGORY_MATCH_SQL);
+    filterBinds.push(f.category, f.category);
+  }
+  if (f.tag) {
+    filterClauses.push(
+      's.id IN (SELECT st.story_id FROM story_tags st JOIN tags t ON t.id = st.tag_id WHERE t.slug = ?)'
+    );
+    filterBinds.push(f.tag);
+  }
+  if (f.rating && ['G', 'T', 'M', 'E'].includes(f.rating)) {
+    filterClauses.push('s.rating = ?');
+    filterBinds.push(f.rating);
+  }
+  if (f.status && ['ongoing', 'completed', 'hiatus', 'oneshot'].includes(f.status)) {
+    filterClauses.push('s.status = ?');
+    filterBinds.push(f.status);
+  }
+  if (f.workType === 'original' || f.workType === 'translated' || f.workType === 'convert') {
+    filterClauses.push('s.work_type = ?');
+    filterBinds.push(f.workType);
+  }
+  if (f.audience === 'male' || f.audience === 'female') {
+    filterClauses.push("COALESCE(s.audience, 'male') = ?");
+    filterBinds.push(f.audience);
+  }
+  if (typeof f.minChapters === 'number' && Number.isFinite(f.minChapters) && f.minChapters >= 0) {
+    filterClauses.push('s.chapter_count >= ?');
+    filterBinds.push(Math.floor(f.minChapters));
+  }
+  if (typeof f.maxChapters === 'number' && Number.isFinite(f.maxChapters) && f.maxChapters >= 0) {
+    filterClauses.push('s.chapter_count <= ?');
+    filterBinds.push(Math.floor(f.maxChapters));
+  }
+  const filterClause = filterClauses.length ? ` AND ${filterClauses.join(' AND ')}` : '';
   const candidateLimit = Math.min(Math.max(opts.limit || 400, 50), 1000);
   let rows: SearchCandidateRow[] = [];
   try {
@@ -941,12 +1017,12 @@ async function listSearchCandidates(
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
-         WHERE s.is_published = 1${ageClause}
-           AND (${clauses.join(' OR ')}${ftsClause})
+         WHERE ${PUBLIC_STORY_WHERE_SQL}${ageClause}
+           AND (${clauses.join(' OR ')}${ftsClause})${filterClause}
          ORDER BY s.views DESC, s.last_chapter_at DESC
          LIMIT ?`
       )
-      .bind(...binds, candidateLimit)
+      .bind(...binds, ...(ftsBind ? [ftsBind] : []), ...filterBinds, candidateLimit)
       .all<SearchCandidateRow>();
     rows = res.results || [];
   } catch {
@@ -966,12 +1042,12 @@ async function listSearchCandidates(
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
          LEFT JOIN categories c ON c.id = s.category_id
-         WHERE s.is_published = 1${ageClause}
-           AND (${clauses.join(' OR ')})
+         WHERE ${PUBLIC_STORY_WHERE_SQL}${ageClause}
+           AND (${clauses.join(' OR ')})${filterClause}
          ORDER BY s.views DESC, s.last_chapter_at DESC
          LIMIT ?`
       )
-      .bind(...binds.slice(0, binds.length - (ftsClause ? 1 : 0)), candidateLimit)
+      .bind(...binds, ...filterBinds, candidateLimit)
       .all<SearchCandidateRow>();
     rows = res.results || [];
   }
@@ -994,9 +1070,19 @@ async function listSearchCandidates(
     .sort((a, b) => b.score - a.score || b.views - a.views || String(b.last_chapter_at).localeCompare(String(a.last_chapter_at)));
 }
 
-export async function resolveSearchStoryIds(db: D1Database, query: string): Promise<string[]> {
-  // Keep <= 80 IDs so D1's 100 bound-parameter limit per SQL query is never exceeded when combined with other filters.
-  const candidates = await listSearchCandidates(db, query, { ageGateAccepted: true, limit: 1000 });
+export async function resolveSearchStoryIds(
+  db: D1Database,
+  query: string,
+  filters?: SearchStoryFilters
+): Promise<string[]> {
+  // Filters run inside the candidate SQL (see listSearchCandidates), so the
+  // top-80 cut below is taken from already-filtered matches. Keep <= 80 IDs
+  // so D1's 100 bound-parameter limit is never exceeded with other filters.
+  const candidates = await listSearchCandidates(db, query, {
+    ageGateAccepted: true,
+    limit: 1000,
+    filters,
+  });
   return candidates.slice(0, 80).map((row) => row.id);
 }
 
@@ -1055,7 +1141,7 @@ export async function searchStorySuggestions(
 }
 
 export async function browseStories(db: D1Database, filters: BrowseFilters): Promise<StoryRow[]> {
-  const where: string[] = ['s.is_published = 1'];
+  const where: string[] = [PUBLIC_STORY_WHERE_SQL];
   const binds: unknown[] = [];
 
   if (filters.viewerUserId) {
@@ -1072,7 +1158,7 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
   }
 
   if (filters.q && filters.q.trim()) {
-    const searchIds = await resolveSearchStoryIds(db, filters.q);
+    const searchIds = await resolveSearchStoryIds(db, filters.q, filters);
     if (searchIds.length === 0) {
       where.push('1 = 0');
     } else {
@@ -1081,8 +1167,8 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
     }
   }
   if (filters.category) {
-    where.push('c.slug = ?');
-    binds.push(filters.category);
+    where.push(STORY_CATEGORY_MATCH_SQL);
+    binds.push(filters.category, filters.category);
   }
   if (filters.tag) {
     where.push(
@@ -1167,7 +1253,7 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
            JOIN users u ON u.id = s.author_id
            LEFT JOIN pseuds p ON p.id = s.pseud_id
            LEFT JOIN categories c ON c.id = s.category_id
-           WHERE s.is_published = 1 AND (s.title LIKE ? OR s.summary LIKE ?)
+           WHERE ${PUBLIC_STORY_WHERE_SQL} AND (s.title LIKE ? OR s.summary LIKE ?)
            ORDER BY ${orderBy}
            LIMIT ? OFFSET ?`
         )
@@ -1183,7 +1269,7 @@ export async function browseStoriesPaginated(
   db: D1Database,
   filters: BrowseFilters
 ): Promise<PaginatedBrowseResult> {
-  const where: string[] = ['s.is_published = 1'];
+  const where: string[] = [PUBLIC_STORY_WHERE_SQL];
   const binds: unknown[] = [];
 
   if (filters.viewerUserId) {
@@ -1200,7 +1286,7 @@ export async function browseStoriesPaginated(
   }
 
   if (filters.q && filters.q.trim()) {
-    const searchIds = await resolveSearchStoryIds(db, filters.q);
+    const searchIds = await resolveSearchStoryIds(db, filters.q, filters);
     if (searchIds.length === 0) {
       where.push('1 = 0');
     } else {
@@ -1209,8 +1295,8 @@ export async function browseStoriesPaginated(
     }
   }
   if (filters.category) {
-    where.push('c.slug = ?');
-    binds.push(filters.category);
+    where.push(STORY_CATEGORY_MATCH_SQL);
+    binds.push(filters.category, filters.category);
   }
   if (filters.tag) {
     where.push(
@@ -1307,7 +1393,9 @@ export async function browseStoriesPaginated(
     if (filters.q) {
       const like = `%${filters.q.trim()}%`;
       const cntRow = await db
-        .prepare('SELECT COUNT(*) AS cnt FROM stories WHERE is_published = 1 AND (title LIKE ? OR summary LIKE ?)')
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM stories s WHERE ${PUBLIC_STORY_WHERE_SQL} AND (s.title LIKE ? OR s.summary LIKE ?)`
+        )
         .bind(like, like)
         .first<{ cnt: number }>()
         .catch(() => ({ cnt: 0 }));
@@ -1323,7 +1411,7 @@ export async function browseStoriesPaginated(
            JOIN users u ON u.id = s.author_id
            LEFT JOIN pseuds p ON p.id = s.pseud_id
            LEFT JOIN categories c ON c.id = s.category_id
-           WHERE s.is_published = 1 AND (s.title LIKE ? OR s.summary LIKE ?)
+           WHERE ${PUBLIC_STORY_WHERE_SQL} AND (s.title LIKE ? OR s.summary LIKE ?)
            ORDER BY ${orderBy}
            LIMIT ? OFFSET ?`
         )
@@ -1413,12 +1501,9 @@ export async function invalidateStoryEpubCache(env: Env, storyId: string): Promi
   const row = await env.DB.prepare('SELECT epub_r2_key FROM stories WHERE id = ? LIMIT 1')
     .bind(storyId)
     .first<{ epub_r2_key: string | null }>();
-  if (row?.epub_r2_key && env.MEDIA_BUCKET) {
-    try {
-      await env.MEDIA_BUCKET.delete(row.epub_r2_key);
-    } catch {
-      // Ignore if already absent in R2
-    }
+  if (row?.epub_r2_key) {
+    // EPUB cache lives in the private bucket (legacy copies in media).
+    await deleteR2Object(env, row.epub_r2_key);
   }
   await env.DB.prepare('UPDATE stories SET epub_r2_key = NULL WHERE id = ?').bind(storyId).run();
 }
@@ -1472,17 +1557,17 @@ export async function updateStoryDetails(
   let coverUrl = existing.cover_url;
 
   if (input.newCoverUrl !== undefined && input.newCoverUrl !== null) {
-    if (existing.cover_r2_key && existing.cover_r2_key !== input.newCoverR2Key && env.MEDIA_BUCKET) {
+    if (existing.cover_r2_key && existing.cover_r2_key !== input.newCoverR2Key) {
       try {
-        await env.MEDIA_BUCKET.delete(existing.cover_r2_key);
+        await deleteR2Object(env, existing.cover_r2_key);
       } catch {}
     }
     coverR2Key = input.newCoverR2Key || null;
     coverUrl = input.newCoverUrl;
   } else if (input.removeCover) {
-    if (existing.cover_r2_key && env.MEDIA_BUCKET) {
+    if (existing.cover_r2_key) {
       try {
-        await env.MEDIA_BUCKET.delete(existing.cover_r2_key);
+        await deleteR2Object(env, existing.cover_r2_key);
       } catch {}
     }
     coverR2Key = null;
@@ -1582,17 +1667,11 @@ export async function deleteStoryAndAssets(
 
   if (!story) return null;
 
-  if (env.MEDIA_BUCKET) {
-    if (story.cover_r2_key) {
-      try {
-        await env.MEDIA_BUCKET.delete(story.cover_r2_key);
-      } catch {}
-    }
-    if (story.epub_r2_key) {
-      try {
-        await env.MEDIA_BUCKET.delete(story.epub_r2_key);
-      } catch {}
-    }
+  if (story.cover_r2_key) {
+    await deleteR2Object(env, story.cover_r2_key);
+  }
+  if (story.epub_r2_key) {
+    await deleteR2Object(env, story.epub_r2_key);
   }
 
   await deleteStoryContentsFromShards(env, storyId);
@@ -1855,16 +1934,51 @@ export interface PaginatedChaptersResult {
   lastChapterNum: number;
 }
 
-export function chapterAccessWhere(access: ChapterAccessFilter): string {
+export interface ChapterCoinGate {
+  /** Exclusive originals only: coin lock / VIP early access apply. */
+  isExclusiveOriginal: boolean;
+  /** story_coin_config.lock_from_chapter (0/null = no coin lock). */
+  coinLockFromChapter?: number | null;
+  /** coin_settings.early_access_from (chapters published after this can be early). */
+  earlyAccessFrom?: string | null;
+  /** coin_settings.early_access_days. */
+  earlyAccessDays?: number | null;
+}
+
+/**
+ * TOC access filter. Beyond is_vip/password, a chapter of an exclusive
+ * original is also locked when coin-locked (chapter_number >=
+ * lock_from_chapter) or inside the VIP early-access window (published
+ * after early_access_from and within early_access_days) — mirroring
+ * evaluateChapterAccess in coin-service. Gate values are validated
+ * numbers / a strict datetime literal, never raw client input.
+ */
+export function chapterAccessWhere(access: ChapterAccessFilter, gate?: ChapterCoinGate | null): string {
+  const vip = 'COALESCE(is_vip, 0) = 1';
+  const password = "(password_hash IS NOT NULL AND password_hash != '')";
+  let coin = '0';
+  let early = '0';
+  if (gate?.isExclusiveOriginal) {
+    const lockFrom = Math.floor(Number(gate.coinLockFromChapter) || 0);
+    if (lockFrom > 0) coin = `chapter_number >= ${lockFrom}`;
+    const days = Math.floor(Number(gate.earlyAccessDays) || 0);
+    const from = String(gate.earlyAccessFrom || '').trim();
+    if (days > 0 && /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?(\.\d+)?Z?)?$/.test(from)) {
+      early =
+        `(published_at IS NOT NULL AND datetime(published_at) > datetime('${from.replace('T', ' ').replace(/Z$/, '')}')` +
+        ` AND datetime(published_at) > datetime('now', '-${days} days'))`;
+    }
+  }
   switch (access) {
     case 'free':
-      return "COALESCE(is_vip, 0) = 0 AND (password_hash IS NULL OR password_hash = '')";
+      return `COALESCE(is_vip, 0) = 0 AND (password_hash IS NULL OR password_hash = '') AND NOT (${coin}) AND NOT (${early})`;
     case 'vip':
-      return 'COALESCE(is_vip, 0) = 1';
+      // VIP-early chapters belong with the VIP filter, not with free.
+      return `(${vip} OR ${early})`;
     case 'password':
-      return "password_hash IS NOT NULL AND password_hash != ''";
+      return password;
     case 'locked':
-      return "(COALESCE(is_vip, 0) = 1 OR (password_hash IS NOT NULL AND password_hash != ''))";
+      return `(${vip} OR ${password} OR ${coin} OR ${early})`;
     default:
       return '1 = 1';
   }
@@ -1881,6 +1995,7 @@ export async function getStoryChaptersPage(
     q?: string;
     access?: ChapterAccessFilter;
     focusChapter?: number;
+    /** @deprecated Ignored: totalChapters is always counted directly. */
     knownPublishedCount?: number;
   } = {}
 ): Promise<PaginatedChaptersResult> {
@@ -1895,31 +2010,50 @@ export async function getStoryChaptersPage(
     : 'all';
   let requestedPage = Math.max(1, Math.floor(Number(options.page) || 1));
 
-  let draftCount = 0;
-  if (includeDrafts) {
-    const draftRow = await db
-      .prepare('SELECT COUNT(*) AS cnt FROM chapters WHERE pack_shard = 0 AND story_id = ? AND is_published = 0')
-      .bind(storyId)
-      .first<{ cnt: number }>()
-      .catch(() => ({ cnt: 0 }));
-    draftCount = draftRow?.cnt || 0;
-  }
-
-  let totalChapters = Math.max(0, Number(options.knownPublishedCount || 0)) + draftCount;
-  if (totalChapters === 0) {
-    const fallbackCnt = await db
+  // totalChapters is counted directly from chapter rows: the denormalized
+  // stories.chapter_count drifts (imports, hides, repairs) and a wrong
+  // total breaks TOC pagination. The coin gate rides along in the same
+  // round trip so free/locked filtering knows coin lock + early access.
+  const [countRow, gateRow] = await Promise.all([
+    db
       .prepare(
         includeDrafts
           ? 'SELECT COUNT(*) AS cnt FROM chapters WHERE story_id = ?'
           : 'SELECT COUNT(*) AS cnt FROM chapters WHERE story_id = ? AND is_published = 1'
       )
       .bind(storyId)
-      .first<{ cnt: number }>();
-    totalChapters = fallbackCnt?.cnt || 0;
-  }
+      .first<{ cnt: number }>(),
+    access === 'all'
+      ? Promise.resolve(null)
+      : db
+          .prepare(
+            `SELECT s.work_type, COALESCE(s.is_exclusive_original, 0) AS is_exclusive_original,
+                    cfg.lock_from_chapter, cs.early_access_days, cs.early_access_from
+             FROM stories s
+             LEFT JOIN story_coin_config cfg ON cfg.story_id = s.id
+             LEFT JOIN coin_settings cs ON cs.id = 1
+             WHERE s.id = ? LIMIT 1`
+          )
+          .bind(storyId)
+          .first<{
+            work_type: string;
+            is_exclusive_original: number;
+            lock_from_chapter: number | null;
+            early_access_days: number | null;
+            early_access_from: string | null;
+          }>()
+          .catch(() => null),
+  ]);
+  const totalChapters = countRow?.cnt || 0;
 
   const baseWhere = includeDrafts ? 'story_id = ?' : 'story_id = ? AND is_published = 1';
-  const accessWhere = chapterAccessWhere(access);
+  const accessWhere = chapterAccessWhere(access, {
+    isExclusiveOriginal:
+      gateRow?.work_type === 'original' && Number(gateRow?.is_exclusive_original || 0) === 1,
+    coinLockFromChapter: gateRow?.lock_from_chapter,
+    earlyAccessFrom: gateRow?.early_access_from,
+    earlyAccessDays: gateRow?.early_access_days,
+  });
   const numMatch = rawQ.match(/^(?:ch(?:ương|uong)?\s*|c\.\s*)?(\d+)$/i);
   const orderDir = sort === 'desc' ? 'DESC' : 'ASC';
 
@@ -2070,7 +2204,7 @@ export async function getRelatedStories(
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        LEFT JOIN categories c ON c.id = s.category_id
-       WHERE s.id != ? AND s.is_published = 1
+       WHERE s.id != ? AND ${PUBLIC_STORY_WHERE_SQL}
          AND (
            (? = 1 AND s.work_type = 'original' AND s.is_exclusive_original = 1)
            OR (? != '' AND s.original_author = ?)
@@ -2121,7 +2255,9 @@ export async function getStoryChapterWithNeighbors(
   storyId: string,
   chapterNumber: number,
   includeDrafts: boolean,
-  knownPublishedCount = 0
+  // Kept for call-site compatibility; totalChapters is counted directly
+  // because the denormalized stories.chapter_count can drift.
+  _knownPublishedCount = 0
 ): Promise<{
   chapter: ChapterRow | null;
   prevNum: number | null;
@@ -2129,7 +2265,7 @@ export async function getStoryChapterWithNeighbors(
   totalChapters: number;
 }> {
   const pubClause = includeDrafts ? '' : 'AND is_published = 1';
-  const [chapter, prevRow, nextRow, draftRow] = await Promise.all([
+  const [chapter, prevRow, nextRow, countRow] = await Promise.all([
     db
       .prepare(`SELECT * FROM chapters WHERE story_id = ? AND chapter_number = ? ${pubClause} LIMIT 1`)
       .bind(storyId, chapterNumber)
@@ -2150,16 +2286,14 @@ export async function getStoryChapterWithNeighbors(
       )
       .bind(storyId, chapterNumber)
       .first<{ chapter_number: number }>(),
-    includeDrafts
-      ? db
-          .prepare('SELECT COUNT(*) AS cnt FROM chapters WHERE pack_shard = 0 AND story_id = ? AND is_published = 0')
-          .bind(storyId)
-          .first<{ cnt: number }>()
-          .catch(() => ({ cnt: 0 }))
-      : Promise.resolve({ cnt: 0 }),
+    db
+      .prepare(`SELECT COUNT(*) AS cnt FROM chapters WHERE story_id = ? ${pubClause}`)
+      .bind(storyId)
+      .first<{ cnt: number }>()
+      .catch(() => ({ cnt: 0 })),
   ]);
 
-  const totalChapters = Math.max(1, Math.max(0, knownPublishedCount) + (draftRow?.cnt || 0));
+  const totalChapters = Math.max(1, countRow?.cnt || 0);
   return {
     chapter: chapter || null,
     prevNum: prevRow?.chapter_number ?? null,

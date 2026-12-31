@@ -315,6 +315,54 @@ export async function listCommentsPage(
     );
     binds.push(opts.viewerUserId);
   }
+  if (paragraphMode) {
+    // Anchor filter in SQL BEFORE the bounded LIMIT: only comments that can
+    // resolve to the requested paragraph (same id/hash, same index, or an
+    // excerpt sharing a distinctive word after an edit moved the paragraph)
+    // enter the candidate set. resolveParagraphAnchor still decides exactly.
+    const paragraphs = opts.currentParagraphs || [];
+    const target =
+      paragraphs.find((item) => opts.paragraphId && item.id === opts.paragraphId) ||
+      paragraphs.find((item) => item.index === opts.paragraphIndex) ||
+      null;
+    const anchorClauses: string[] = [];
+    const anchorBinds: unknown[] = [];
+    const targetId = opts.paragraphId || target?.id || null;
+    if (targetId) {
+      anchorClauses.push('c.paragraph_id = ?');
+      anchorBinds.push(targetId);
+      const baseHash = String(target?.hash || String(targetId).replace(/-\d+$/, ''));
+      if (baseHash && baseHash !== targetId) {
+        anchorClauses.push('c.paragraph_id = ?', "c.paragraph_id LIKE ? ESCAPE '\\'");
+        anchorBinds.push(baseHash, `${baseHash}-%`);
+      }
+    }
+    const targetIndex = typeof opts.paragraphIndex === 'number' ? opts.paragraphIndex : target?.index;
+    if (typeof targetIndex === 'number') {
+      anchorClauses.push('c.paragraph_index = ?');
+      anchorBinds.push(targetIndex);
+    }
+    if (target?.text) {
+      const words = Array.from(
+        new Set(
+          target.text
+            .toLowerCase()
+            .split(/[^\p{L}\p{N}]+/u)
+            .filter((word) => word.length >= 5)
+        )
+      )
+        .sort((a, b) => b.length - a.length)
+        .slice(0, 3);
+      for (const word of words) {
+        anchorClauses.push("c.paragraph_excerpt LIKE ? ESCAPE '\\'");
+        anchorBinds.push(`%${word.replace(/[\\%_]/g, '\\$&')}%`);
+      }
+    }
+    if (anchorClauses.length) {
+      where.push(`(${anchorClauses.join(' OR ')})`);
+      binds.push(...anchorBinds);
+    }
+  }
   // Private-comment visibility in SQL so COUNT/pagination stay accurate
   // without loading up to 1000 rows and filtering in memory.
   where.push('(c.is_private = 0 OR c.user_id = ? OR ? = ?)');
@@ -390,8 +438,15 @@ export async function listCommentsPage(
       `c.parent_id IN (${placeholders})`,
       'c.is_deleted = 0',
       "COALESCE(c.moderation_status, 'visible') = 'visible'",
+      // Private replies filtered in SQL before LIMIT, same rule as tops.
+      '(c.is_private = 0 OR c.user_id = ? OR ? = ?)',
     ];
-    const replyBinds: unknown[] = pageTops.map((row) => row.id);
+    const replyBinds: unknown[] = [
+      ...pageTops.map((row) => row.id),
+      opts.viewerUserId || '',
+      opts.viewerUserId || '',
+      opts.storyAuthorId || '',
+    ];
     if (opts.viewerUserId) {
       replyWhere.push(
         `c.user_id NOT IN (SELECT target_value FROM user_mutes WHERE user_id = ? AND target_type = 'user')`
@@ -751,21 +806,32 @@ export async function toggleCommentLike(
   if (comment.is_private && comment.user_id !== input.userId && comment.author_id !== input.userId) {
     throw new Error('Không tìm thấy bình luận.');
   }
-  const existing = await db
-    .prepare('SELECT 1 FROM comment_likes WHERE comment_id = ? AND user_id = ? LIMIT 1')
+  // Conditional delete/insert: the counter moves only when this call
+  // actually changed the like row (changes = 1), so a double-click or a
+  // concurrent duplicate can neither drift likes_count nor break the PK.
+  const removed = await db
+    .prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?')
     .bind(input.commentId, input.userId)
-    .first();
-  if (existing) {
-    await db.batch([
-      db.prepare('DELETE FROM comment_likes WHERE comment_id = ? AND user_id = ?').bind(input.commentId, input.userId),
-      db.prepare('UPDATE comments SET likes_count = MAX(0, COALESCE(likes_count, 0) - 1) WHERE id = ?').bind(input.commentId),
-    ]);
+    .run();
+  let liked = false;
+  if (Number(removed.meta?.changes || 0) === 1) {
+    await db
+      .prepare('UPDATE comments SET likes_count = MAX(0, COALESCE(likes_count, 0) - 1) WHERE id = ?')
+      .bind(input.commentId)
+      .run();
   } else {
-    await db.batch([
-      db.prepare('INSERT INTO comment_likes (comment_id, user_id) VALUES (?, ?)').bind(input.commentId, input.userId),
-      db.prepare('UPDATE comments SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?').bind(input.commentId),
-    ]);
-    if (comment.user_id !== input.userId) {
+    const inserted = await db
+      .prepare('INSERT OR IGNORE INTO comment_likes (comment_id, user_id) VALUES (?, ?)')
+      .bind(input.commentId, input.userId)
+      .run();
+    liked = true;
+    if (Number(inserted.meta?.changes || 0) === 1) {
+      await db
+        .prepare('UPDATE comments SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?')
+        .bind(input.commentId)
+        .run();
+    }
+    if (Number(inserted.meta?.changes || 0) === 1 && comment.user_id !== input.userId) {
       const linkUrl = comment.chapter_number
         ? `/story/${comment.story_slug}/chapter/${comment.chapter_number}#comments`
         : `/story/${comment.story_slug}?tab=comments#story-comments`;
@@ -782,7 +848,7 @@ export async function toggleCommentLike(
     .prepare('SELECT COALESCE(likes_count, 0) AS likes_count FROM comments WHERE id = ?')
     .bind(input.commentId)
     .first<{ likes_count: number }>();
-  return { liked: !existing, likesCount: row?.likes_count || 0 };
+  return { liked, likesCount: row?.likes_count || 0 };
 }
 
 export async function updateOwnComment(
@@ -909,6 +975,8 @@ export interface ReviewEligibility {
   requiredChapters: number;
   progressPercent: number;
   hasExistingReview: boolean;
+  /** Author/co-author of this story: self-review is never eligible. */
+  isOwnStory: boolean;
 }
 
 export async function getReviewEligibility(
@@ -927,28 +995,37 @@ export async function getReviewEligibility(
           JOIN chapters ch ON ch.id = cr.chapter_id
           WHERE cr.story_id = ? AND cr.user_id = ? AND ch.is_published = 1) AS chapters_read,
          (SELECT COUNT(*) FROM reviews WHERE story_id = ? AND user_id = ?) AS existing_reviews,
-         COALESCE((SELECT last_chapter_number FROM reading_history
-                   WHERE story_id = ? AND user_id = ? LIMIT 1), 0) AS last_chapter_number`
+         (SELECT COUNT(*) FROM stories
+          WHERE id = ? AND author_id = ?) AS is_author,
+         (SELECT COUNT(*) FROM story_coauthors
+          WHERE story_id = ? AND user_id = ?) AS is_coauthor`
     )
-    .bind(storyId, storyId, userId, storyId, userId, storyId, userId)
+    .bind(storyId, storyId, userId, storyId, userId, storyId, userId, storyId, userId)
     .first<any>()
     .catch(() => null);
   const totalChapters = Math.max(0, Number(row?.total_chapters) || 0);
-  const chaptersRead = Math.max(
-    Math.min(totalChapters || Number.MAX_SAFE_INTEGER, Number(row?.chapters_read) || 0),
-    Math.min(totalChapters, Number(row?.last_chapter_number) || 0)
+  // Only real chapter_reads rows count. reading_history.last_chapter_number
+  // is client-declared via POST /reader/progress (no coin/early proof), so
+  // it must never unlock review eligibility on its own.
+  const chaptersRead = Math.min(
+    totalChapters || Number.MAX_SAFE_INTEGER,
+    Math.max(0, Number(row?.chapters_read) || 0)
   );
+  const isOwnStory = Number(row?.is_author || 0) > 0 || Number(row?.is_coauthor || 0) > 0;
   const requiredChapters =
     totalChapters <= 1 ? totalChapters : Math.max(2, Math.min(10, Math.ceil(totalChapters * 0.05)));
   const progressPercent = totalChapters ? Math.min(100, (chaptersRead / totalChapters) * 100) : 0;
   const hasExistingReview = Number(row?.existing_reviews || 0) > 0;
   return {
-    eligible: hasExistingReview || totalChapters === 0 || chaptersRead >= requiredChapters,
+    eligible:
+      !isOwnStory &&
+      (hasExistingReview || totalChapters === 0 || chaptersRead >= requiredChapters),
     chaptersRead,
     totalChapters,
     requiredChapters,
     progressPercent: Math.round(progressPercent * 10) / 10,
     hasExistingReview,
+    isOwnStory,
   };
 }
 
@@ -1100,6 +1177,9 @@ export async function upsertStoryReview(
     throw new Error('Đánh giá cần từ 5 đến 5000 ký tự.');
   }
   const eligibility = await getReviewEligibility(db, input.storyId, input.userId);
+  if (eligibility.isOwnStory) {
+    throw new Error('Bạn không thể tự đánh giá truyện của mình.');
+  }
   if (!eligibility.eligible) {
     throw new Error(
       `Hãy đọc ít nhất ${eligibility.requiredChapters} chương (hiện ${eligibility.chaptersRead}/${eligibility.totalChapters}) trước khi đánh giá để nhận xét đáng tin hơn.`
@@ -1149,7 +1229,9 @@ export async function upsertStoryReview(
     .bind(input.storyId)
     .first<{ slug: string; title: string; author_id: string }>();
 
-  if (story && story.author_id !== input.userId) {
+  // Notify the author only for a first review; editing an existing review
+  // must not spam a fresh notification on every save.
+  if (story && story.author_id !== input.userId && !eligibility.hasExistingReview) {
     await createNotification(db, {
       userId: story.author_id,
       type: 'new_review',
@@ -1174,7 +1256,36 @@ export async function createSeries(
   return { id, slug };
 }
 
-export async function addStoryToSeries(db: D1Database, seriesId: string, storyId: string): Promise<void> {
+/**
+ * A story may be added to a collection/series/challenge only when it is
+ * publicly visible, or when it belongs to the person adding it. Prevents
+ * surfacing someone else's draft/hidden/deleted story through a list.
+ */
+export async function isStoryAddableBy(db: D1Database, storyId: string, actorId?: string | null): Promise<boolean> {
+  if (!storyId) return false;
+  const row = await db
+    .prepare(
+      `SELECT id FROM stories
+       WHERE id = ?
+         AND (
+           (is_published = 1 AND COALESCE(moderation_status, 'visible') = 'visible' AND deleted_at IS NULL)
+           OR author_id = ?
+         )
+       LIMIT 1`
+    )
+    .bind(storyId, actorId || '')
+    .first<{ id: string }>()
+    .catch(() => null);
+  return Boolean(row);
+}
+
+export async function addStoryToSeries(
+  db: D1Database,
+  seriesId: string,
+  storyId: string,
+  actorId?: string | null
+): Promise<boolean> {
+  if (!(await isStoryAddableBy(db, storyId, actorId))) return false;
   const maxPos = await db
     .prepare('SELECT COALESCE(MAX(position), 0) AS p FROM series_items WHERE series_id = ?')
     .bind(seriesId)
@@ -1183,6 +1294,7 @@ export async function addStoryToSeries(db: D1Database, seriesId: string, storyId
     .prepare('INSERT OR IGNORE INTO series_items (series_id, story_id, position) VALUES (?, ?, ?)')
     .bind(seriesId, storyId, (maxPos?.p || 0) + 1)
     .run();
+  return true;
 }
 
 export async function getStorySeries(db: D1Database, storyId: string): Promise<(SeriesRow & { position: number })[]> {
@@ -1300,8 +1412,10 @@ export async function addStoryToCollection(
   db: D1Database,
   collectionId: string,
   storyId: string,
-  curatorNote = ''
-): Promise<void> {
+  curatorNote = '',
+  actorId?: string | null
+): Promise<boolean> {
+  if (!(await isStoryAddableBy(db, storyId, actorId))) return false;
   await db.batch([
     db
       .prepare(
@@ -1312,6 +1426,7 @@ export async function addStoryToCollection(
       .bind(collectionId, storyId, curatorNote.trim()),
     db.prepare("UPDATE collections SET updated_at = datetime('now') WHERE id = ?").bind(collectionId),
   ]);
+  return true;
 }
 
 export async function removeStoryFromCollection(
@@ -1384,34 +1499,33 @@ export async function toggleCollectionLike(
     throw new Error('Không tìm thấy bộ sưu tập công khai.');
   }
 
-  const existing = await db
-    .prepare('SELECT 1 FROM collection_likes WHERE collection_id = ? AND user_id = ? LIMIT 1')
+  // Conditional delete/insert (see toggleCommentLike): counter and
+  // notification only when this call changed the like row.
+  const removed = await db
+    .prepare('DELETE FROM collection_likes WHERE collection_id = ? AND user_id = ?')
     .bind(col.id, input.userId)
-    .first();
-
+    .run();
   let active = false;
-  if (existing) {
-    await db.batch([
-      db
-        .prepare('DELETE FROM collection_likes WHERE collection_id = ? AND user_id = ?')
-        .bind(col.id, input.userId),
-      db
-        .prepare('UPDATE collections SET likes_count = MAX(0, COALESCE(likes_count, 0) - 1) WHERE id = ?')
-        .bind(col.id),
-    ]);
+  if (Number(removed.meta?.changes || 0) === 1) {
+    await db
+      .prepare('UPDATE collections SET likes_count = MAX(0, COALESCE(likes_count, 0) - 1) WHERE id = ?')
+      .bind(col.id)
+      .run();
     active = false;
   } else {
-    await db.batch([
-      db
-        .prepare('INSERT OR IGNORE INTO collection_likes (collection_id, user_id) VALUES (?, ?)')
-        .bind(col.id, input.userId),
-      db
-        .prepare('UPDATE collections SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?')
-        .bind(col.id),
-    ]);
+    const inserted = await db
+      .prepare('INSERT OR IGNORE INTO collection_likes (collection_id, user_id) VALUES (?, ?)')
+      .bind(col.id, input.userId)
+      .run();
     active = true;
+    if (Number(inserted.meta?.changes || 0) === 1) {
+      await db
+        .prepare('UPDATE collections SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?')
+        .bind(col.id)
+        .run();
+    }
 
-    if (col.owner_id !== input.userId) {
+    if (Number(inserted.meta?.changes || 0) === 1 && col.owner_id !== input.userId) {
       await createNotification(db, {
         userId: col.owner_id,
         type: 'collection_liked',
@@ -1473,7 +1587,7 @@ export async function hydrateCollectionsWithPreviews(
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        LEFT JOIN categories c ON c.id = s.category_id
-       WHERE ci.collection_id IN (${ph}) AND s.is_published = 1
+       WHERE ci.collection_id IN (${ph}) AND s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL
        ORDER BY ci.added_at DESC`
     )
     .bind(...ids)
@@ -1548,6 +1662,7 @@ export async function getFeaturedCollectionsForHomepage(
                 FROM collection_items ci
                 JOIN stories s ON s.id = ci.story_id
                 WHERE ci.collection_id = col.id AND s.is_published = 1
+                  AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL
               ) AS item_count
        FROM collections col
        JOIN users u ON u.id = col.owner_id
@@ -1558,6 +1673,7 @@ export async function getFeaturedCollectionsForHomepage(
              SELECT 1 FROM collection_items ci
              JOIN stories s ON s.id = ci.story_id
              WHERE ci.collection_id = col.id AND s.is_published = 1
+               AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL
            )
          )
        ORDER BY COALESCE(col.is_featured, 0) DESC,
@@ -1596,7 +1712,9 @@ export async function listDiscoverCollections(
         SELECT 1 FROM collection_items ci
         JOIN stories s ON s.id = ci.story_id
         LEFT JOIN categories c ON c.id = s.category_id
-        WHERE ci.collection_id = col.id AND (c.name LIKE ? OR s.title LIKE ?)
+        WHERE ci.collection_id = col.id
+          AND s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL
+          AND (c.name LIKE ? OR s.title LIKE ?)
       ))`
     );
     binds.push(likeExpr, likeExpr, likeExpr, likeExpr, likeExpr);
@@ -1619,7 +1737,9 @@ export async function listDiscoverCollections(
               COALESCE(col.likes_count, 0) AS likes_count,
               COALESCE(col.taste_tags, '') AS taste_tags,
               CASE WHEN cl.user_id IS NOT NULL THEN 1 ELSE 0 END AS viewer_liked,
-              (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id = col.id) AS item_count
+              (SELECT COUNT(*) FROM collection_items ci JOIN stories s ON s.id = ci.story_id
+                WHERE ci.collection_id = col.id AND s.is_published = 1
+                  AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL) AS item_count
        FROM collections col
        JOIN users u ON u.id = col.owner_id
        LEFT JOIN collection_likes cl ON cl.collection_id = col.id AND cl.user_id = ?

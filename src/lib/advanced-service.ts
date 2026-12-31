@@ -9,6 +9,7 @@ import {
 } from './nomination-service';
 import { createNotification } from './social-service';
 import { schemaSentinelExists } from './d1-resilience';
+import { getR2Object, hasPrivateR2Storage, putR2Object } from './r2';
 import {
   computePackIndex,
   hydrateChapterContent,
@@ -105,8 +106,8 @@ export interface AuditLogRow {
 // --- EPUB & HTML EXPORT WITH CLOUDFLARE R2 CACHING ---
 export async function getOrBuildStoryEpub(env: Env, story: StoryRow): Promise<Uint8Array> {
   const cacheKey = `epubs/${story.id}-c${story.chapter_count}-w${story.word_count}.epub`;
-  if (env.MEDIA_BUCKET) {
-    const cached = await env.MEDIA_BUCKET.get(cacheKey);
+  if (hasPrivateR2Storage(env)) {
+    const cached = await getR2Object(env, cacheKey);
     if (cached) {
       return new Uint8Array(await cached.arrayBuffer());
     }
@@ -117,11 +118,11 @@ export async function getOrBuildStoryEpub(env: Env, story: StoryRow): Promise<Ui
   await hydrateChaptersContent(env, publicChapters);
   const binary = buildEpub3Binary(story, publicChapters);
 
-  if (env.MEDIA_BUCKET) {
-    await env.MEDIA_BUCKET.put(cacheKey, binary, {
+  if (hasPrivateR2Storage(env)) {
+    await putR2Object(env, cacheKey, binary, {
       httpMetadata: {
         contentType: 'application/epub+zip',
-        cacheControl: 'public, max-age=86400',
+        cacheControl: 'private, no-store',
       },
     });
     await env.DB.prepare('UPDATE stories SET epub_r2_key = ? WHERE id = ?').bind(cacheKey, story.id).run();
@@ -317,14 +318,36 @@ export async function ensureChallengeVotingSchemaOnce(db: D1Database): Promise<v
   _challengeVotesSchemaReady = true;
 }
 
+export interface ChallengeViewer {
+  viewerId?: string | null;
+  isAdmin?: boolean;
+}
+
+/**
+ * SQL clause (alias `s` = stories) hiding draft/hidden/deleted stories from
+ * everyone except the story owner and admins. Binds: viewerId once, unless
+ * admin (no bind). Keep in sync with the bind arrays at each call site.
+ */
+function challengeStoryVisibilityClause(viewer?: ChallengeViewer): { sql: string; binds: string[] } {
+  if (viewer?.isAdmin) return { sql: '1 = 1', binds: [] };
+  return {
+    sql: `((s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL) OR s.author_id = ?)`,
+    binds: [viewer?.viewerId || ''],
+  };
+}
+
 export async function listChallenges(db: D1Database, limit = 50): Promise<ChallengeRow[]> {
   await ensureChallengeVotingSchemaOnce(db);
   const res = await db
     .prepare(
       `SELECT ch.*,
               COALESCE(u.display_name, 'Ban Tổ Chức') AS creator_name,
-              (SELECT COUNT(*) FROM challenge_entries ce WHERE ce.challenge_id = ch.id) AS entry_count,
-              COALESCE((SELECT SUM(COALESCE(ce.votes_count, 0)) FROM challenge_entries ce WHERE ce.challenge_id = ch.id), 0) AS total_votes
+              (SELECT COUNT(*) FROM challenge_entries ce JOIN stories s ON s.id = ce.story_id
+                WHERE ce.challenge_id = ch.id AND s.is_published = 1
+                  AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL) AS entry_count,
+              COALESCE((SELECT SUM(COALESCE(ce.votes_count, 0)) FROM challenge_entries ce JOIN stories s ON s.id = ce.story_id
+                WHERE ce.challenge_id = ch.id AND s.is_published = 1
+                  AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL), 0) AS total_votes
        FROM challenges ch
        LEFT JOIN users u ON u.id = ch.creator_id
        ORDER BY ch.is_open DESC, total_votes DESC, entry_count DESC, ch.created_at DESC LIMIT ?`
@@ -334,8 +357,12 @@ export async function listChallenges(db: D1Database, limit = 50): Promise<Challe
   return res.results || [];
 }
 
-export async function listAllChallengeEntries(db: D1Database): Promise<ChallengeEntryRow[]> {
+export async function listAllChallengeEntries(
+  db: D1Database,
+  viewer?: ChallengeViewer
+): Promise<ChallengeEntryRow[]> {
   await Promise.all([ensureChallengeVotingSchemaOnce(db), ensureNominationTablesOnce(db)]);
+  const visibility = challengeStoryVisibilityClause(viewer);
   const res = await db
     .prepare(
       `SELECT ce.challenge_id,
@@ -357,20 +384,24 @@ export async function listAllChallengeEntries(db: D1Database): Promise<Challenge
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        LEFT JOIN categories c ON c.id = s.category_id
+       WHERE ${visibility.sql}
        ORDER BY COALESCE(ce.votes_count, 0) DESC,
                 COALESCE(s.nominations_count, 0) DESC,
                 s.views DESC,
                 ce.submitted_at ASC`
     )
+    .bind(...visibility.binds)
     .all<ChallengeEntryRow>();
   return res.results || [];
 }
 
 export async function listChallengeLeaderboard(
   db: D1Database,
-  challengeId: string
+  challengeId: string,
+  viewer?: ChallengeViewer
 ): Promise<ChallengeEntryRow[]> {
   await Promise.all([ensureChallengeVotingSchemaOnce(db), ensureNominationTablesOnce(db)]);
+  const visibility = challengeStoryVisibilityClause(viewer);
   const res = await db
     .prepare(
       `SELECT ce.challenge_id,
@@ -392,13 +423,13 @@ export async function listChallengeLeaderboard(
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        LEFT JOIN categories c ON c.id = s.category_id
-       WHERE ce.challenge_id = ?
+       WHERE ce.challenge_id = ? AND ${visibility.sql}
        ORDER BY COALESCE(ce.votes_count, 0) DESC,
                 COALESCE(s.nominations_count, 0) DESC,
                 s.views DESC,
                 ce.submitted_at ASC`
     )
-    .bind(challengeId)
+    .bind(challengeId, ...visibility.binds)
     .all<ChallengeEntryRow>();
   return res.results || [];
 }
@@ -406,9 +437,11 @@ export async function listChallengeLeaderboard(
 export async function listRecentChallengeVotes(
   db: D1Database,
   challengeId?: string | null,
-  limit = 15
+  limit = 15,
+  viewer?: ChallengeViewer
 ): Promise<ChallengeVoteEventItem[]> {
   await ensureChallengeVotingSchemaOnce(db);
+  const visibility = challengeStoryVisibilityClause(viewer);
   const cap = Math.min(Math.max(limit, 1), 40);
   if (challengeId) {
     const res = await db
@@ -420,11 +453,11 @@ export async function listRecentChallengeVotes(
          FROM challenge_entry_votes v
          JOIN users u ON u.id = v.user_id
          JOIN stories s ON s.id = v.story_id
-         WHERE v.challenge_id = ?
+         WHERE v.challenge_id = ? AND ${visibility.sql}
          ORDER BY v.created_at DESC
          LIMIT ?`
       )
-      .bind(challengeId, cap)
+      .bind(challengeId, ...visibility.binds, cap)
       .all<ChallengeVoteEventItem>();
     return res.results || [];
   }
@@ -484,7 +517,8 @@ export async function voteChallengeEntryWithTickets(
     db
       .prepare(
         `SELECT ce.challenge_id, ce.story_id,
-                s.slug AS story_slug, s.title AS story_title, s.author_id, s.is_published
+                s.slug AS story_slug, s.title AS story_title, s.author_id, s.is_published,
+                COALESCE(s.moderation_status, 'visible') AS moderation_status, s.deleted_at
          FROM challenge_entries ce
          JOIN stories s ON s.id = ce.story_id
          WHERE ce.challenge_id = ? AND ce.story_id = ? LIMIT 1`
@@ -497,6 +531,8 @@ export async function voteChallengeEntryWithTickets(
         story_title: string;
         author_id: string;
         is_published: number;
+        moderation_status: string;
+        deleted_at: string | null;
       }>(),
   ]);
 
@@ -506,7 +542,12 @@ export async function voteChallengeEntryWithTickets(
   if (!challenge.is_open) {
     throw new Error('Thử thách này đã đóng bình chọn và chốt kết quả Bảng xếp hạng.');
   }
-  if (!entry || !entry.is_published) {
+  if (
+    !entry ||
+    !entry.is_published ||
+    entry.moderation_status !== 'visible' ||
+    entry.deleted_at
+  ) {
     throw new Error('Tác phẩm dự thi không tồn tại trong thử thách này hoặc đang tạm ẩn.');
   }
 
@@ -610,8 +651,8 @@ export async function voteChallengeEntryWithTickets(
       .prepare('SELECT balance FROM user_nomination_wallets WHERE user_id = ? LIMIT 1')
       .bind(input.userId)
       .first<{ balance: number }>(),
-    listChallengeLeaderboard(db, challenge.id),
-    listRecentChallengeVotes(db, challenge.id, 10),
+    listChallengeLeaderboard(db, challenge.id, { viewerId: input.userId }),
+    listRecentChallengeVotes(db, challenge.id, 10, { viewerId: input.userId }),
   ]);
 
   const updatedEntry = leaderboard.find((it) => it.story_id === entry.story_id);

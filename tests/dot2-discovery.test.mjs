@@ -40,7 +40,8 @@ test('suggestions API is allowlisted, published-only and age-gated', () => {
   const start = svc.indexOf('async function listSearchCandidates');
   const end = svc.indexOf('export async function browseStories', start);
   const searchSvc = svc.slice(start, end);
-  assert.match(searchSvc, /s\.is_published = 1/);
+  assert.match(searchSvc, /PUBLIC_STORY_WHERE_SQL/);
+  assert.match(svc, /PUBLIC_STORY_WHERE_SQL =\s*\n?\s*"s\.is_published = 1/);
   assert.match(searchSvc, /s\.rating NOT IN \('M', 'E'\)/);
   assert.doesNotMatch(searchSvc, /password_hash|source_url|cover_r2_key|epub_r2_key|u\.email/);
   assert.match(searchSvc, /original_author/);
@@ -49,7 +50,7 @@ test('suggestions API is allowlisted, published-only and age-gated', () => {
 
 test('browse keyword search resolves diacritic-insensitive story ids', () => {
   const svc = read('src/lib/novel-service.ts');
-  assert.match(svc, /resolveSearchStoryIds\(db, filters\.q\)/g);
+  assert.match(svc, /resolveSearchStoryIds\(db, filters\.q, filters\)/g);
   assert.match(svc, /REPLACE\(s\.slug, '-', ' '\) LIKE/);
   const index = read('src/index.tsx');
   assert.match(index, /c\.req\.query\('q'\) \|\| c\.req\.query\('keyword'\)/);

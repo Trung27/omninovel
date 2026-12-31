@@ -117,6 +117,9 @@ interface LayoutProps {
   description?: string;
   canonicalUrl?: string;
   ogImage?: string | null;
+  ogImageAlt?: string;
+  ogImageWidth?: number;
+  ogImageHeight?: number;
   noIndex?: boolean;
   ogType?: string;
   jsonLd?: unknown;
@@ -2985,6 +2988,94 @@ body.omni-mobile-drawer-open .omni-install-pill { display: none !important; }
   }
   .mobile-drawer .btn, .mobile-drawer .theme-btn { min-height: 44px; }
 }
+
+/* ===== AUDIT 2026-12-31 E4-E7: header / reader landscape / chat widget =====
+   E4: the genre panel was anchored left:0 to its trigger, so at
+   933-1100px its 520px width ran past the right edge (measured
+   right=1059 at 1024px). Which edge is safe depends on the trigger
+   position: E5 below hides two nav links at <=1100px, moving the
+   trigger left enough that left:0 fits; at 1101-1200px the full nav
+   pushes it right, so anchor to the trigger's right edge there. */
+@media (min-width: 981px) and (max-width: 1200px) {
+  .genre-menu .dropdown-panel {
+    width: min(520px, calc(100vw - 28px));
+    max-width: calc(100vw - 28px);
+  }
+}
+@media (min-width: 1101px) and (max-width: 1200px) {
+  .genre-menu .dropdown-panel { left: auto; right: 0; }
+}
+/* E5: at <=1100px the header search was squeezed until its placeholder
+   clipped. Drop Kho Truyện / Xếp Hạng from the bar (they stay in the
+   drawer and footer), keep Truyện Gốc + VIP + Thể loại, and give the
+   freed width to search. */
+@media (min-width: 981px) and (max-width: 1100px) {
+  .main-nav > a[href="/browse"],
+  .main-nav > a[href="/ranking"] { display: none; }
+  .topbar-inner { grid-template-columns: max-content max-content minmax(190px, 1fr) max-content; }
+  .header-search-desktop { max-width: none; }
+}
+/* E6: short landscape reader (844x390) - header + toolbar + bottom nav
+   ate ~70% of the height. Compact every chrome row on reader pages so
+   the chapter text gets the screen; toolbar stays on one row. */
+@media (max-height: 500px) and (orientation: landscape) {
+  body:has(.reader-shell) .topbar-inner {
+    min-height: 46px; padding-top: 3px; padding-bottom: 3px;
+  }
+  body:has(.reader-shell) .brand { font-size: 1.2rem; }
+  body:has(.reader-shell) .brand-mark { width: 34px; height: 34px; }
+  body:has(.reader-shell) .header-icon-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+  body:has(.reader-shell) .mobile-bottom-nav {
+    padding-top: 2px; padding-bottom: calc(2px + env(safe-area-inset-bottom, 0px));
+  }
+  body:has(.reader-shell) .mobile-bottom-nav a { min-height: 40px; }
+  body:has(.reader-shell) { padding-bottom: calc(50px + env(safe-area-inset-bottom, 0px)); }
+  .reader-shell { margin-top: 6px; margin-bottom: 8px; }
+  .reader-shell > nav[aria-label="Đường dẫn"] { display: none; }
+  .reader-top-actions { margin-bottom: 6px !important; }
+  .reader-top-actions .btn { min-height: 38px; }
+  .reader-toolbar-slot { margin-bottom: 8px; }
+  .reader-toolbar { padding: 6px 8px; }
+  .reader-toolbar-head { display: flex; flex-wrap: nowrap; }
+  .reader-tool-tabs {
+    display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+  }
+  .reader-tool-tabs::-webkit-scrollbar { display: none; }
+  .reader-tab-btn, .reader-collapse-btn { min-height: 38px; padding: 5px 9px; }
+  .reader-toolbar-head > .reader-collapse-btn { width: auto; margin-top: 0; }
+  .reader-paper { padding: 14px 18px; }
+  .reader-mobile-bar { bottom: calc(52px + env(safe-area-inset-bottom, 0px)); }
+  .reader-mobile-bar a, .reader-mobile-bar button,
+  .reader-mobile-bar .is-disabled { min-height: 40px; }
+  body:has(.reader-shell) .read-progress-label { top: calc(52px + env(safe-area-inset-top, 0px)); bottom: auto; }
+}
+/* Chapter images from markdown have unknown intrinsic size; at least
+   keep them inside the column without distortion. */
+.reader-content img { max-width: 100%; height: auto; display: block; margin-inline: auto; }
+/* E7: chat-admin widget covered cards/links on 360-390px phones (it sat
+   150px above the bottom). Shrink the avatar pill and park it just
+   above the bottom nav + safe area. Rules live here with body-level
+   specificity so they win over the widget's own inline <style>. */
+@media (max-width: 820px) {
+  body .admin-chat-dock {
+    right: max(10px, env(safe-area-inset-right, 10px));
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+  body .admin-avt-bar { padding: 4px 6px; gap: 4px; }
+  body .admin-avt-trigger > span { width: 32px !important; height: 32px !important; }
+  body .admin-chat-window { width: min(360px, calc(100vw - 20px)); }
+}
+/* Touch targets >= 40px on mobile: announcement close (x) and the
+   auth login/register switch links were ~20px tall. */
+.auth-switch-link {
+  display: inline-flex; align-items: center; min-height: 40px; padding: 4px 6px;
+}
+@media (max-width: 820px) {
+  #omni-home-announcement button[aria-label="Đóng thông báo"] {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 40px; min-height: 40px;
+  }
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -2995,6 +3086,9 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
   description,
   canonicalUrl,
   ogImage,
+  ogImageAlt,
+  ogImageWidth,
+  ogImageHeight,
   noIndex,
   ogType = 'website',
   jsonLd,
@@ -3025,9 +3119,11 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
         {cleanDescription ? <meta property="og:description" content={cleanDescription} /> : null}
         {canonicalUrl ? <meta property="og:url" content={canonicalUrl} /> : null}
         {ogImage ? <meta property="og:image" content={ogImage} /> : null}
-        {ogImage ? <meta property="og:image:alt" content={`Bìa truyện ${title}`} /> : null}
+        {ogImage && ogImageWidth ? <meta property="og:image:width" content={String(ogImageWidth)} /> : null}
+        {ogImage && ogImageHeight ? <meta property="og:image:height" content={String(ogImageHeight)} /> : null}
+        {ogImage ? <meta property="og:image:alt" content={ogImageAlt || `Bìa truyện ${title}`} /> : null}
         <meta property="og:type" content={ogType} />
-        <meta name="twitter:card" content={ogImage ? 'summary_large_image' : 'summary'} />
+        <meta name="twitter:card" content={ogImage && (ogImageWidth === undefined || ogImageWidth >= 600) ? 'summary_large_image' : 'summary'} />
         <meta name="twitter:title" content={`${title} — Thế Giới Mới`} />
         {cleanDescription ? <meta name="twitter:description" content={cleanDescription} /> : null}
         {ogImage ? <meta name="twitter:image" content={ogImage} /> : null}
@@ -3127,7 +3223,7 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
                   class="omni-search-input"
                   type="search"
                   name="keyword"
-                  placeholder="Tìm truyện, tác giả gốc, người đăng…"
+                  placeholder="Tìm truyện, tác giả…"
                   autocomplete="off"
                   aria-label="Tìm truyện, tác giả gốc hoặc người đăng"
                   aria-expanded="false"
@@ -3537,7 +3633,7 @@ function toggleOmniMobileDrawer() {
           if (story.views > 0) meta.push(story.views.toLocaleString() + ' lượt đọc');
           if (story.rating_avg > 0 && story.review_count > 0) meta.push('★ ' + Number(story.rating_avg).toFixed(1) + ' (' + story.review_count + ')');
           var cover = story.cover_url
-            ? '<img class="search-suggest-cover" src="' + escHtml(story.cover_url) + '" alt="" loading="lazy">'
+            ? '<img class="search-suggest-cover" src="' + escHtml(story.cover_url) + '" alt="Bìa truyện ' + escHtml(story.title) + '" width="32" height="46" loading="lazy">'
             : '<span class="search-suggest-placeholder">' + escHtml(String(story.title || '').slice(0, 2).toUpperCase()) + '</span>';
           return '<a class="search-suggest-item" role="option" href="/story/' + escHtml(story.slug) + '">' + cover +
             '<span class="search-suggest-main"><span class="search-suggest-title">' + escHtml(story.title) + '</span>' +

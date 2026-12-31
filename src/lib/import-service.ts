@@ -1,5 +1,5 @@
 import type { Env, SessionUser } from '../types';
-import { ensureDot5Schema, writeDot5Audit } from './dot5-schema';
+import { ensureDot5Schema, requireFutureScheduledPublishAt, writeDot5Audit } from './dot5-schema';
 import { contentHash, countWords, slugify } from './markdown';
 import {
   createStory,
@@ -13,6 +13,7 @@ import {
   applyGlossaryTerms,
   listGlossaryTerms,
   notifyGroupedImport,
+  purgeStoryPublicArtifacts,
   saveStoryStudioMetadata,
 } from './studio-service';
 
@@ -607,6 +608,10 @@ export async function createImportPreview(
   } else if (!options.newStory?.title?.trim()) {
     throw new Error('Cần chọn truyện đích hoặc nhập tên truyện mới.');
   }
+  if (!options.targetStoryId) {
+    // Fail at preview time, not after chapters are written at commit.
+    requireFutureScheduledPublishAt(options.newStory?.scheduledPublishAt, 'Lịch đăng truyện');
+  }
   let chapters = await parseImportSource(input);
   let glossaryReplacements = 0;
   if (options.applyGlossary) {
@@ -746,12 +751,34 @@ export async function commitImportJob(
       });
   }
 
+  if (!options.targetStoryId) {
+    try {
+      // The schedule may have slipped into the past while the preview sat
+      // uncommitted; never drop it silently and publish immediately.
+      requireFutureScheduledPublishAt(options.newStory?.scheduledPublishAt, 'Lịch đăng truyện');
+    } catch (error) {
+      await env.DB
+        .prepare(
+          "UPDATE import_jobs SET status = 'preview', updated_at = datetime('now') WHERE id = ? AND status = 'committing'"
+        )
+        .bind(jobId)
+        .run()
+        .catch(() => {});
+      throw error;
+    }
+  }
+
   let storyId = options.targetStoryId || '';
   let storySlug = '';
   let storyTitle = '';
   let createdStory = false;
+  // Whether the story is (or, for a new story, will end up) publicly
+  // visible. Chapter packs are public CDN artifacts, so a scheduled /
+  // hidden / moderated story must never get one built by an import.
+  let storyWillBePublic = false;
   const createdChapterIds: string[] = [];
   const replacedSnapshots: Array<Record<string, unknown>> = [];
+  const affectedPackIndexes = new Set<number>();
   let imported = 0;
   let skipped = 0;
   let errors = 0;
@@ -762,16 +789,24 @@ export async function commitImportJob(
       const allowed = await canEditStory(env.DB, storyId, user.id, ['admin', 'super_admin'].includes(user.role));
       if (!allowed) throw new Error('Bạn không có quyền import vào truyện này.');
       const story = await env.DB
-        .prepare('SELECT slug, title, is_published FROM stories WHERE id = ? LIMIT 1')
+        .prepare('SELECT * FROM stories WHERE id = ? LIMIT 1')
         .bind(storyId)
-        .first<{ slug: string; title: string; is_published: number }>();
+        .first<any>();
       if (!story) throw new Error('Truyện đích không tồn tại.');
       storySlug = story.slug;
       storyTitle = story.title;
+      storyWillBePublic = Boolean(
+        story.is_published &&
+          (story.moderation_status || 'visible') === 'visible' &&
+          !story.deleted_at &&
+          !story.scheduled_publish_at
+      );
     } else {
       const meta = options.newStory!;
       const created = await createStory(env.DB, {
-        authorId: user.id,
+        // An admin committing someone else's job must not become the
+        // story's author: the job owner owns the imported story.
+        authorId: String(job.owner_id || user.id),
         title: meta.title,
         summary: meta.summary || '',
         categoryId: meta.categoryIds?.[0] || null,
@@ -788,13 +823,16 @@ export async function commitImportJob(
       storySlug = created.slug;
       storyTitle = meta.title;
       createdStory = true;
+      storyWillBePublic = Boolean(options.publishStory && !meta.scheduledPublishAt);
+      // env lets a scheduled/hidden import purge public packs/TOC/EPUB
+      // instead of leaving CDN artifacts behind.
       await saveStoryStudioMetadata(env.DB, storyId, {
         categoryIds: meta.categoryIds || [],
         mainCharacters: meta.mainCharacters || '',
         seoTitle: meta.seoTitle || '',
         seoDescription: meta.seoDescription || '',
         scheduledPublishAt: meta.scheduledPublishAt || null,
-      });
+      }, env);
     }
 
     const existingRows = await env.DB
@@ -837,14 +875,27 @@ export async function commitImportJob(
       seenNumbers.add(chapterNumber);
       seenHashes.add(chapter.hash);
       const title = stripChapterTitlePrefix(chapter.title);
+      const packIndex = computePackIndex(chapterNumber);
+      affectedPackIndexes.add(packIndex);
       if (existing && options.duplicateStrategy === 'replace') {
         const hydrated = await hydrateChapterContent(env, existing).catch(() => null);
         replacedSnapshots.push({ ...existing, content_md: hydrated?.content_md || existing.content_md || '' });
+        // Replace updates prose only: moderation/deletion state and any
+        // schedule survive untouched, and a hidden/deleted/scheduled
+        // chapter is never resurrected into public view by an import.
+        const blockedFromPublic = Boolean(
+          (existing.moderation_status || 'visible') !== 'visible' ||
+            existing.deleted_at ||
+            existing.scheduled_publish_at
+        );
+        const nextPublished = blockedFromPublic ? 0 : options.publishChapters ? 1 : 0;
+        const becamePublished = nextPublished === 1 && !existing.is_published;
         await env.DB
           .prepare(
             `UPDATE chapters SET title = ?, slug = ?, content_md = ?, content_shard = 0,
                     pack_shard = 0, word_count = ?, is_published = ?, content_hash = ?,
-                    scheduled_publish_at = NULL, updated_at = datetime('now')
+                    published_at = CASE WHEN ? = 1 THEN datetime('now') ELSE published_at END,
+                    updated_at = datetime('now')
              WHERE id = ?`
           )
           .bind(
@@ -852,22 +903,24 @@ export async function commitImportJob(
             slugify(`chuong-${chapterNumber}-${title}`),
             chapter.contentMd,
             chapter.wordCount,
-            options.publishChapters ? 1 : 0,
+            nextPublished,
             chapter.hash,
+            becamePublished ? 1 : 0,
             existing.id
           )
           .run();
-        const packIndex = computePackIndex(chapterNumber);
         if (!packOverrides.has(packIndex)) packOverrides.set(packIndex, new Map());
-        packOverrides.get(packIndex)!.set(existing.id, chapter.contentMd);
+        if (nextPublished === 1) {
+          packOverrides.get(packIndex)!.set(existing.id, chapter.contentMd);
+        }
       } else {
         const chapterId = `chp-${crypto.randomUUID().slice(0, 10)}`;
         await env.DB
           .prepare(
             `INSERT INTO chapters (
                id, story_id, chapter_number, title, slug, content_md, word_count,
-               is_published, is_vip, content_hash
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+               is_published, is_vip, content_hash, published_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, datetime('now'))`
           )
           .bind(
             chapterId,
@@ -882,15 +935,19 @@ export async function commitImportJob(
           )
           .run();
         createdChapterIds.push(chapterId);
-        const packIndex = computePackIndex(chapterNumber);
         if (!packOverrides.has(packIndex)) packOverrides.set(packIndex, new Map());
-        packOverrides.get(packIndex)!.set(chapterId, chapter.contentMd);
+        if (options.publishChapters) {
+          packOverrides.get(packIndex)!.set(chapterId, chapter.contentMd);
+        }
       }
       imported++;
       importedNumbers.push(chapterNumber);
     }
 
-    if (options.publishChapters) {
+    if (storyWillBePublic) {
+      // Rebuild every touched pack even when chapters were imported as
+      // drafts: replacing a public chapter with a draft/hidden one must
+      // also remove its old prose from the public pack.
       for (const [packIndex, overrides] of packOverrides) {
         const built = await rebuildChapterPack(env, storyId, packIndex, {
           overrideTexts: overrides,
@@ -918,6 +975,12 @@ export async function commitImportJob(
           }
         }
       }
+    } else if (imported > 0) {
+      // Scheduled/hidden story: no public pack may be built, and any
+      // pre-existing pack/TOC/EPUB must go (prose is preserved privately
+      // by the purge). saveStoryStudioMetadata already purged before the
+      // chapters existed; this covers the chapters just imported.
+      await purgeStoryPublicArtifacts(env, storyId).catch(() => {});
     }
     await recalculateStoryStats(env.DB, storyId);
     if (createdStory && options.publishStory && !options.newStory?.scheduledPublishAt) {
@@ -942,7 +1005,7 @@ export async function commitImportJob(
       details: `Import ${imported} chương vào ${storyTitle}; bỏ qua ${skipped}, lỗi ${errors}.`,
       after: { storyId, imported, skipped, errors },
     });
-    if (!createdStory && options.publishChapters && importedNumbers.length) {
+    if (!createdStory && storyWillBePublic && options.publishChapters && importedNumbers.length) {
       await notifyGroupedImport(env.DB, {
         storyId,
         storySlug,
@@ -962,23 +1025,42 @@ export async function commitImportJob(
           await env.DB.prepare('DELETE FROM chapters WHERE id = ?').bind(chapterId).run().catch(() => {});
         }
         for (const snapshot of replacedSnapshots) {
+          // Restore the full pre-import state, not just prose: pack/shard
+          // pointers, schedule, moderation/deletion and published_at all
+          // return to the snapshot (columns absent on old DBs are skipped).
+          const restoreColumns = [
+            'title', 'slug', 'content_md', 'content_shard', 'pack_shard',
+            'word_count', 'is_published', 'content_hash', 'published_at',
+            'scheduled_publish_at', 'moderation_status', 'deleted_at',
+          ].filter((column) => column in snapshot);
           await env.DB
             .prepare(
-              `UPDATE chapters SET title = ?, slug = ?, content_md = ?, word_count = ?,
-                      is_published = ?, content_hash = ?, updated_at = datetime('now')
+              `UPDATE chapters SET ${restoreColumns.map((c) => `${c} = ?`).join(', ')},
+                      updated_at = datetime('now')
                WHERE id = ?`
             )
             .bind(
-              snapshot.title,
-              snapshot.slug,
-              snapshot.content_md,
-              snapshot.word_count,
-              snapshot.is_published,
-              snapshot.content_hash || null,
+              ...restoreColumns.map((c) =>
+                c === 'content_hash' ? snapshot[c] || '' : snapshot[c] ?? null
+              ),
               snapshot.id
             )
             .run()
             .catch(() => {});
+        }
+        if (storyId && affectedPackIndexes.size) {
+          // A pack may already have been rebuilt with imported prose (or
+          // with created chapters that were just deleted): rebuild it from
+          // the restored rows, or purge it entirely for a hidden story.
+          if (storyWillBePublic) {
+            for (const packIndex of affectedPackIndexes) {
+              await rebuildChapterPack(env, storyId, packIndex, {
+                purgePlainAfterPack: true,
+              }).catch(() => {});
+            }
+          } else {
+            await purgeStoryPublicArtifacts(env, storyId).catch(() => {});
+          }
         }
         if (storyId) await recalculateStoryStats(env.DB, storyId).catch(() => {});
       }

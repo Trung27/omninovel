@@ -12,7 +12,15 @@ import {
   verifyChapterUnlockValue,
   verifyPassword,
 } from '../lib/auth';
-import { deletePrivateAttachmentFromR2, r2TocObjectKey, uploadImageToR2, uploadPrivateAttachmentToR2 } from '../lib/r2';
+import {
+  deletePrivateAttachmentFromR2,
+  deleteR2Object,
+  getR2Object,
+  hasPrivateR2Storage,
+  r2TocObjectKey,
+  uploadImageToR2,
+  uploadPrivateAttachmentToR2,
+} from '../lib/r2';
 import {
   createStory,
   deleteStoryAndAssets,
@@ -149,7 +157,7 @@ import { phase3ApiRoutes } from './phase3-api';
 import { adminApiRoutes } from './admin-api';
 import { dot5ApiRoutes } from './dot5-api';
 import { dot6ApiRoutes } from './dot6-api';
-import { isSameOriginRequest, safeLocalPath } from '../lib/dot5-schema';
+import { isSameOriginRequest, requireFutureScheduledPublishAt, safeLocalPath } from '../lib/dot5-schema';
 import { deleteChapterAutosave, saveStoryStudioMetadata, scheduleChapterPublication } from '../lib/studio-service';
 import { getStudioHrefByWorkType, normalizeAudience, normalizeWorkType } from '../lib/vi-labels';
 import {
@@ -260,8 +268,8 @@ apiRoutes.get('/auth/google', (c) => {
     path: '/',
     maxAge: 600,
   });
-  const nextRaw = String(c.req.query('next') || '').trim();
-  if (nextRaw.startsWith('/') && !nextRaw.startsWith('//')) {
+  const nextRaw = safeLocalPath(c.req.query('next'), '');
+  if (nextRaw) {
     setCookie(c, 'omninovel_oauth_next', nextRaw, {
       httpOnly: true,
       sameSite: 'Lax',
@@ -377,7 +385,7 @@ apiRoutes.get('/auth/google/callback', async (c) => {
   if (oauthNext) {
     setCookie(c, 'omninovel_oauth_next', '', { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 0 });
   }
-  const safeOauthNext = oauthNext.startsWith('/') && !oauthNext.startsWith('//') ? oauthNext : '';
+  const safeOauthNext = safeLocalPath(oauthNext, '');
   return c.redirect(safeOauthNext || (isAdminRole(user.role) ? '/admin' : '/'));
 });
 
@@ -389,7 +397,7 @@ apiRoutes.post('/auth/dev-gmail', async (c) => {
   const form = await c.req.parseBody();
   const email = normalizeEmail(String(form.email || ''));
   const nextRaw = String(form.next || '').trim();
-  const safeNext = nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : '';
+  const safeNext = safeLocalPath(nextRaw, '');
   if (!email.includes('@')) {
     return c.redirect(
       '/auth?error=' +
@@ -428,7 +436,7 @@ apiRoutes.post('/auth/login', async (c) => {
   const mode = String(form.mode || 'login');
   const displayName = String(form.display_name || '').trim();
   const nextPath = String(form.next || '').trim();
-  const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '';
+  const safeNext = safeLocalPath(nextPath, '');
   const authErrRedirect = (msg: string) => {
     const qs = new URLSearchParams({ error: msg });
     if (mode === 'register') qs.set('mode', 'register');
@@ -598,7 +606,7 @@ apiRoutes.post('/auth/clerk/exchange', async (c) => {
         properties: { auth_method: 'clerk_oauth' },
       })
     );
-    const safeNext = nextRaw.startsWith('/') && !nextRaw.startsWith('//') ? nextRaw : '';
+    const safeNext = safeLocalPath(nextRaw, '');
     return c.json({
       ok: true,
       redirectTo: safeNext || (isAdminRole(user.role) ? '/admin' : '/'),
@@ -689,6 +697,13 @@ apiRoutes.post('/stories', async (c) => {
   const workType = normalizeWorkType(String(body.work_type || 'original'));
   if (!title) {
     return c.redirect(getStudioHrefByWorkType(workType) + '?err=' + encodeURIComponent('Vui lòng nhập tên truyện.'));
+  }
+  try {
+    // Reject a malformed/past schedule before creating anything: dropping
+    // it silently used to strand the story as a forever-draft.
+    requireFutureScheduledPublishAt(body.scheduled_publish_at, 'Lịch đăng truyện');
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lịch đăng truyện không hợp lệ.' }, 400);
   }
 
   let coverR2Key: string | null = null;
@@ -795,6 +810,11 @@ apiRoutes.post('/chapters', async (c) => {
   }
 
   const scheduledAt = String(body.scheduled_publish_at || '');
+  try {
+    requireFutureScheduledPublishAt(scheduledAt, 'Lịch đăng chương');
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lịch đăng chương không hợp lệ.' }, 400);
+  }
   const isDraft = body.is_draft === '1' || body.is_draft === 'on' || Boolean(scheduledAt);
   const created = await publishChapter(c.env, {
     storyId,
@@ -881,6 +901,13 @@ apiRoutes.post('/stories/:id/update', async (c) => {
   const summary = String(body.summary || '').trim();
   if (!title) {
     return c.redirect(`/studio/story/${storyId}?err=` + encodeURIComponent('Tên truyện không được để trống.'));
+  }
+  try {
+    // Validate before updateStoryDetails can publish the story: a dropped
+    // malformed/past schedule used to make it public immediately.
+    requireFutureScheduledPublishAt(body.scheduled_publish_at, 'Lịch đăng truyện');
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lịch đăng truyện không hợp lệ.' }, 400);
   }
 
   let newCoverR2Key: string | null | undefined = undefined;
@@ -1008,6 +1035,11 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
 
   const body = await c.req.parseBody();
   const scheduledAt = String(body.scheduled_publish_at || '');
+  try {
+    requireFutureScheduledPublishAt(scheduledAt, 'Lịch đăng chương');
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : 'Lịch đăng chương không hợp lệ.' }, 400);
+  }
   const isDraft =
     body.is_draft === '1' || body.is_draft === 'on' || String(body.is_published || '1') === '0' || Boolean(scheduledAt);
 
@@ -1038,14 +1070,36 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
     }
 
     const feedbackId = String(body.feedback_id || '').trim();
+    let feedbackResolved = false;
     if (feedbackId) {
-      await resolveFeedbackTicket(c.env.DB, {
-        id: feedbackId,
-        status: 'resolved',
-        resolvedBy: user.display_name,
-        actorUserId: user.id,
-        adminNote: `Đã chỉnh sửa Chương ${updated.chapterNumber}`,
-      }).catch(() => {});
+      // Only close the ticket when it actually points at the chapter just
+      // edited, or the actor is an admin / can manage the ticket's story.
+      // A bare feedback_id from the form must not close someone else's
+      // ticket by editing an unrelated chapter.
+      const ticket = await c.env.DB.prepare(
+        'SELECT chapter_id, story_id FROM feedback_tickets WHERE id = ? LIMIT 1'
+      )
+        .bind(feedbackId)
+        .first<{ chapter_id: string | null; story_id: string | null }>()
+        .catch(() => null);
+      const ticketMatchesChapter = Boolean(ticket && ticket.chapter_id === chapterId);
+      const actorCanResolve =
+        ticketMatchesChapter ||
+        isAdminRole(user.role) ||
+        Boolean(
+          ticket?.story_id &&
+            (await canEditStory(c.env.DB, ticket.story_id, user.id, false).catch(() => false))
+        );
+      if (ticket && actorCanResolve) {
+        const resolved = await resolveFeedbackTicket(c.env.DB, {
+          id: feedbackId,
+          status: 'resolved',
+          resolvedBy: user.display_name,
+          actorUserId: user.id,
+          adminNote: `Đã chỉnh sửa Chương ${updated.chapterNumber}`,
+        }).catch(() => null);
+        feedbackResolved = Boolean(resolved);
+      }
     }
 
     const afterAction = String(body.after_action || 'stay');
@@ -1061,7 +1115,7 @@ apiRoutes.post('/chapters/:id/update', async (c) => {
     return c.redirect(
       `/studio/chapter/${chapterId}?msg=` +
         encodeURIComponent(
-          feedbackId
+          feedbackResolved
             ? `Đã lưu Chương ${updated.chapterNumber} và tự động đóng phiếu báo lỗi #${feedbackId}!`
             : `Đã lưu chỉnh sửa Chương ${updated.chapterNumber} thành công!`
         )
@@ -1143,8 +1197,9 @@ apiRoutes.post('/reader/progress', async (c) => {
 
   const row = await c.env.DB.prepare(
     `SELECT s.id AS story_id, s.author_id, s.is_published AS story_published, s.rating,
+            s.work_type, COALESCE(s.is_exclusive_original, 0) AS is_exclusive_original,
             ch.id AS chapter_id, ch.chapter_number, ch.is_published AS chapter_published,
-            ch.is_vip, ch.password_hash
+            ch.is_vip, ch.password_hash, ch.published_at
      FROM stories s
      JOIN chapters ch ON ch.story_id = s.id
      WHERE s.id = ? AND ch.id = ? AND ch.chapter_number = ?
@@ -1156,11 +1211,14 @@ apiRoutes.post('/reader/progress', async (c) => {
       author_id: string;
       story_published: number;
       rating: string;
+      work_type: string;
+      is_exclusive_original: number;
       chapter_id: string;
       chapter_number: number;
       chapter_published: number;
       is_vip: number;
       password_hash: string | null;
+      published_at: string;
     }>();
   if (!row) return c.json({ error: 'Không tìm thấy chương.' }, 404);
 
@@ -1178,6 +1236,45 @@ apiRoutes.post('/reader/progress', async (c) => {
     !(await verifyChapterUnlockValue(c.env, row.chapter_id, getCookie(c, `omninovel_unlock_${row.chapter_id}`)))
   ) {
     return c.json({ error: 'Chương đang khóa mật khẩu.' }, 403);
+  }
+  // Coin-lock / VIP early-access chapters: progress may only be recorded
+  // by a reader who can actually open the chapter. (Review eligibility
+  // separately counts only real chapter_reads, never this self-declared
+  // last_chapter_number.)
+  if (
+    !isOwnerOrAdmin &&
+    row.work_type === 'original' &&
+    Number(row.is_exclusive_original) === 1 &&
+    row.chapter_published
+  ) {
+    const [cfg, coinSettings, entitlement, unlocked] = await Promise.all([
+      getStoryCoinConfig(c.env.DB, row.story_id).catch(() => null),
+      getCoinSettings(c.env.DB).catch(() => null),
+      getVipEntitlement(c.env.DB, user.id).catch(() => null),
+      hasUnlockedChapter(c.env.DB, user.id, row.chapter_id).catch(() => false),
+    ]);
+    if (!coinSettings) return c.json({ error: 'Chương đang khóa xu.' }, 402);
+    const access = evaluateChapterAccess({
+      story: row as never,
+      chapterNumber: row.chapter_number,
+      publishedAt: row.published_at,
+      config: cfg,
+      settings: coinSettings,
+      isVipActive: Boolean(entitlement?.active),
+      hasUnlocked: unlocked,
+      isOwnerOrAdmin,
+    });
+    if (!access.allowed) {
+      return c.json(
+        {
+          error:
+            access.reason === 'early_access'
+              ? 'Chương đang trong thời gian đọc sớm VIP.'
+              : 'Chương đang khóa xu.',
+        },
+        402
+      );
+    }
   }
 
   await recordReadingHistoryOnly(
@@ -1343,7 +1440,7 @@ apiRoutes.get('/stories/:slug/toc', async (c) => {
         };
         if (Array.isArray(parsed.chapters)) {
           rawChapters = parsed.chapters.map((it) => ({
-            id: it.id || '',
+            id: '',
             chapter_number: it.n,
             title: it.t,
             is_published: it.h ? 0 : 1,
@@ -1365,10 +1462,14 @@ apiRoutes.get('/stories/:slug/toc', async (c) => {
           .bind(story.id)
           .all<RawTocRow>(),
     user
-      ? c.env.DB.prepare('SELECT chapter_id FROM chapter_reads WHERE user_id = ? AND story_id = ?')
+      ? c.env.DB.prepare(
+          `SELECT ch.chapter_number AS chapter_number
+           FROM chapter_reads cr JOIN chapters ch ON ch.id = cr.chapter_id
+           WHERE cr.user_id = ? AND cr.story_id = ?`
+        )
           .bind(user.id, story.id)
-          .all<{ chapter_id: string }>()
-      : Promise.resolve({ results: [] as { chapter_id: string }[] }),
+          .all<{ chapter_number: number }>()
+      : Promise.resolve({ results: [] as { chapter_number: number }[] }),
   ]);
 
   const list = chaptersRes.results || [];
@@ -1388,11 +1489,11 @@ apiRoutes.get('/stories/:slug/toc', async (c) => {
     );
   }
 
-  const readSet = new Set((readsRes.results || []).map((r) => r.chapter_id));
+  const readSet = new Set((readsRes.results || []).map((r) => r.chapter_number));
   const chapters = list.map((ch) => ({
     n: ch.chapter_number,
     t: ch.title,
-    r: readSet.has(ch.id) ? 1 : 0,
+    r: readSet.has(ch.chapter_number) ? 1 : 0,
     v: ch.is_vip ? 1 : 0,
     h: ch.is_published ? 0 : 1,
   }));
@@ -1432,31 +1533,30 @@ apiRoutes.get('/stories/:storyId/chapter-pack/:packIndex', async (c) => {
         getStoryCoinConfig(c.env.DB, story.id),
         getCoinSettings(c.env.DB),
       ]);
-      const coinLockedInPack = Boolean(cfg && cfg.lock_from_chapter > 0 && cfg.lock_from_chapter <= packEnd);
-      let earlyInPack = false;
-      if (!coinLockedInPack) {
-        const recent = await c.env.DB.prepare(
-          `SELECT chapter_number, published_at FROM chapters
-           WHERE story_id = ? AND is_published = 1 AND chapter_number BETWEEN ? AND ?`
-        )
-          .bind(story.id, packStart, packEnd)
-          .all<{ chapter_number: number; published_at: string }>()
-          .catch(() => ({ results: [] as Array<{ chapter_number: number; published_at: string }> }));
-        earlyInPack = (recent.results || []).some(
-          (ch) =>
-            !evaluateChapterAccess({
-              story: story as never,
-              chapterNumber: ch.chapter_number,
-              publishedAt: ch.published_at,
-              config: cfg,
-              settings: coinSettings,
-              isVipActive: false,
-              hasUnlocked: false,
-              isOwnerOrAdmin: false,
-            }).allowed
-        );
-      }
-      if (coinLockedInPack || earlyInPack) {
+      // Only chapters actually published in this pack window can block it:
+      // a lock_from_chapter pointing at not-yet-published chapters must not
+      // 403 a pack that contains only free chapters.
+      const inPack = await c.env.DB.prepare(
+        `SELECT chapter_number, published_at FROM chapters
+         WHERE story_id = ? AND is_published = 1 AND chapter_number BETWEEN ? AND ?`
+      )
+        .bind(story.id, packStart, packEnd)
+        .all<{ chapter_number: number; published_at: string }>()
+        .catch(() => ({ results: [] as Array<{ chapter_number: number; published_at: string }> }));
+      const lockedInPack = (inPack.results || []).some(
+        (ch) =>
+          !evaluateChapterAccess({
+            story: story as never,
+            chapterNumber: ch.chapter_number,
+            publishedAt: ch.published_at,
+            config: cfg,
+            settings: coinSettings,
+            isVipActive: false,
+            hasUnlocked: false,
+            isOwnerOrAdmin: false,
+          }).allowed
+      );
+      if (lockedInPack) {
         return c.json({ error: 'Gói chương chứa chương khóa xu/đọc sớm VIP, hãy đọc trực tiếp trên trang chương.' }, 403);
       }
     }
@@ -1483,9 +1583,20 @@ apiRoutes.get('/stories/:storyId/chapter-pack/:packIndex', async (c) => {
 
   const { startChapter, endChapter } = computePackRange(packIndex);
   const packViewToken = await createChapterPackViewToken(c.env, storyId, startChapter, endChapter);
-  const etag = `W/"cp-${storyId}-${packIndex}-${pack.compressedBytes}-${pack.chapterCount}"`;
+  // ETag carries a hash of the exact pack bytes: an edit that keeps the
+  // same compressed size/chapter count must not answer 304 with stale text.
+  const packDigest = await crypto.subtle.digest(
+    'SHA-256',
+    pack.gzipBytes as BufferSource
+  );
+  const packHash = [...new Uint8Array(packDigest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 24);
+  const etag = `W/"cp-${storyId}-${packIndex}-${packHash}-${pack.compressedBytes}-${pack.chapterCount}"`;
 
-  if (c.req.header('if-none-match') === etag) {
+  const ifNoneMatch = c.req.header('if-none-match') || '';
+  if (ifNoneMatch === '*' || ifNoneMatch.split(',').map((v) => v.trim()).includes(etag)) {
     return new Response(null, {
       status: 304,
       headers: {
@@ -1661,29 +1772,30 @@ apiRoutes.post('/stories/:id/kudos', async (c) => {
   const user = c.get('user');
   const actorKey = user ? `u:${user.id}` : `ip:${c.req.header('cf-connecting-ip') || 'guest'}`;
 
-  const existing = await c.env.DB.prepare(
-    'SELECT 1 FROM story_kudos WHERE story_id = ? AND actor_key = ? LIMIT 1'
+  // Conditional delete/insert: counter moves only when this call changed
+  // the row (changes = 1) — double-clicks cannot drift it or break the PK.
+  const removed = await c.env.DB.prepare(
+    'DELETE FROM story_kudos WHERE story_id = ? AND actor_key = ?'
   )
     .bind(storyId, actorKey)
-    .first();
-
+    .run();
   let active = false;
-  if (existing) {
-    await c.env.DB.batch([
-      c.env.DB.prepare('DELETE FROM story_kudos WHERE story_id = ? AND actor_key = ?').bind(storyId, actorKey),
-      c.env.DB.prepare('UPDATE stories SET kudos_count = MAX(0, kudos_count - 1) WHERE id = ?').bind(storyId),
-    ]);
-    active = false;
+  if (Number(removed.meta?.changes || 0) === 1) {
+    await c.env.DB.prepare('UPDATE stories SET kudos_count = MAX(0, kudos_count - 1) WHERE id = ?')
+      .bind(storyId)
+      .run();
   } else {
-    await c.env.DB.batch([
-      c.env.DB.prepare('INSERT INTO story_kudos (story_id, actor_key, user_id) VALUES (?, ?, ?)').bind(
-        storyId,
-        actorKey,
-        user?.id || null
-      ),
-      c.env.DB.prepare('UPDATE stories SET kudos_count = kudos_count + 1 WHERE id = ?').bind(storyId),
-    ]);
+    const inserted = await c.env.DB.prepare(
+      'INSERT OR IGNORE INTO story_kudos (story_id, actor_key, user_id) VALUES (?, ?, ?)'
+    )
+      .bind(storyId, actorKey, user?.id || null)
+      .run();
     active = true;
+    if (Number(inserted.meta?.changes || 0) === 1) {
+      await c.env.DB.prepare('UPDATE stories SET kudos_count = kudos_count + 1 WHERE id = ?')
+        .bind(storyId)
+        .run();
+    }
   }
 
   const row = await c.env.DB.prepare('SELECT kudos_count FROM stories WHERE id = ?')
@@ -1697,30 +1809,28 @@ apiRoutes.post('/stories/:id/follow', async (c) => {
   if (!user) return c.json({ error: 'Vui lòng đăng nhập.' }, 401);
   const storyId = c.req.param('id');
 
-  const existing = await c.env.DB.prepare(
-    "SELECT 1 FROM follows WHERE user_id = ? AND target_type = 'story' AND target_id = ? LIMIT 1"
+  const removed = await c.env.DB.prepare(
+    "DELETE FROM follows WHERE user_id = ? AND target_type = 'story' AND target_id = ?"
   )
     .bind(user.id, storyId)
-    .first();
-
+    .run();
   let active = false;
-  if (existing) {
-    await c.env.DB.batch([
-      c.env.DB.prepare("DELETE FROM follows WHERE user_id = ? AND target_type = 'story' AND target_id = ?").bind(
-        user.id,
-        storyId
-      ),
-      c.env.DB.prepare('UPDATE stories SET follows_count = MAX(0, follows_count - 1) WHERE id = ?').bind(storyId),
-    ]);
-    active = false;
+  if (Number(removed.meta?.changes || 0) === 1) {
+    await c.env.DB.prepare('UPDATE stories SET follows_count = MAX(0, follows_count - 1) WHERE id = ?')
+      .bind(storyId)
+      .run();
   } else {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        "INSERT INTO follows (user_id, target_type, target_id, notify_updates) VALUES (?, 'story', ?, 1)"
-      ).bind(user.id, storyId),
-      c.env.DB.prepare('UPDATE stories SET follows_count = follows_count + 1 WHERE id = ?').bind(storyId),
-    ]);
+    const inserted = await c.env.DB.prepare(
+      "INSERT OR IGNORE INTO follows (user_id, target_type, target_id, notify_updates) VALUES (?, 'story', ?, 1)"
+    )
+      .bind(user.id, storyId)
+      .run();
     active = true;
+    if (Number(inserted.meta?.changes || 0) === 1) {
+      await c.env.DB.prepare('UPDATE stories SET follows_count = follows_count + 1 WHERE id = ?')
+        .bind(storyId)
+        .run();
+    }
   }
 
   const row = await c.env.DB.prepare('SELECT follows_count FROM stories WHERE id = ?')
@@ -1750,29 +1860,28 @@ apiRoutes.post('/stories/:id/bookmark', async (c) => {
   if (!user) return c.json({ error: 'Vui lòng đăng nhập.' }, 401);
   const storyId = c.req.param('id');
 
-  const existing = await c.env.DB.prepare(
-    'SELECT id FROM bookmarks WHERE user_id = ? AND story_id = ? LIMIT 1'
+  const removed = await c.env.DB.prepare(
+    'DELETE FROM bookmarks WHERE user_id = ? AND story_id = ?'
   )
     .bind(user.id, storyId)
-    .first();
-
+    .run();
   let active = false;
-  if (existing) {
-    await c.env.DB.batch([
-      c.env.DB.prepare('DELETE FROM bookmarks WHERE user_id = ? AND story_id = ?').bind(user.id, storyId),
-      c.env.DB.prepare('UPDATE stories SET bookmarks_count = MAX(0, bookmarks_count - 1) WHERE id = ?').bind(storyId),
-    ]);
-    active = false;
+  if (Number(removed.meta?.changes || 0) === 1) {
+    await c.env.DB.prepare('UPDATE stories SET bookmarks_count = MAX(0, bookmarks_count - 1) WHERE id = ?')
+      .bind(storyId)
+      .run();
   } else {
-    await c.env.DB.batch([
-      c.env.DB.prepare('INSERT INTO bookmarks (id, user_id, story_id) VALUES (?, ?, ?)').bind(
-        `bmk-${crypto.randomUUID().slice(0, 10)}`,
-        user.id,
-        storyId
-      ),
-      c.env.DB.prepare('UPDATE stories SET bookmarks_count = bookmarks_count + 1 WHERE id = ?').bind(storyId),
-    ]);
+    const inserted = await c.env.DB.prepare(
+      'INSERT OR IGNORE INTO bookmarks (id, user_id, story_id) VALUES (?, ?, ?)'
+    )
+      .bind(`bmk-${crypto.randomUUID().slice(0, 10)}`, user.id, storyId)
+      .run();
     active = true;
+    if (Number(inserted.meta?.changes || 0) === 1) {
+      await c.env.DB.prepare('UPDATE stories SET bookmarks_count = bookmarks_count + 1 WHERE id = ?')
+        .bind(storyId)
+        .run();
+    }
   }
 
   const row = await c.env.DB.prepare('SELECT bookmarks_count FROM stories WHERE id = ?')
@@ -1867,7 +1976,7 @@ apiRoutes.post('/stories/:id/nominate', async (c) => {
 // --- ADMIN: Multi-Gmail Admin Whitelist & Feature Flags ---
 apiRoutes.post('/admin/whitelist', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const email = normalizeEmail(String(form.email || ''));
@@ -1907,7 +2016,7 @@ apiRoutes.post('/admin/whitelist', async (c) => {
 
 apiRoutes.post('/admin/whitelist/remove', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const email = normalizeEmail(String(form.email || ''));
@@ -1946,7 +2055,7 @@ apiRoutes.post('/admin/flags/toggle', async (c) => {
 // --- ADMIN: RESEND EMAIL SERVICE SETTINGS & TEST SENDER ---
 apiRoutes.post('/admin/email/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   await updateEmailConfig(c.env.DB, {
@@ -1967,7 +2076,7 @@ apiRoutes.post('/admin/email/settings', async (c) => {
 
 apiRoutes.post('/admin/email/test', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const toEmail = normalizeEmail(String(form.to_email || user.email));
@@ -2033,7 +2142,7 @@ apiRoutes.post('/telemetry/client-error', async (c) => {
 
 apiRoutes.post('/admin/sentry/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const updated = await updateSentryConfig(c.env.DB, {
@@ -2055,7 +2164,7 @@ apiRoutes.post('/admin/sentry/settings', async (c) => {
 
 apiRoutes.post('/admin/sentry/test', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const res = await sendSentryTestError(c.env, user);
   if (!res.ok) {
@@ -2080,7 +2189,7 @@ apiRoutes.post('/admin/sentry/clear-logs', async (c) => {
 // --- ADMIN: CLERK AUTHENTICATION SERVICE SETTINGS & CONNECTION TEST ---
 apiRoutes.post('/admin/clerk/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const res = await updateClerkConfig(c.env.DB, {
@@ -2101,7 +2210,7 @@ apiRoutes.post('/admin/clerk/settings', async (c) => {
 
 apiRoutes.post('/admin/clerk/test', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const res = await testClerkConnection(c.env);
   if (!res.ok) {
@@ -2185,7 +2294,7 @@ apiRoutes.post('/telemetry/posthog', async (c) => {
 
 apiRoutes.post('/admin/posthog/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const customHost = String(form.custom_host || '').trim();
@@ -2220,7 +2329,7 @@ apiRoutes.post('/admin/posthog/settings', async (c) => {
 // --- ADMIN: VIP/SUPPORT PAYMENT CONFIG + ORIGINAL-EXCLUSIVE LABEL ---
 apiRoutes.post('/admin/vip/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   await updateVipSettings(c.env.DB, {
@@ -2412,7 +2521,10 @@ apiRoutes.post('/admin/stories/coin-config', async (c) => {
   const form = await c.req.parseBody();
   const storyId = String(form.story_id || '').trim();
   if (!storyId) return c.redirect('/admin?err=' + encodeURIComponent('Hãy chọn một truyện gốc độc quyền.') + '#coin-vip');
-  const canManage = isAdminRole(user.role) || (await canEditStory(c.env.DB, storyId, user.id, false));
+  // Money config: the story's own author/managers, or the supreme admin.
+  // A plain admin who does not manage this story cannot set its coin lock.
+  const canManage =
+    user.role === 'super_admin' || (await canEditStory(c.env.DB, storyId, user.id, false));
   if (!canManage) return c.json({ error: 'Không có quyền quản lý truyện này.' }, 403);
   const res = await setStoryCoinConfig(c.env.DB, {
     storyId,
@@ -2433,7 +2545,7 @@ apiRoutes.post('/admin/stories/coin-config', async (c) => {
 
 apiRoutes.post('/admin/coin/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const form = await c.req.parseBody();
   const res = await updateCoinSettings(c.env.DB, {
     authorSharePercent: Number(form.author_share_percent || 60),
@@ -2513,7 +2625,7 @@ apiRoutes.post('/admin/payos/confirm-webhook', async (c) => {
 
 apiRoutes.post('/admin/payos/manual-activate', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const form = await c.req.parseBody();
   const txKey = String(form.tx_key || '').trim();
   const orderId = String(form.order_id || '').trim();
@@ -2533,7 +2645,7 @@ apiRoutes.post('/admin/payos/manual-activate', async (c) => {
 
 apiRoutes.post('/admin/stories/exclusive', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const storyId = String(form.story_id || '').trim();
@@ -2601,7 +2713,7 @@ apiRoutes.post('/studio/payout/agreement', async (c) => {
 
 apiRoutes.post('/admin/payout/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const form = await c.req.parseBody();
   const res = await updatePayoutSettings(c.env.DB, {
     payoutMinVnd: Number(form.payout_min_vnd || 0),
@@ -2617,7 +2729,7 @@ apiRoutes.post('/admin/payout/settings', async (c) => {
 
 apiRoutes.post('/admin/payout/batches', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const form = await c.req.parseBody();
   const res = await createPayoutBatch(c.env.DB, {
     periodLabel: String(form.period_label || ''),
@@ -2638,7 +2750,7 @@ apiRoutes.post('/admin/payout/batches', async (c) => {
 
 apiRoutes.post('/admin/payout/batches/:batchId/cancel', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const batchId = c.req.param('batchId');
   const res = await cancelPayoutBatch(c.env.DB, batchId);
   if (!res.ok) return c.redirect('/admin?err=' + encodeURIComponent(res.error) + '#author-payout');
@@ -2648,7 +2760,7 @@ apiRoutes.post('/admin/payout/batches/:batchId/cancel', async (c) => {
 
 apiRoutes.post('/admin/payout/items/:itemId/mark-paid', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const form = await c.req.parseBody();
   const itemId = c.req.param('itemId');
   const res = await markPayoutItemPaid(c.env.DB, {
@@ -2670,7 +2782,7 @@ apiRoutes.post('/admin/payout/items/:itemId/mark-paid', async (c) => {
 
 apiRoutes.post('/admin/payout/vip-pool/allocate', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const form = await c.req.parseBody();
   const res = await allocateVipPool(c.env.DB, {
     authorId: String(form.author_id || ''),
@@ -2693,7 +2805,7 @@ apiRoutes.post('/admin/payout/vip-pool/allocate', async (c) => {
 // Full receiving details for one item — admin only, audit-logged, no-store.
 apiRoutes.get('/admin/payout/items/:itemId/reveal', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const found = await getPayoutItemWithProfile(c.env.DB, c.req.param('itemId'));
   if (!found) return c.text('Không tìm thấy khoản chi.', 404);
   const { item, profile } = found;
@@ -2725,7 +2837,7 @@ apiRoutes.get('/admin/payout/items/:itemId/reveal', async (c) => {
 
 apiRoutes.get('/admin/payout/batches/:batchId/csv', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
   const batchId = c.req.param('batchId');
   const items = await listPayoutItems(c.env.DB, batchId);
   if (items.length === 0) return c.text('Không tìm thấy đợt chi.', 404);
@@ -2760,7 +2872,7 @@ apiRoutes.get('/admin/payout/batches/:batchId/csv', async (c) => {
 
 apiRoutes.post('/admin/posthog/test', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const res = await sendPostHogTestEvent(c.env, user);
   if (!res.ok) {
@@ -2791,7 +2903,7 @@ apiRoutes.post('/admin/posthog/clear-logs', async (c) => {
 // --- ADMIN: UPSTASH REDIS (EDGE CACHE, RATE LIMITING, COOLDOWN & ONLINE PRESENCE) ---
 apiRoutes.post('/admin/upstash/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const res = await updateUpstashConfig(c.env.DB, {
@@ -2825,7 +2937,7 @@ apiRoutes.post('/admin/upstash/settings', async (c) => {
 
 apiRoutes.post('/admin/upstash/test', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const res = await testUpstashConnection(c.env);
   if (!res.ok) {
@@ -2859,7 +2971,7 @@ apiRoutes.post('/admin/upstash/flush-cache', async (c) => {
 // --- ADMIN: PINECONE VECTOR DB (AI SEMANTIC SEARCH & SIMILAR STORY RECOMMENDATIONS) ---
 apiRoutes.post('/admin/pinecone/settings', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const form = await c.req.parseBody();
   const res = await updatePineconeConfig(c.env.DB, {
@@ -2896,7 +3008,7 @@ apiRoutes.post('/admin/pinecone/settings', async (c) => {
 
 apiRoutes.post('/admin/pinecone/test', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const res = await testPineconeConnection(c.env);
   if (!res.ok) {
@@ -2918,7 +3030,7 @@ apiRoutes.post('/admin/pinecone/test', async (c) => {
 
 apiRoutes.post('/admin/pinecone/sync-all', async (c) => {
   const user = c.get('user');
-  if (!user || !isAdminRole(user.role)) return c.json({ error: 'Không có quyền quản trị.' }, 403);
+  if (!user || user.role !== 'super_admin') return c.json({ error: 'Chỉ quản trị tối cao mới thực hiện được thao tác này.' }, 403);
 
   const res = await syncAllStoriesToPinecone(c.env);
   if (!res.ok) {
@@ -2973,7 +3085,7 @@ apiRoutes.post('/admin/shards/migrate-legacy', async (c) => {
 apiRoutes.post('/admin/r2/delete', async (c) => {
   const user = c.get('user');
   if (!user || !isAdminRole(user.role)) return c.json({ error: 'Chỉ Quản trị viên.' }, 403);
-  if (!c.env.MEDIA_BUCKET) {
+  if (!c.env.MEDIA_BUCKET && !c.env.PRIVATE_BUCKET) {
     return c.redirect('/admin?msg=' + encodeURIComponent('Cloudflare R2 chưa được gắn.') + '#r2-storage');
   }
   const body = await c.req.parseBody();
@@ -2981,8 +3093,8 @@ apiRoutes.post('/admin/r2/delete', async (c) => {
   if (!key || key.length > 500) {
     return c.redirect('/admin?msg=' + encodeURIComponent('Khóa tệp R2 không hợp lệ.') + '#r2-storage');
   }
-  await c.env.MEDIA_BUCKET.delete(key);
-  if (key.startsWith('epub/')) {
+  await deleteR2Object(c.env, key);
+  if (key.startsWith('epubs/') || key.startsWith('epub/')) {
     await c.env.DB.prepare('UPDATE stories SET epub_r2_key = NULL WHERE epub_r2_key = ?').bind(key).run().catch(() => {});
   } else if (key.startsWith('covers/')) {
     await c.env.DB.prepare('UPDATE stories SET cover_r2_key = NULL WHERE cover_r2_key = ?').bind(key).run().catch(() => {});
@@ -3561,9 +3673,15 @@ apiRoutes.get('/tts/chapter/:slug/:num/meta', async (c) => {
 apiRoutes.get('/tts/chapter/:slug/:num/audio', async (c) => {
   const auth = await authorizeChapterTts(c);
   if ('error' in auth) return c.json({ error: auth.error }, auth.status);
-  const rl = await chapterTtsRateLimit(c, auth.user?.id);
-  if (!rl.allowed) return c.json({ error: 'Bạn nghe đọc quá nhanh, vui lòng đợi ít phút.' }, 429);
-  if (!c.env.MEDIA_BUCKET) return c.json({ error: 'Kho audio chưa sẵn sàng.' }, 503);
+  // Range requests are seeks/resumes of an already-prepared chapter (the
+  // meta call that prepared it was rate-limited); counting every Range
+  // like a fresh meta exhausts the budget during normal listening.
+  // Authorization above still runs for every request.
+  if (!c.req.header('range')) {
+    const rl = await chapterTtsRateLimit(c, auth.user?.id);
+    if (!rl.allowed) return c.json({ error: 'Bạn nghe đọc quá nhanh, vui lòng đợi ít phút.' }, 429);
+  }
+  if (!hasPrivateR2Storage(c.env)) return c.json({ error: 'Kho audio chưa sẵn sàng.' }, 503);
   let audio;
   try {
     audio = await ensureChapterTtsAudio(
@@ -3584,10 +3702,11 @@ apiRoutes.get('/tts/chapter/:slug/:num/audio', async (c) => {
       headers: { 'Content-Range': `bytes */${audio.bytes}`, 'Cache-Control': 'private, no-store' },
     });
   }
-  const object = await c.env.MEDIA_BUCKET.get(
+  const object = await getR2Object(
+    c.env,
     audio.key,
     range ? { range: { offset: range.start, length: range.end - range.start + 1 } } : undefined
-  ).catch(() => null);
+  );
   if (!object) return c.json({ error: 'Không tìm thấy audio chương.' }, 404);
   const headers = new Headers({
     'Content-Type': 'audio/mpeg',

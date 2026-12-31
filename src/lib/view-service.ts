@@ -2211,9 +2211,14 @@ export async function toggleChapterPublishState(
 
   await db
     .prepare(
-      "UPDATE chapters SET is_published = ?, pack_shard = CASE WHEN ? = 0 THEN 0 ELSE pack_shard END, updated_at = datetime('now') WHERE id = ?"
+      // Draft -> published restarts the early-access clock: published_at
+      // must be now, not the draft's creation time (column default).
+      `UPDATE chapters SET is_published = ?,
+              pack_shard = CASE WHEN ? = 0 THEN 0 ELSE pack_shard END,
+              published_at = CASE WHEN ? = 1 THEN datetime('now') ELSE published_at END,
+              updated_at = datetime('now') WHERE id = ?`
     )
-    .bind(nextPublished, nextPublished, chapterId)
+    .bind(nextPublished, nextPublished, nextPublished, chapterId)
     .run();
 
   await rebuildChapterPack(env, row.story_id, computePackIndex(row.chapter_number), {

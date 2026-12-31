@@ -103,7 +103,7 @@ test('login/register aliases, html 404, safe next after login', () => {
   assert.match(index, /app\.get\('\/register'/);
   assert.match(index, /app\.notFound/);
   const api = read('src/routes/api.ts');
-  assert.match(api, /nextPath\.startsWith\('\/'\) && !nextPath\.startsWith\('\/\/'\)/);
+  assert.match(api, /safeLocalPath\(nextPath, ''\)/);
 });
 
 test('empty R2_CDN_URL means no CDN, not production CDN', async () => {

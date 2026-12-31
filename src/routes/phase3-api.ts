@@ -258,6 +258,23 @@ phase3ApiRoutes.post('/challenges/:id/submit', async (c) => {
   }
 
   if (storyId) {
+    const story = await c.env.DB.prepare(
+      `SELECT id FROM stories
+       WHERE id = ?
+         AND (
+           (is_published = 1 AND COALESCE(moderation_status, 'visible') = 'visible' AND deleted_at IS NULL)
+           OR author_id = ?
+         )
+       LIMIT 1`
+    )
+      .bind(storyId, user.id)
+      .first<{ id: string }>();
+    if (!story) {
+      return c.redirect(
+        '/challenges?msg=' +
+          encodeURIComponent('Chỉ gửi được truyện đã xuất bản công khai hoặc truyện của chính bạn.')
+      );
+    }
     await c.env.DB.prepare(
       `INSERT INTO challenge_entries (challenge_id, story_id, submitted_by, note)
        VALUES (?, ?, ?, ?)
@@ -272,9 +289,11 @@ phase3ApiRoutes.post('/challenges/:id/submit', async (c) => {
 
 phase3ApiRoutes.get('/challenges/:id/leaderboard', async (c) => {
   const challengeId = c.req.param('id');
+  const user = c.get('user');
+  const viewer = { viewerId: user?.id, isAdmin: Boolean(user && isAdminRole(user.role)) };
   const [leaderboard, recentVotes] = await Promise.all([
-    listChallengeLeaderboard(c.env.DB, challengeId),
-    listRecentChallengeVotes(c.env.DB, challengeId, 10),
+    listChallengeLeaderboard(c.env.DB, challengeId, viewer),
+    listRecentChallengeVotes(c.env.DB, challengeId, 10, viewer),
   ]);
   return c.json({ leaderboard, recentVotes });
 });
@@ -693,7 +712,9 @@ phase3ApiRoutes.post('/profile', async (c) => {
     submittedAvatarUrl &&
     (submittedAvatarUrl.length > 2048 ||
       submittedAvatarUrl.startsWith('data:') ||
-      !/^(https:\/\/|\/)/i.test(submittedAvatarUrl))
+      // https:// or a same-site path only; protocol-relative //host and
+      // /\host must not become an off-site avatar URL.
+      !/^(https:\/\/|\/(?![/\\]))/i.test(submittedAvatarUrl))
   ) {
     return c.redirect(
       '/profile?err=' +

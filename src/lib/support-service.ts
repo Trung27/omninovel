@@ -2,7 +2,7 @@ import type { Env, SessionUser } from '../types';
 import { createNotification } from './social-service';
 import { applyWordFilters } from './advanced-service';
 import { sendResendEmail } from './email-service';
-import { ensureDot5Schema } from './dot5-schema';
+import { ensureDot5Schema, safeLocalPath } from './dot5-schema';
 import { extractParagraphAnchors, resolveParagraphAnchor } from './markdown';
 import { hydrateChapterContent } from './shard-service';
 
@@ -230,6 +230,28 @@ export async function getSupportAdminProfiles(db: D1Database): Promise<SupportAd
   });
 }
 
+/**
+ * Announcement CTA may only point at an internal path, an http(s) URL, or a
+ * mailto: address. Anything else (javascript:, data:, protocol-relative
+ * //host, backslash tricks) is dropped so a stored value can never become
+ * a dangerous href on the homepage.
+ */
+export function sanitizeAnnouncementCtaUrl(raw: unknown): string {
+  const value = String(raw || '').trim().slice(0, 300);
+  if (!value) return '';
+  if (value.startsWith('/')) return safeLocalPath(value, '');
+  if (/^https?:\/\/[^\s]+$/i.test(value)) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'http:' || url.protocol === 'https:' ? value : '';
+    } catch {
+      return '';
+    }
+  }
+  if (/^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(value)) return value;
+  return '';
+}
+
 export async function getSiteAnnouncement(db: D1Database): Promise<SiteAnnouncementConfig> {
   await ensureSupportTables(db);
   const row = await db
@@ -272,7 +294,7 @@ export async function getSiteAnnouncement(db: D1Database): Promise<SiteAnnouncem
     style: validStyle,
     content: row.content || '',
     cta_label: row.cta_label || '',
-    cta_url: row.cta_url || '',
+    cta_url: sanitizeAnnouncementCtaUrl(row.cta_url || ''),
     updated_by: row.updated_by || '',
     updated_at: row.updated_at || '',
   };
@@ -311,7 +333,7 @@ export async function updateSiteAnnouncement(
       style,
       input.content.trim().slice(0, 600),
       input.ctaLabel.trim().slice(0, 50),
-      input.ctaUrl.trim().slice(0, 300),
+      sanitizeAnnouncementCtaUrl(input.ctaUrl),
       input.updatedBy
     )
     .run();

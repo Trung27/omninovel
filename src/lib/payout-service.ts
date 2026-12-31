@@ -785,9 +785,31 @@ export async function markPayoutItemPaid(
   if (!method) return { ok: false, error: 'Hãy chọn phương thức chi: chuyển khoản ngân hàng hoặc MoMo.' };
   const txnRef = String(input.txnRef || '').trim().slice(0, 120);
   if (!txnRef) return { ok: false, error: 'Hãy nhập mã giao dịch / mã tham chiếu của lần chuyển tiền.' };
-  const paidDate = /^\d{4}-\d{2}-\d{2}$/.test(String(input.paidDate || ''))
-    ? String(input.paidDate)
-    : new Date().toISOString().slice(0, 10);
+  // paid_date is the real transfer date on the payout record: it must be
+  // a real calendar date and never in the future. Empty means today
+  // (Vietnam time); a malformed/impossible/future value is rejected
+  // instead of silently becoming today or a rolled-over date (31/02).
+  const paidDateRaw = String(input.paidDate || '').trim();
+  const todayVn = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  let paidDate = todayVn;
+  if (paidDateRaw) {
+    const match = paidDateRaw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const check = match
+      ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+      : null;
+    if (
+      !match || !check ||
+      check.getUTCFullYear() !== Number(match[1]) ||
+      check.getUTCMonth() !== Number(match[2]) - 1 ||
+      check.getUTCDate() !== Number(match[3])
+    ) {
+      return { ok: false, error: 'Ngày chi không hợp lệ. Hãy chọn một ngày có thật (ví dụ 31/01/2026).' };
+    }
+    if (paidDateRaw > todayVn) {
+      return { ok: false, error: 'Ngày chi không được ở tương lai. Hãy nhập ngày đã chuyển tiền thật.' };
+    }
+    paidDate = paidDateRaw;
+  }
 
   const item = await db
     .prepare('SELECT id, batch_id, amount_vnd, status FROM payout_items WHERE id = ? LIMIT 1')

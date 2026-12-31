@@ -267,6 +267,28 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
   );
 };
 
+/** Standard HTML 404 shell (E9): chapter/story misses used to return a
+    33-byte plain-text body with no navigation and no robots directive. */
+export const NotFoundPage: FC<{
+  user: SessionUser | null;
+  message?: string;
+}> = ({ user, message }) => (
+  <Layout title="Không Tìm Thấy Trang" user={user} activePath="" noIndex>
+    <section class="card" style="max-width:640px;margin:48px auto;padding:32px 24px;text-align:center;">
+      <div style="font-size:2.6rem;line-height:1;" aria-hidden="true">🧭</div>
+      <h1 style="margin:14px 0 8px;font-size:1.7rem;">Không tìm thấy trang</h1>
+      <p class="muted" style="margin:0 0 20px;line-height:1.7;">
+        {message || 'Trang bạn tìm có thể đã bị xóa, đổi địa chỉ hoặc tạm ẩn.'}
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+        <a href="/" class="btn btn-primary">Về trang chủ</a>
+        <a href="/browse" class="btn">Kho truyện</a>
+        <a href="/truyen-goc" class="btn">Truyện gốc</a>
+      </div>
+    </section>
+  </Layout>
+);
+
 export const HomePage: FC<{
   user: SessionUser | null;
   featured: StoryRow[];
@@ -416,13 +438,16 @@ window.hideOmniRecommendation = async function(storyId, btn) {
   ) : null;
   return (
   <Layout
-    title="Trang Chủ"
+    title="Đọc Truyện Online — Tiên Hiệp, Huyền Huyễn, Truyện Gốc"
     user={user}
     activePath="/"
     unreadNotifications={unreadNotifications}
     description="Thế Giới Mới — nơi bước vào thế giới mộng tưởng của bạn. Đọc truyện hot, chương mới cập nhật, truyện hoàn thành và gợi ý theo gu."
     canonicalUrl="https://thegioimoiomninovel.id.vn/"
-    ogImage={featured[0]?.cover_url || null}
+    ogImage="https://thegioimoiomninovel.id.vn/icons/icon-512.png"
+    ogImageAlt="Logo Thế Giới Mới — đọc truyện online"
+    ogImageWidth={512}
+    ogImageHeight={512}
     preloadImage={featured[0]?.cover_url || null}
     jsonLd={[itemListJsonLd(undefined, 'Truyện đề cử', featured, '/'), breadcrumbJsonLd(undefined, [{ name: 'Trang chủ', path: '/' }])]}
   >
@@ -659,7 +684,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
                 <strong class={`rank-num ${idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : ''}`}>{idx + 1}</strong>
                 <a href={`/story/${s.slug}`} class="story-cover-wrap" style="width:46px;" aria-label={`Đọc ${s.title}`}>
                   {s.cover_url ? (
-                    <img src={s.cover_url} alt={`Bìa truyện ${s.title}`} class="story-cover" loading="lazy" />
+                    <img src={s.cover_url} alt={`Bìa truyện ${s.title}`} class="story-cover" width="360" height="540" loading="lazy" />
                   ) : (
                     <div class="story-cover story-cover-placeholder" style={`--cover-hue:${storyCoverHue(s)};padding:6px 4px;`}>
                       <span class="story-cover-placeholder-title" style="font-size:0.68rem;">{s.title}</span>
@@ -916,7 +941,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
                         >
                           <div class="story-cover-wrap" style="width:26px;height:36px;flex-shrink:0;border-radius:4px;">
                             {ps.cover_url ? (
-                              <img src={ps.cover_url} alt={ps.title} class="story-cover" loading="lazy" />
+                              <img src={ps.cover_url} alt={`Bìa truyện ${ps.title}`} class="story-cover" width="360" height="540" loading="lazy" />
                             ) : (
                               <div class="story-cover" style="font-size:0.58rem;padding:2px;">
                                 {ps.title.slice(0, 2).toUpperCase()}
@@ -1359,7 +1384,7 @@ window.hideOmniRecommendation = async function(storyId, btn) {
         if (s.period_views > 0) meta += ' · ' + Number(s.period_views).toLocaleString() + ' lượt đọc trong kỳ';
         else if (s.views > 0) meta += ' · ' + Number(s.views).toLocaleString() + ' lượt đọc';
         var cover = s.cover_url
-          ? '<img src="' + escHot(s.cover_url) + '" alt="" class="story-cover" loading="lazy">'
+          ? '<img src="' + escHot(s.cover_url) + '" alt="Bìa truyện ' + escHot(s.title) + '" class="story-cover" width="360" height="540" loading="lazy">'
           : '<div class="story-cover story-cover-placeholder" style="padding:6px 4px;"><span class="story-cover-placeholder-title" style="font-size:0.68rem;">' + escHot(s.title) + '</span></div>';
         return '<div class="rank-item">' +
           '<strong class="rank-num ' + rankCls + '">' + (idx + 1) + '</strong>' +
@@ -2124,7 +2149,7 @@ export const RankingPage: FC<{
 
                   <a href={`/story/${s.slug}`} class="story-cover-wrap" style="width:68px;height:96px;">
                     {s.cover_url ? (
-                      <img src={s.cover_url} alt={s.title} class="story-cover" loading="lazy" />
+                      <img src={s.cover_url} alt={`Bìa truyện ${s.title}`} class="story-cover" width="360" height="540" loading="lazy" />
                     ) : (
                       <div class="story-cover" style="font-size:1.15rem;">
                         <span>{s.title.slice(0, 2).toUpperCase()}</span>
@@ -4001,6 +4026,10 @@ export const ReaderPage: FC<{
   };
   nominationStatus?: UserNominationStatus | null;
   canManage?: boolean;
+  /** Coin-locked or inside VIP early-access for a guest (route-computed):
+      JSON-LD must not claim the chapter is free even when this viewer
+      (VIP / unlocked / owner) can read it. */
+  lockedForGuests?: boolean;
   r2CdnUrl?: string;
   message?: string;
   error?: string;
@@ -4031,6 +4060,7 @@ export const ReaderPage: FC<{
   viewConfig,
   nominationStatus = null,
   canManage = false,
+  lockedForGuests = false,
   r2CdnUrl = '',
   message,
   error,
@@ -4056,9 +4086,9 @@ export const ReaderPage: FC<{
       canonicalUrl={`https://thegioimoiomninovel.id.vn/story/${story.slug}/chapter/${chapter.chapter_number}`}
       ogImage={story.cover_url}
       ogType="article"
-      noIndex={!story.is_published || !chapter.is_published || Boolean(chapter.is_vip) || Boolean(chapter.password_hash) || story.rating === 'M' || story.rating === 'E'}
+      noIndex={!story.is_published || !chapter.is_published || Boolean(chapter.is_vip) || Boolean(chapter.password_hash) || lockedForGuests || story.rating === 'M' || story.rating === 'E'}
       jsonLd={[
-        chapterJsonLd(undefined, story, chapter, { locked: Boolean(chapter.is_vip || chapter.password_hash || !chapter.is_published) }),
+        chapterJsonLd(undefined, story, chapter, { locked: Boolean(chapter.is_vip || chapter.password_hash || !chapter.is_published || lockedForGuests) }),
         breadcrumbJsonLd(undefined, [
           { name: 'Trang chủ', path: '/' },
           { name: story.title, path: `/story/${story.slug}` },
@@ -9318,8 +9348,9 @@ export const AuthPage: FC<{
                   Chưa có tài khoản?{' '}
                   <button
                     type="button"
+                    class="auth-switch-link"
                     onclick="switchNativeAuthTab('register')"
-                    style="border:none;background:transparent;color:var(--accent);font-weight:700;cursor:pointer;padding:0;font-family:inherit;font-size:inherit;"
+                    style="border:none;background:transparent;color:var(--accent);font-weight:700;cursor:pointer;font-family:inherit;font-size:inherit;"
                   >
                     Đăng ký miễn phí ngay
                   </button>
@@ -9396,8 +9427,9 @@ export const AuthPage: FC<{
                   Đã có tài khoản?{' '}
                   <button
                     type="button"
+                    class="auth-switch-link"
                     onclick="switchNativeAuthTab('login')"
-                    style="border:none;background:transparent;color:var(--accent);font-weight:700;cursor:pointer;padding:0;font-family:inherit;font-size:inherit;"
+                    style="border:none;background:transparent;color:var(--accent);font-weight:700;cursor:pointer;font-family:inherit;font-size:inherit;"
                   >
                     Quay lại Đăng nhập
                   </button>

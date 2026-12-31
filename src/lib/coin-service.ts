@@ -115,6 +115,51 @@ export interface ChapterAccess {
 }
 
 /**
+ * Parse a stored published_at / early_access_from timestamp.
+ *
+ * Both columns are only ever written by SQLite datetime('now') (column
+ * default, publish transitions, coin_settings seed), i.e. naive UTC
+ * "YYYY-MM-DD HH:MM:SS" — so a naive value is UTC, never Vietnam time
+ * (treating it as +07 would free chapters 7h early; the reverse would
+ * lock them 7h too long). The one ISO-with-Z writer is the
+ * getCoinSettings fallback (new Date().toISOString()). Explicit
+ * timezones are honoured, a bare date is UTC midnight, and impossible
+ * calendar dates (31/02) are NaN instead of Date.parse's silent
+ * rollover to 03/03.
+ */
+export function parseStoredTimestampMs(value: string | null | undefined): number {
+  const raw = String(value || '').trim();
+  const match = raw.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i
+  );
+  if (!match) return NaN;
+  const [, y, m, d, hh = '0', mm = '0', ss = '0', frac = '', tz] = match;
+  const year = Number(y), month = Number(m), day = Number(d);
+  const hour = Number(hh), minute = Number(mm), second = Number(ss);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return NaN;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) return NaN;
+  let offsetMinutes = 0;
+  if (tz && !/^z$/i.test(tz)) {
+    const sign = tz.startsWith('-') ? -1 : 1;
+    const digits = tz.slice(1).replace(':', '');
+    if (Number(digits.slice(2, 4)) > 59) return NaN;
+    offsetMinutes = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
+    if (Math.abs(offsetMinutes) > 14 * 60) return NaN;
+  }
+  const millis = frac ? Number(frac.padEnd(3, '0').slice(0, 3)) : 0;
+  return (
+    Date.UTC(year, month - 1, day, hour, minute, second, millis) -
+    offsetMinutes * 60_000
+  );
+}
+
+/**
  * Pure access decision (unit-testable). A chapter needs payment only when
  * BOTH the story is an exclusive original AND (author coin-locked it OR it is
  * inside the VIP early-access window). Chapters published before the coin
@@ -154,8 +199,8 @@ export function evaluateChapterAccess(input: {
 
   let early = false;
   let freeAt: string | null = null;
-  const publishedMs = input.publishedAt ? Date.parse(String(input.publishedAt).replace(' ', 'T') + (String(input.publishedAt).includes('T') ? '' : 'Z')) : NaN;
-  const epochMs = Date.parse(String(input.settings.early_access_from || '').replace(' ', 'T') + (String(input.settings.early_access_from || '').includes('T') ? '' : 'Z'));
+  const publishedMs = parseStoredTimestampMs(input.publishedAt);
+  const epochMs = parseStoredTimestampMs(input.settings.early_access_from);
   if (Number.isFinite(publishedMs) && Number.isFinite(epochMs) && publishedMs > epochMs) {
     const freeMs = publishedMs + input.settings.early_access_days * 24 * 3600 * 1000;
     if (now.getTime() < freeMs) {

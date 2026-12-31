@@ -261,7 +261,33 @@ export function robotsTxt(env?: Env): string {
 }
 
 const PUBLIC_STORY_WHERE = `s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' AND s.deleted_at IS NULL AND (s.scheduled_publish_at IS NULL OR s.scheduled_publish_at <= datetime('now'))`;
-const PUBLIC_CHAPTER_WHERE = `c.is_published = 1 AND COALESCE(c.moderation_status, 'visible') = 'visible' AND c.deleted_at IS NULL AND (c.scheduled_publish_at IS NULL OR c.scheduled_publish_at <= datetime('now')) AND COALESCE(c.is_vip, 0) = 0 AND (c.password_hash IS NULL OR c.password_hash = '')`;
+// F2 (audit 2026-12-31): a guest-locked chapter (coin lock or VIP
+// early-access window on an exclusive original) answers 402 + noindex,
+// so it must never be advertised in the sitemap. Mirrors
+// evaluateChapterAccess in coin-service: exclusive original only,
+// lock_from_chapter, and published_at after the early-access epoch and
+// inside the last early_access_days. Requires the cfg/cs joins below.
+const GUEST_LOCKED_CHAPTER_SQL = `(s.work_type = 'original' AND COALESCE(s.is_exclusive_original, 0) = 1 AND ((cfg.lock_from_chapter > 0 AND c.chapter_number >= cfg.lock_from_chapter) OR (cs.id IS NOT NULL AND c.published_at > cs.early_access_from AND c.published_at > datetime('now', '-' || cs.early_access_days || ' days'))))`;
+const PUBLIC_CHAPTER_FROM = `FROM chapters c JOIN stories s ON s.id = c.story_id LEFT JOIN story_coin_config cfg ON cfg.story_id = c.story_id LEFT JOIN coin_settings cs ON cs.id = 1`;
+const PUBLIC_CHAPTER_WHERE = `c.is_published = 1 AND COALESCE(c.moderation_status, 'visible') = 'visible' AND c.deleted_at IS NULL AND (c.scheduled_publish_at IS NULL OR c.scheduled_publish_at <= datetime('now')) AND COALESCE(c.is_vip, 0) = 0 AND (c.password_hash IS NULL OR c.password_hash = '') AND NOT ${GUEST_LOCKED_CHAPTER_SQL}`;
+
+// The sitemap joins reference coin tables/column from migrations
+// 0030/0032; on a partially migrated DB create the minimal shape so
+// the query degrades to "nothing coin-locked" instead of failing.
+const sitemapCoinReadyDbs = new WeakSet<object>();
+async function ensureSitemapCoinSchema(db: D1Database): Promise<void> {
+  if (sitemapCoinReadyDbs.has(db as unknown as object)) return;
+  const statements = [
+    `ALTER TABLE stories ADD COLUMN is_exclusive_original INTEGER NOT NULL DEFAULT 0`,
+    `CREATE TABLE IF NOT EXISTS story_coin_config (story_id TEXT PRIMARY KEY, lock_from_chapter INTEGER NOT NULL DEFAULT 0, price_coins INTEGER NOT NULL DEFAULT 3, updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE TABLE IF NOT EXISTS coin_settings (id INTEGER PRIMARY KEY CHECK (id = 1), author_share_percent INTEGER NOT NULL DEFAULT 60, vip_pool_share_percent INTEGER NOT NULL DEFAULT 50, default_price_coins INTEGER NOT NULL DEFAULT 3, early_access_days INTEGER NOT NULL DEFAULT 3, early_access_from TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `INSERT OR IGNORE INTO coin_settings (id, early_access_from) VALUES (1, datetime('now'))`,
+  ];
+  for (const sql of statements) {
+    try { await db.prepare(sql).run(); } catch { /* already migrated */ }
+  }
+  sitemapCoinReadyDbs.add(db as unknown as object);
+}
 
 async function countRows(db: D1Database, sql: string): Promise<number> {
   const row = await db.prepare(sql).first<{ cnt: number }>().catch(() => null);
@@ -271,10 +297,11 @@ async function countRows(db: D1Database, sql: string): Promise<number> {
 export async function buildSitemapIndex(env: Env): Promise<string> {
   if (isNoIndexSite(env)) return sitemapIndexXml([]);
   await ensureDot6Schema(env.DB);
+  await ensureSitemapCoinSchema(env.DB);
   const origin = siteOrigin(env);
   const [stories, chapters, categories, tags] = await Promise.all([
     countRows(env.DB, `SELECT COUNT(*) AS cnt FROM stories s WHERE ${PUBLIC_STORY_WHERE}`),
-    countRows(env.DB, `SELECT COUNT(*) AS cnt FROM chapters c JOIN stories s ON s.id = c.story_id WHERE ${PUBLIC_STORY_WHERE} AND ${PUBLIC_CHAPTER_WHERE} AND s.rating IN ('G','T')`),
+    countRows(env.DB, `SELECT COUNT(*) AS cnt ${PUBLIC_CHAPTER_FROM} WHERE ${PUBLIC_STORY_WHERE} AND ${PUBLIC_CHAPTER_WHERE} AND s.rating IN ('G','T')`),
     countRows(env.DB, `SELECT COUNT(*) AS cnt FROM categories`),
     countRows(env.DB, `SELECT COUNT(*) AS cnt FROM tags WHERE canonical_tag_id IS NULL AND usage_count > 0`),
   ]);
@@ -320,9 +347,10 @@ export async function buildSitemapSegment(env: Env, kind: string, page: number):
     return sitemapXml((res.results || []).map((r) => ({ loc: `${origin}/story/${r.slug}`, lastmod: r.lastmod, changefreq: 'daily', priority: '0.8' })));
   }
   if (kind === 'chapters') {
+    await ensureSitemapCoinSchema(env.DB);
     const res = await env.DB.prepare(
       `SELECT s.slug, c.chapter_number, COALESCE(c.updated_at, c.published_at) AS lastmod
-       FROM chapters c JOIN stories s ON s.id = c.story_id
+       ${PUBLIC_CHAPTER_FROM}
        WHERE ${PUBLIC_STORY_WHERE} AND ${PUBLIC_CHAPTER_WHERE} AND s.rating IN ('G','T')
        ORDER BY c.published_at DESC, c.id ASC LIMIT ? OFFSET ?`
     ).bind(SITEMAP_PAGE_SIZE, offset).all<{ slug: string; chapter_number: number; lastmod: string }>().catch(() => ({ results: [] }));

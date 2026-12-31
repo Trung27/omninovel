@@ -221,7 +221,14 @@ export async function listOriginalStories(
   const page = Math.max(1, Math.floor(Number(opts.page) || 1));
   const offset = (page - 1) * limit;
   const exclusiveClause = opts.exclusiveOnly ? 'AND COALESCE(s.is_exclusive_original, 0) = 1' : '';
-  const where = `s.is_published = 1 AND s.work_type = 'original' ${exclusiveClause}`;
+  // Same public-visibility rule as PUBLIC_STORY_WHERE_SQL in novel-service
+  // (inlined to avoid a monetization -> novel import cycle): published,
+  // moderation-visible, not soft-deleted, not scheduled into the future.
+  const where =
+    `s.is_published = 1 AND COALESCE(s.moderation_status, 'visible') = 'visible' ` +
+    `AND s.deleted_at IS NULL ` +
+    `AND (s.scheduled_publish_at IS NULL OR s.scheduled_publish_at <= datetime('now')) ` +
+    `AND s.work_type = 'original' ${exclusiveClause}`;
 
   const [countRes, res] = await Promise.all([
     db

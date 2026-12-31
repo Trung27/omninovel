@@ -311,6 +311,16 @@ socialApiRoutes.post('/stories/:storyId/reviews', async (c) => {
   if (!story) return c.text('Không tìm thấy truyện.', 404);
   const canManage = await canEditStory(c.env.DB, storyId, user.id, isAdminRole(user.role));
   if (!story.is_published && !canManage) return c.text('Truyện đang tạm ẩn.', 404);
+  const rl = await checkUpstashRateLimit(c.env, {
+    scope: 'story_review',
+    actor: user.id,
+    limit: 6,
+    windowSeconds: 300,
+  });
+  if (!rl.allowed) {
+    const msg = `Bạn đánh giá quá nhanh. Vui lòng đợi ${rl.retryAfterSeconds} giây.`;
+    return c.redirect(`/story/${story.slug}?tab=reviews&err=${encodeURIComponent(msg)}#reviews`);
+  }
   try {
     await upsertStoryReview(c.env.DB, {
       storyId,
@@ -389,13 +399,19 @@ socialApiRoutes.post('/bookmarks/:storyId/meta', async (c) => {
       .bind(notes, isPrivate, isRec, user.id, storyId)
       .run();
   } else {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO bookmarks (id, user_id, story_id, notes, is_private, is_rec)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).bind(`bmk-${crypto.randomUUID().slice(0, 10)}`, user.id, storyId, notes, isPrivate, isRec),
-      c.env.DB.prepare('UPDATE stories SET bookmarks_count = bookmarks_count + 1 WHERE id = ?').bind(storyId),
-    ]);
+    // Conditional insert: a double-submit must not double-count or break
+    // the UNIQUE(user_id, story_id) constraint.
+    const inserted = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO bookmarks (id, user_id, story_id, notes, is_private, is_rec)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+      .bind(`bmk-${crypto.randomUUID().slice(0, 10)}`, user.id, storyId, notes, isPrivate, isRec)
+      .run();
+    if (Number(inserted.meta?.changes || 0) === 1) {
+      await c.env.DB.prepare('UPDATE stories SET bookmarks_count = bookmarks_count + 1 WHERE id = ?')
+        .bind(storyId)
+        .run();
+    }
   }
 
   return c.redirect(safeLocalPath(form.redirect_to, '/library'));
@@ -416,7 +432,7 @@ socialApiRoutes.post('/series', async (c) => {
   });
   const initialStoryId = String(form.story_id || '');
   if (initialStoryId) {
-    await addStoryToSeries(c.env.DB, created.id, initialStoryId);
+    await addStoryToSeries(c.env.DB, created.id, initialStoryId, user.id);
   }
   return c.redirect(`/series/${created.slug}`);
 });
@@ -433,7 +449,12 @@ socialApiRoutes.post('/series/:id/items', async (c) => {
   if (!ser || (ser.author_id !== user.id && !isAdminRole(user.role))) {
     return c.json({ error: 'Không có quyền sửa Series này.' }, 403);
   }
-  if (storyId) await addStoryToSeries(c.env.DB, seriesId, storyId);
+  if (storyId && !(await addStoryToSeries(c.env.DB, seriesId, storyId, user.id))) {
+    return c.redirect(
+      `/series/${ser.slug}?err=` +
+        encodeURIComponent('Chỉ thêm được truyện đã xuất bản công khai hoặc truyện của chính bạn.')
+    );
+  }
   return c.redirect(`/series/${ser.slug}`);
 });
 
@@ -473,7 +494,15 @@ socialApiRoutes.post('/collections/items', async (c) => {
     return c.json({ error: 'Không có quyền chỉnh sửa bộ sưu tập này.' }, 403);
   }
   if (storyId) {
-    await addStoryToCollection(c.env.DB, col.id, storyId, curatorNote);
+    const added = await addStoryToCollection(c.env.DB, col.id, storyId, curatorNote, user.id);
+    if (!added) {
+      const target = redirectRaw || `/collections/${col.slug}`;
+      const sep = target.includes('?') ? '&' : '?';
+      return c.redirect(
+        `${target}${sep}err=` +
+          encodeURIComponent('Chỉ thêm được truyện đã xuất bản công khai hoặc truyện của chính bạn.')
+      );
+    }
     await invalidateOmniRedisCache(c.env).catch(() => {});
   }
   const target = redirectRaw || `/collections/${col.slug}`;
@@ -504,7 +533,7 @@ socialApiRoutes.post('/collections/quick-create-add', async (c) => {
     isPublic: form.is_public !== '0',
   });
   if (storyId) {
-    await addStoryToCollection(c.env.DB, created.id, storyId, curatorNote);
+    await addStoryToCollection(c.env.DB, created.id, storyId, curatorNote, user.id);
   }
   const target = redirectRaw || `/collections/${created.slug}`;
   const sep = target.includes('?') ? '&' : '?';
@@ -527,7 +556,15 @@ socialApiRoutes.post('/collections/:id/items', async (c) => {
     return c.json({ error: 'Không có quyền chỉnh sửa bộ sưu tập này.' }, 403);
   }
   if (storyId) {
-    await addStoryToCollection(c.env.DB, col.id, storyId, curatorNote);
+    const added = await addStoryToCollection(c.env.DB, col.id, storyId, curatorNote, user.id);
+    if (!added) {
+      const target = redirectRaw || `/collections/${col.slug}`;
+      const sep = target.includes('?') ? '&' : '?';
+      return c.redirect(
+        `${target}${sep}err=` +
+          encodeURIComponent('Chỉ thêm được truyện đã xuất bản công khai hoặc truyện của chính bạn.')
+      );
+    }
     await invalidateOmniRedisCache(c.env).catch(() => {});
   }
   const target = redirectRaw || `/collections/${col.slug}`;

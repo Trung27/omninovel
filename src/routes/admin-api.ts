@@ -160,6 +160,10 @@ adminApiRoutes.post('/admin/bulk/:entity', async (c) => {
   const body = await parseBody(c);
   const ids = parseIdList(body.ids ?? body.id, 100);
   const action = String(body.action || '');
+  // Role grants are supreme-admin only, same as the whitelist routes.
+  if (action === 'role' && user.role !== 'super_admin') {
+    return respond(c, body, { ok: false, message: 'Chỉ quản trị tối cao mới cấp/thay đổi vai trò.' }, 403);
+  }
   if (!ids.length) return respond(c, body, { ok: false, message: 'Chưa chọn mục nào.' }, 400);
   if ((ids.length > 1 || DESTRUCTIVE.has(action)) && !confirmOk(body)) {
     return respond(c, body, { ok: false, message: 'Cần xác nhận trước khi xử lý hàng loạt/phá hủy/đổi vai trò.' }, 400);

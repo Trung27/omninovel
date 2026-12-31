@@ -1,5 +1,5 @@
 import type { ChapterRow, Env, SessionUser, UserRole } from '../types';
-import { normalizeSearchText, scoreSearchFields } from './search-text';
+import { normalizeSearchText, scoreSearchFields, searchTokens } from './search-text';
 import { invalidateStoryEpubCache, recalculateStoryStats } from './novel-service';
 import { slugify } from './markdown';
 import { resolveFeedbackTicket } from './support-service';
@@ -75,6 +75,67 @@ function safeJson(value: unknown): string {
   }
 }
 
+// Vietnamese letters that normalizeSearchText folds onto one ASCII base.
+// A GLOB character class per letter lets SQL match "ban quyen" against
+// "bản quyền" (and any case) without a normalized column, so search can
+// filter in SQL before LIMIT instead of after fetching a candidate cap.
+const SEARCH_LETTER_VARIANTS: Record<string, string> = {
+  a: 'aàáảãạăằắẳẵặâầấẩẫậ',
+  e: 'eèéẻẽẹêềếểễệ',
+  i: 'iìíỉĩị',
+  o: 'oòóỏõọôồốổỗộơờớởỡợ',
+  u: 'uùúủũụưừứửữự',
+  y: 'yỳýỷỹỵ',
+  d: 'dđ',
+};
+
+function searchGlobBody(token: string): string {
+  let pattern = '';
+  for (const ch of token) {
+    const variants = SEARCH_LETTER_VARIANTS[ch];
+    if (variants) {
+      pattern += `[${variants}${variants.toUpperCase()}]`;
+    } else if (/[a-z]/.test(ch)) {
+      pattern += `[${ch}${ch.toUpperCase()}]`;
+    } else {
+      pattern += ch;
+    }
+  }
+  return pattern;
+}
+
+function searchGlobPattern(token: string): string {
+  return `*${searchGlobBody(token)}*`;
+}
+
+/**
+ * SQL pre-filter mirroring scoreSearchFields' token rule: every query
+ * token must appear (diacritic/case-insensitively) in at least one of
+ * the given columns. Callers keep the JS scoring pass for ranking; the
+ * one-edit fuzzy match for long tokens is the only JS behaviour this
+ * pre-filter does not reproduce.
+ */
+function sqlSearchCondition(
+  columns: string[],
+  query: string
+): { sql: string; binds: string[] } | null {
+  const tokens = searchTokens(query);
+  if (!columns.length) return null;
+  // A query with no searchable tokens (pure punctuation) matches nothing,
+  // exactly like scoreSearchFields returning -1 for it.
+  if (!tokens.length) return { sql: '1 = 0', binds: [] };
+  const binds: string[] = [];
+  const perToken = tokens.map((token) => {
+    const pattern = searchGlobPattern(token);
+    const alternatives = columns.map((column) => {
+      binds.push(pattern);
+      return `COALESCE(${column}, '') GLOB ?`;
+    });
+    return `(${alternatives.join(' OR ')})`;
+  });
+  return { sql: `(${perToken.join(' AND ')})`, binds };
+}
+
 export async function writeAdminAudit(
   db: D1Database,
   actor: AdminActor,
@@ -93,8 +154,12 @@ export async function writeAdminAudit(
 ): Promise<void> {
   const target = `${input.targetType}:${input.targetId}${input.targetLabel ? ` ${input.targetLabel}` : ''}`.slice(0, 500);
   const details = (input.details || input.reason || '').slice(0, 1000);
-  try {
-    await db
+  // One id across attempts: if the first insert actually landed but its
+  // response was lost, the retry collides on the PK instead of writing
+  // a duplicate audit row.
+  const auditId = `aud-${crypto.randomUUID().slice(0, 12)}`;
+  const insertFull = () =>
+    db
       .prepare(
         `INSERT INTO audit_logs
          (id, actor_email, action, target, details, actor_id, actor_role, target_type, target_id,
@@ -102,7 +167,7 @@ export async function writeAdminAudit(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
-        `aud-${crypto.randomUUID().slice(0, 12)}`,
+        auditId,
         actor.email,
         input.action.slice(0, 120),
         target,
@@ -118,19 +183,35 @@ export async function writeAdminAudit(
         String(input.requestId || '').slice(0, 120)
       )
       .run();
-  } catch {
+  const describe = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  try {
+    await insertFull();
+    return;
+  } catch (firstError) {
+    console.warn(
+      `[admin-audit] write failed for ${input.action} ${target}, retrying once: ${describe(firstError)}`
+    );
+  }
+  try {
+    await insertFull();
+    return;
+  } catch (secondError) {
+    console.warn(
+      `[admin-audit] retry failed for ${input.action} ${target}: ${describe(secondError)}`
+    );
+  }
+  try {
     // Tương thích khi code chạy trước migration 0027 trong môi trường cũ.
     await db
       .prepare('INSERT INTO audit_logs (id, actor_email, action, target, details) VALUES (?, ?, ?, ?, ?)')
-      .bind(
-        `aud-${crypto.randomUUID().slice(0, 12)}`,
-        actor.email,
-        input.action.slice(0, 120),
-        target,
-        details
-      )
-      .run()
-      .catch(() => {});
+      .bind(auditId, actor.email, input.action.slice(0, 120), target, details)
+      .run();
+  } catch (legacyError) {
+    // Audit must never take the admin action down with it, but the loss
+    // is logged loudly instead of swallowed silently.
+    console.error(
+      `[admin-audit] AUDIT LOST for ${input.action} ${target} by ${actor.email}: ${describe(legacyError)}`
+    );
   }
 }
 
@@ -146,58 +227,67 @@ export interface AuditFilters {
 }
 
 export async function listAdminAuditLogs(db: D1Database, filters: AuditFilters = {}) {
-  const where: string[] = [];
-  const binds: unknown[] = [];
-  if (filters.action) { where.push('a.action = ?'); binds.push(filters.action); }
-  if (filters.actorId) { where.push('a.actor_id = ?'); binds.push(filters.actorId); }
-  if (filters.targetType) { where.push('a.target_type = ?'); binds.push(filters.targetType); }
-  if (filters.from) { where.push('date(a.created_at) >= date(?)'); binds.push(filters.from); }
-  if (filters.to) { where.push('date(a.created_at) <= date(?)'); binds.push(filters.to); }
-  const res = await db
-    .prepare(
-      `SELECT a.id, a.actor_id, COALESCE(u.display_name, 'Quản trị viên') AS actor_name,
-              COALESCE(a.actor_role, u.role, '') AS actor_role, a.action, a.target,
-              COALESCE(a.target_type, '') AS target_type, COALESCE(a.target_id, '') AS target_id,
-              a.details, COALESCE(a.before_json, '') AS before_json,
-              COALESCE(a.after_json, '') AS after_json, COALESCE(a.reason, '') AS reason,
-              COALESCE(a.result, 'success') AS result, a.created_at
-       FROM audit_logs a
-       LEFT JOIN users u ON u.id = a.actor_id
-       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-       ORDER BY a.created_at DESC LIMIT 2000`
-    )
-    .bind(...binds)
-    .all<Record<string, unknown>>()
-    .catch(async () => {
-      const fallback = await db
-        .prepare(
-          `SELECT id, NULL AS actor_id, 'Quản trị viên' AS actor_name, '' AS actor_role,
-                  action, target, '' AS target_type, '' AS target_id, details,
-                  '' AS before_json, '' AS after_json, '' AS reason, 'success' AS result, created_at
-           FROM audit_logs ORDER BY created_at DESC LIMIT 2000`
-        )
-        .all<Record<string, unknown>>();
-      return fallback;
-    });
-  let items = res.results || [];
+  // Search and pagination happen in SQL: previously the newest 2000 rows
+  // were fetched and only then filtered, so older matches were invisible
+  // and `total` silently capped at 2000.
+  const pageSize = clampPageSize(filters.pageSize);
+  const requestedPage = clampPage(filters.page);
   const q = String(filters.q || '').trim();
-  if (q) {
-    items = items
-      .map((row) => ({
-        row,
-        score: scoreSearchFields(q, [
-          { text: String(row.actor_name || ''), weight: 5 },
-          { text: String(row.action || ''), weight: 8 },
-          { text: String(row.target || ''), weight: 8 },
-          { text: String(row.details || ''), weight: 4 },
-          { text: String(row.reason || ''), weight: 4 },
-        ]),
-      }))
-      .filter((x) => x.score >= 0)
-      .sort((a, b) => b.score - a.score)
-      .map((x) => x.row);
+
+  const runQuery = async (legacy: boolean) => {
+    const where: string[] = [];
+    const binds: unknown[] = [];
+    if (filters.action) { where.push('a.action = ?'); binds.push(filters.action); }
+    if (!legacy && filters.actorId) { where.push('a.actor_id = ?'); binds.push(filters.actorId); }
+    if (!legacy && filters.targetType) { where.push('a.target_type = ?'); binds.push(filters.targetType); }
+    if (filters.from) { where.push('date(a.created_at) >= date(?)'); binds.push(filters.from); }
+    if (filters.to) { where.push('date(a.created_at) <= date(?)'); binds.push(filters.to); }
+    if (q) {
+      const search = sqlSearchCondition(
+        legacy
+          ? ['a.action', 'a.target', 'a.details']
+          : ['u.display_name', 'a.action', 'a.target', 'a.details', 'a.reason'],
+        q
+      );
+      if (search) { where.push(search.sql); binds.push(...search.binds); }
+    }
+    const from = legacy
+      ? 'FROM audit_logs a'
+      : 'FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id';
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS cnt ${from} ${whereSql}`)
+      .bind(...binds)
+      .first<{ cnt: number }>();
+    const total = Number(countRow?.cnt || 0);
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(requestedPage, totalPages);
+    const select = legacy
+      ? `SELECT a.id, NULL AS actor_id, 'Quản trị viên' AS actor_name, '' AS actor_role,
+                a.action, a.target, '' AS target_type, '' AS target_id, a.details,
+                '' AS before_json, '' AS after_json, '' AS reason, 'success' AS result, a.created_at`
+      : `SELECT a.id, a.actor_id, COALESCE(u.display_name, 'Quản trị viên') AS actor_name,
+                COALESCE(a.actor_role, u.role, '') AS actor_role, a.action, a.target,
+                COALESCE(a.target_type, '') AS target_type, COALESCE(a.target_id, '') AS target_id,
+                a.details, COALESCE(a.before_json, '') AS before_json,
+                COALESCE(a.after_json, '') AS after_json, COALESCE(a.reason, '') AS reason,
+                COALESCE(a.result, 'success') AS result, a.created_at`;
+    const res = await db
+      .prepare(
+        `${select} ${from} ${whereSql}
+         ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`
+      )
+      .bind(...binds, pageSize, (page - 1) * pageSize)
+      .all<Record<string, unknown>>();
+    return { items: res.results || [], total, page, pageSize, totalPages };
+  };
+
+  try {
+    return await runQuery(false);
+  } catch {
+    // Pre-migration-0027 audit_logs shape.
+    return runQuery(true);
   }
-  return paginate(items, filters.page, filters.pageSize);
 }
 
 export type ModerationType =
@@ -261,9 +351,170 @@ function isDmcaText(value: string): boolean {
   return n.includes('dmca') || n.includes('ban quyen') || n.includes('copyright');
 }
 
-async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem[]> {
+async function fetchModerationCandidates(
+  db: D1Database,
+  filters: ModerationFilters = {}
+): Promise<ModerationItem[]> {
   await ensureDot5Schema(db);
   const items: ModerationItem[] = [];
+  // Every filter is pushed into SQL before the per-source LIMIT 1000.
+  // Previously each source fetched its newest 1000 rows unfiltered and
+  // type/status/search filtering happened afterwards, so a matching
+  // older item was invisible whenever a source had >1000 newer rows.
+  // listModerationQueue still re-applies the exact JS semantics on the
+  // (now pre-filtered) candidates.
+  const type = String(filters.type || 'all');
+  const status = String(filters.status || 'open');
+  const q = String(filters.q || '').trim();
+
+  interface WhereBuilder {
+    add(sql: string, binds?: unknown[]): void;
+    sql(): string;
+    binds: unknown[];
+  }
+  const makeWhere = (): WhereBuilder => {
+    const parts: string[] = [];
+    const binds: unknown[] = [];
+    return {
+      binds,
+      add(sql, extra = []) {
+        parts.push(sql);
+        binds.push(...extra);
+      },
+      sql: () => (parts.length ? `WHERE ${parts.join(' AND ')}` : ''),
+    };
+  };
+  const dmcaCondition = (columns: string[]): { sql: string; binds: string[] } => {
+    // "bản quyền" with a 1-3 char separator (space, " - ", double space):
+    // normalizeSearchText folds all of those to the phrase 'ban quyen'.
+    const phrases = [1, 2, 3].map(
+      (sep) => `*${searchGlobBody('ban')}${'?'.repeat(sep)}${searchGlobBody('quyen')}*`
+    );
+    const binds: string[] = [];
+    const alternatives = columns.map((column) => {
+      binds.push(...phrases);
+      const globs = phrases.map(() => `COALESCE(${column}, '') GLOB ?`).join(' OR ');
+      return `(LOWER(COALESCE(${column}, '')) LIKE '%dmca%' OR LOWER(COALESCE(${column}, '')) LIKE '%copyright%' OR ${globs})`;
+    });
+    return { sql: `(${alternatives.join(' OR ')})`, binds };
+  };
+  const addCommon = (
+    where: WhereBuilder,
+    config: {
+      createdAt: string;
+      reporterColumns: string[];
+      storyColumns: string[];
+      searchColumns: string[];
+      fixedSearchText: string;
+    }
+  ) => {
+    if (filters.from) where.add(`date(${config.createdAt}) >= date(?)`, [filters.from]);
+    if (filters.to) where.add(`date(${config.createdAt}) <= date(?)`, [filters.to]);
+    if (filters.reporter) {
+      const search = sqlSearchCondition(config.reporterColumns, filters.reporter);
+      if (search) where.add(search.sql, search.binds);
+    }
+    if (filters.story) {
+      const search = sqlSearchCondition(config.storyColumns, filters.story);
+      if (search) where.add(search.sql, search.binds);
+    }
+    // If the query already matches the item's fixed title/body text,
+    // every row of this source is a JS match, so SQL must not narrow it.
+    if (q && scoreSearchFields(q, [{ text: config.fixedSearchText, weight: 1 }]) < 0) {
+      const search = sqlSearchCondition(config.searchColumns, q);
+      if (search) where.add(search.sql, search.binds);
+    }
+  };
+  const addTicketStatus = (where: WhereBuilder, column: string) => {
+    if (status === 'open') where.add(`${column} = 'open'`);
+    else if (status !== 'all') where.add(`${column} = ?`, [status]);
+  };
+  const derivedVisibilityStatus = (alias: string) =>
+    `(CASE WHEN COALESCE(${alias}.moderation_status, 'visible') = 'deleted' THEN 'deleted' ` +
+    `WHEN ${alias}.is_published = 0 THEN 'pending' ` +
+    `ELSE COALESCE(${alias}.moderation_status, 'visible') END)`;
+
+  const reportWhere = makeWhere();
+  if (!['all', 'report', 'dmca'].includes(type)) reportWhere.add('1 = 0');
+  if (type === 'dmca' || type === 'report') {
+    const dmca = dmcaCondition(['r.reason', 'r.target_type']);
+    reportWhere.add(type === 'dmca' ? dmca.sql : `NOT ${dmca.sql}`, dmca.binds);
+  }
+  addTicketStatus(reportWhere, 'r.status');
+  addCommon(reportWhere, {
+    createdAt: 'r.created_at',
+    reporterColumns: ['u.display_name', 'r.reporter_id'],
+    storyColumns: ['s.title', 's.slug', 's.id'],
+    searchColumns: ['r.reason', 'c.body', 'u.display_name', 's.title', 'ch.title', 'r.target_id', 'r.target_type'],
+    fixedSearchText: 'Khiếu nại bản quyền DMCA Báo cáo',
+  });
+
+  const feedbackWhere = makeWhere();
+  if (!['all', 'dmca', 'feedback', 'chapter_error'].includes(type)) feedbackWhere.add('1 = 0');
+  if (type === 'dmca' || type === 'feedback' || type === 'chapter_error') {
+    const dmca = dmcaCondition(['f.category', 'f.body']);
+    const chapterError = `((f.chapter_id IS NOT NULL AND f.chapter_id != '') OR f.ticket_type = 'chapter')`;
+    if (type === 'dmca') feedbackWhere.add(dmca.sql, dmca.binds);
+    else if (type === 'chapter_error') feedbackWhere.add(`${chapterError} AND NOT ${dmca.sql}`, dmca.binds);
+    else feedbackWhere.add(`NOT ${chapterError} AND NOT ${dmca.sql}`, dmca.binds);
+  }
+  addTicketStatus(feedbackWhere, 'f.status');
+  addCommon(feedbackWhere, {
+    createdAt: 'f.created_at',
+    reporterColumns: ['u.display_name', 'f.reporter_name', 'f.reporter_user_id'],
+    storyColumns: ['f.story_title', 'f.story_slug', 'f.story_id'],
+    searchColumns: ['f.category', 'f.body', 'f.paragraph_excerpt', 'f.suggested_fix', 'u.display_name', 'f.reporter_name', 'f.story_title', 'f.chapter_id', 'f.id'],
+    fixedSearchText: '',
+  });
+
+  const commentWhere = makeWhere();
+  if (!['all', 'comment'].includes(type)) commentWhere.add('1 = 0');
+  commentWhere.add(`(COALESCE(c.moderation_status, 'visible') != 'visible' OR c.is_deleted = 1)`);
+  const commentStatus =
+    `(CASE WHEN COALESCE(c.moderation_status, '') != '' THEN c.moderation_status ` +
+    `WHEN c.is_deleted = 1 THEN 'deleted' ELSE 'pending' END)`;
+  if (status === 'open') commentWhere.add(`${commentStatus} = 'pending'`);
+  else if (status !== 'all') commentWhere.add(`${commentStatus} = ?`, [status]);
+  addCommon(commentWhere, {
+    createdAt: 'c.created_at',
+    reporterColumns: ['u.display_name', 'c.user_id'],
+    storyColumns: ['s.title', 's.slug', 'c.story_id'],
+    searchColumns: ['c.body', 'u.display_name', 's.title', 'ch.title', 'c.id'],
+    fixedSearchText: 'Bình luận đoạn đang ẩn chờ duyệt',
+  });
+
+  const storyWhere = makeWhere();
+  // With status=open and no explicit type, draft stories are not queue
+  // items at all (see listModerationQueue), so don't fetch them.
+  if (!['all', 'story'].includes(type) || (status === 'open' && type !== 'story')) {
+    storyWhere.add('1 = 0');
+  }
+  storyWhere.add(`(s.is_published = 0 OR COALESCE(s.moderation_status, 'visible') != 'visible')`);
+  if (status === 'open') storyWhere.add(`${derivedVisibilityStatus('s')} = 'pending'`);
+  else if (status !== 'all') storyWhere.add(`${derivedVisibilityStatus('s')} = ?`, [status]);
+  addCommon(storyWhere, {
+    createdAt: 's.created_at',
+    reporterColumns: ['p.name', 'u.display_name', 's.author_id'],
+    storyColumns: ['s.title', 's.slug', 's.id'],
+    searchColumns: ['s.title', 's.summary', 's.slug', 'p.name', 'u.display_name', 's.id'],
+    fixedSearchText: 'Truyện nháp đang ẩn',
+  });
+
+  const chapterWhere = makeWhere();
+  if (!['all', 'chapter'].includes(type) || (status === 'open' && type !== 'chapter')) {
+    chapterWhere.add('1 = 0');
+  }
+  chapterWhere.add(`(ch.is_published = 0 OR COALESCE(ch.moderation_status, 'visible') != 'visible')`);
+  if (status === 'open') chapterWhere.add(`${derivedVisibilityStatus('ch')} = 'pending'`);
+  else if (status !== 'all') chapterWhere.add(`${derivedVisibilityStatus('ch')} = ?`, [status]);
+  addCommon(chapterWhere, {
+    createdAt: 'ch.created_at',
+    reporterColumns: ['p.name', 'u.display_name', 's.author_id'],
+    storyColumns: ['s.title', 's.slug', 'ch.story_id'],
+    searchColumns: ['ch.title', 'CAST(ch.chapter_number AS TEXT)', 's.title', 'p.name', 'u.display_name', 'ch.id'],
+    fixedSearchText: 'Chương nháp đang ẩn chờ kiểm tra',
+  });
+
   const [reports, feedback, comments, stories, chapters] = await Promise.all([
     db.prepare(
       `SELECT r.id, r.reporter_id, r.target_type, r.target_id, r.reason, r.status,
@@ -278,14 +529,16 @@ async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem
        LEFT JOIN comments c ON r.target_type = 'comment' AND c.id = r.target_id
        LEFT JOIN stories s ON s.id = CASE WHEN r.target_type = 'story' THEN r.target_id ELSE c.story_id END
        LEFT JOIN chapters ch ON ch.id = CASE WHEN r.target_type = 'chapter' THEN r.target_id ELSE c.chapter_id END
+       ${reportWhere.sql()}
        ORDER BY r.created_at DESC LIMIT 1000`
-    ).all<any>().catch(() => ({ results: [] as any[] })),
+    ).bind(...reportWhere.binds).all<any>().catch(() => ({ results: [] as any[] })),
     db.prepare(
       `SELECT f.*, COALESCE(u.display_name, f.reporter_name, 'Độc giả') AS reporter_display
        FROM feedback_tickets f
        LEFT JOIN users u ON u.id = f.reporter_user_id
+       ${feedbackWhere.sql()}
        ORDER BY f.created_at DESC LIMIT 1000`
-    ).all<any>().catch(() => ({ results: [] as any[] })),
+    ).bind(...feedbackWhere.binds).all<any>().catch(() => ({ results: [] as any[] })),
     db.prepare(
       `SELECT c.id, c.story_id, c.chapter_id, c.paragraph_index, c.user_id, c.body,
               c.is_deleted, COALESCE(c.moderation_status, CASE WHEN c.is_deleted = 1 THEN 'deleted' ELSE 'visible' END) AS moderation_status,
@@ -296,9 +549,9 @@ async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem
        JOIN users u ON u.id = c.user_id
        JOIN stories s ON s.id = c.story_id
        LEFT JOIN chapters ch ON ch.id = c.chapter_id
-       WHERE COALESCE(c.moderation_status, 'visible') != 'visible' OR c.is_deleted = 1
+       ${commentWhere.sql()}
        ORDER BY c.created_at DESC LIMIT 1000`
-    ).all<any>().catch(() => ({ results: [] as any[] })),
+    ).bind(...commentWhere.binds).all<any>().catch(() => ({ results: [] as any[] })),
     db.prepare(
       `SELECT s.id, s.slug, s.title, s.summary, s.is_published,
               COALESCE(s.moderation_status, 'visible') AS moderation_status,
@@ -307,9 +560,9 @@ async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem
        FROM stories s
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
-       WHERE s.is_published = 0 OR COALESCE(s.moderation_status, 'visible') != 'visible'
+       ${storyWhere.sql()}
        ORDER BY s.updated_at DESC LIMIT 1000`
-    ).all<any>().catch(() => ({ results: [] as any[] })),
+    ).bind(...storyWhere.binds).all<any>().catch(() => ({ results: [] as any[] })),
     db.prepare(
       `SELECT ch.id, ch.story_id, ch.chapter_number, ch.title, ch.is_published,
               COALESCE(ch.moderation_status, 'visible') AS moderation_status,
@@ -319,9 +572,9 @@ async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem
        JOIN stories s ON s.id = ch.story_id
        JOIN users u ON u.id = s.author_id
        LEFT JOIN pseuds p ON p.id = s.pseud_id
-       WHERE ch.is_published = 0 OR COALESCE(ch.moderation_status, 'visible') != 'visible'
+       ${chapterWhere.sql()}
        ORDER BY ch.updated_at DESC LIMIT 1000`
-    ).all<any>().catch(() => ({ results: [] as any[] })),
+    ).bind(...chapterWhere.binds).all<any>().catch(() => ({ results: [] as any[] })),
   ]);
 
   for (const r of reports.results || []) {
@@ -399,7 +652,7 @@ async function fetchModerationCandidates(db: D1Database): Promise<ModerationItem
 }
 
 export async function listModerationQueue(db: D1Database, filters: ModerationFilters = {}) {
-  let items = await fetchModerationCandidates(db);
+  let items = await fetchModerationCandidates(db, filters);
   const type = String(filters.type || 'all');
   const status = String(filters.status || 'open');
   if (type !== 'all') items = items.filter((i) => i.type === type);
@@ -500,7 +753,7 @@ async function setChapterVisibilitySafely(
     const hydrated = await hydrateChapterContent(env, { ...full }).catch(() => full);
     const preservedMd = hydrated?.content_md || '';
     if (preservedMd) {
-      if (env.MEDIA_BUCKET) {
+      if (env.PRIVATE_BUCKET || env.MEDIA_BUCKET) {
         const writtenR2 = await writeChapterContentToShard(env, {
           shardId: 0,
           chapterId: full.id,

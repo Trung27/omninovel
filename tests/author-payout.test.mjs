@@ -155,7 +155,7 @@ test('batch: threshold + agreement + channel gate, no double-claim, mark paid on
   const items = await svc.listPayoutItems(db, batch.batchId);
   assert.equal(items.length, 1);
   const paid = await svc.markPayoutItemPaid(db, {
-    itemId: items[0].id, method: 'bank', txnRef: 'FT123456', paidDate: '2027-01-05', note: '',
+    itemId: items[0].id, method: 'bank', txnRef: 'FT123456', paidDate: '2026-12-30', note: '',
   });
   assert.equal(paid.ok, true);
   assert.equal(paid.amountVnd, 150000);
@@ -164,13 +164,13 @@ test('batch: threshold + agreement + channel gate, no double-claim, mark paid on
 
   // Double-mark is refused; paid rows stay locked.
   const twice = await svc.markPayoutItemPaid(db, {
-    itemId: items[0].id, method: 'bank', txnRef: 'FT999999', paidDate: '2027-01-06', note: '',
+    itemId: items[0].id, method: 'bank', txnRef: 'FT999999', paidDate: '2026-12-30', note: '',
   });
   assert.equal(twice.ok, false);
   assert.match(twice.error, /hai lần/);
   // Missing txn ref is refused.
   const noRef = await svc.markPayoutItemPaid(db, {
-    itemId: items[0].id, method: 'bank', txnRef: '', paidDate: '2027-01-06', note: '',
+    itemId: items[0].id, method: 'bank', txnRef: '', paidDate: '2026-12-30', note: '',
   });
   assert.equal(noRef.ok, false);
 });
@@ -191,7 +191,7 @@ test('cancel unpaid batch returns rows to pending and allows re-batch', async ()
   assert.equal(rebatch.totalVnd, 120000);
   // A batch with a paid item cannot be cancelled.
   const items = await svc.listPayoutItems(db, rebatch.batchId);
-  await svc.markPayoutItemPaid(db, { itemId: items[0].id, method: 'momo', txnRef: 'MMO1', paidDate: '2027-02-05', note: '' });
+  await svc.markPayoutItemPaid(db, { itemId: items[0].id, method: 'momo', txnRef: 'MMO1', paidDate: '2026-12-30', note: '' });
   const cancelPaid = await svc.cancelPayoutBatch(db, rebatch.batchId);
   assert.equal(cancelPaid.ok, false);
 });

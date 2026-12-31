@@ -556,7 +556,7 @@ test('D12 cancel vs mark-paid race: exactly one wins, state stays consistent', a
   const { batchId, itemId, ledgerId } = seedBatch();
   const [cancel, paid] = await Promise.all([
     payout.cancelPayoutBatch(db, batchId),
-    payout.markPayoutItemPaid(db, { itemId, method: 'bank', txnRef: 'FT-D12', paidDate: '2027-01-05' }),
+    payout.markPayoutItemPaid(db, { itemId, method: 'bank', txnRef: 'FT-D12', paidDate: '2026-12-30' }),
   ]);
   assert.equal([cancel, paid].filter((r) => r.ok).length, 1);
   const batch = one('SELECT status FROM payout_batches WHERE id = ?', batchId);
@@ -576,7 +576,7 @@ test('D12 cancel vs mark-paid race: exactly one wins, state stays consistent', a
 test('D12 mark-paid refused inside cancelled batch; cancel resumes after crash', async () => {
   const stuck = seedBatch({ batchStatus: 'cancelled' });
   const paid = await payout.markPayoutItemPaid(db, {
-    itemId: stuck.itemId, method: 'bank', txnRef: 'FT-X', paidDate: '2027-01-05',
+    itemId: stuck.itemId, method: 'bank', txnRef: 'FT-X', paidDate: '2026-12-30',
   });
   assert.equal(paid.ok, false);
   assert.equal(one('SELECT status FROM payout_items WHERE id = ?', stuck.itemId).status, 'pending');

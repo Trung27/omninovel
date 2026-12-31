@@ -21,6 +21,10 @@ export interface Env {
   SHARD_8?: D1Database;
   SHARD_9?: D1Database;
   MEDIA_BUCKET?: R2Bucket;
+  // Private bucket with NO public domain/CDN: private-chapters/,
+  // private-tts/, private-attachments/ and epubs/ live here so a guessed
+  // key can never be fetched from the public media CDN.
+  PRIVATE_BUCKET?: R2Bucket;
   TROLL_BOX_DO?: DurableObjectNamespace;
   VIEW_CACHE?: KVNamespace;
   APP_NAME?: string;

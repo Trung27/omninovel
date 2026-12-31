@@ -206,7 +206,10 @@ export async function ensureDot5Schema(db: D1Database): Promise<void> {
  */
 export function safeLocalPath(value: unknown, fallback = '/'): string {
   const raw = String(value || '').trim();
+  // Block protocol-relative //host and backslash variants (/\host, \/host)
+  // that browsers normalize into an off-site redirect.
   if (!raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) return fallback;
+  if (/[\u0000-\u001f\u007f\\]/.test(raw.slice(0, 2))) return fallback;
   if (/[\u0000-\u001f\u007f]/.test(raw)) return fallback;
   return raw;
 }
@@ -284,35 +287,143 @@ export async function writeDot5Audit(
   }
 }
 
+interface DateTimeParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  offsetMinutes: number;
+}
+
+/**
+ * Strict calendar validation: Date.parse silently rolls 31/02 over to
+ * 03/03 in ISO formats, so every component is range-checked and the
+ * day/month/year must round-trip through Date.UTC unchanged.
+ */
+function dateTimePartsToMs(parts: DateTimeParts): number | null {
+  const { year, month, day, hour, minute, second, offsetMinutes } = parts;
+  if (
+    month < 1 || month > 12 || day < 1 || day > 31 ||
+    hour > 23 || minute > 59 || second > 59 ||
+    Math.abs(offsetMinutes) > 14 * 60
+  ) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) return null;
+  return Date.UTC(year, month - 1, day, hour, minute, second) - offsetMinutes * 60_000;
+}
+
+const VN_OFFSET_MINUTES = 7 * 60;
+
+/**
+ * Parse an author-facing schedule input into the stored UTC format
+ * "YYYY-MM-DD HH:MM:SS". Accepted shapes (anything else -> null):
+ *  - Vietnamese masked input dd/mm/yyyy hh:mm (studio schedule fields),
+ *    with the time part optional
+ *  - ISO date yyyy-mm-dd, ISO/datetime-local yyyy-mm-dd[T ]hh:mm[:ss]
+ *    with an optional Z / ±hh:mm / ±hhmm timezone suffix
+ * Naive values (including date-only, which means local midnight) are
+ * Asia/Ho_Chi_Minh wall time (+07:00, no DST) in every format, so
+ * "31/12/2026" and "2026-12-31" mean the same instant.
+ */
 export function normalizeDateTimeInput(raw: unknown): string | null {
   const value = String(raw || '').trim();
   if (!value) return null;
-  // datetime-local inputs carry no timezone; readers/authors are in
-  // Asia/Ho_Chi_Minh (UTC+7, no DST), so interpret naive values there
-  // instead of the Worker's UTC clock.
-  // Vietnamese masked input dd/mm/yyyy hh:mm (studio schedule fields).
-  const vn = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2}))?$/);
+  let parts: DateTimeParts | null = null;
+  const vn = value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (vn) {
-    const [, d, m, y, hh = '0', mm = '0'] = vn;
-    const day = Number(d), month = Number(m), year = Number(y), hour = Number(hh), minute = Number(mm);
-    const check = new Date(Date.UTC(year, month - 1, day, hour, minute));
-    if (
-      check.getUTCDate() !== day || check.getUTCMonth() !== month - 1 ||
-      check.getUTCFullYear() !== year || hour > 23 || minute > 59
-    ) return null;
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const parsedVn = new Date(`${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}:00+07:00`);
-    if (!Number.isFinite(parsedVn.getTime())) return null;
-    return parsedVn.toISOString().replace('T', ' ').slice(0, 19);
+    const [, d, m, y, hh = '0', mm = '0', ss = '0'] = vn;
+    parts = {
+      year: Number(y), month: Number(m), day: Number(d),
+      hour: Number(hh), minute: Number(mm), second: Number(ss),
+      offsetMinutes: VN_OFFSET_MINUTES,
+    };
+  } else {
+    const iso = value.match(
+      /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i
+    );
+    if (!iso) return null;
+    const [, y, m, d, hh = '0', mm = '0', ss = '0', tz] = iso;
+    let offsetMinutes = VN_OFFSET_MINUTES;
+    if (tz) {
+      if (/^z$/i.test(tz)) {
+        offsetMinutes = 0;
+      } else {
+        const sign = tz.startsWith('-') ? -1 : 1;
+        const digits = tz.slice(1).replace(':', '');
+        const tzHour = Number(digits.slice(0, 2));
+        const tzMinute = Number(digits.slice(2, 4));
+        if (tzMinute > 59) return null;
+        offsetMinutes = sign * (tzHour * 60 + tzMinute);
+      }
+    }
+    parts = {
+      year: Number(y), month: Number(m), day: Number(d),
+      hour: Number(hh), minute: Number(mm), second: Number(ss),
+      offsetMinutes,
+    };
   }
-  const hasTimezone = /(?:z|[+-]\d{2}:?\d{2})$/i.test(value);
-  const parsed = new Date(hasTimezone ? value : `${value.replace(' ', 'T')}+07:00`);
-  if (!Number.isFinite(parsed.getTime())) return null;
-  return parsed.toISOString().replace('T', ' ').slice(0, 19);
+  const ms = dateTimePartsToMs(parts);
+  if (ms === null) return null;
+  return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 }
 
+/**
+ * Stored schedule values are UTC "YYYY-MM-DD HH:MM:SS" (naive = UTC, the
+ * SQLite datetime('now') convention). ISO values with an explicit
+ * timezone are honoured as written; invalid calendar dates are never
+ * "future" (no silent 31/02 -> 03/03 rollover).
+ */
 export function isFutureDateTime(value: string | null | undefined): boolean {
   if (!value) return false;
-  const ms = Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
-  return Number.isFinite(ms) && ms > Date.now();
+  const raw = String(value).trim();
+  const iso = raw.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i
+  );
+  if (!iso) return false;
+  const [, y, m, d, hh = '0', mm = '0', ss = '0', tz] = iso;
+  let offsetMinutes = 0;
+  if (tz && !/^z$/i.test(tz)) {
+    const sign = tz.startsWith('-') ? -1 : 1;
+    const digits = tz.slice(1).replace(':', '');
+    if (Number(digits.slice(2, 4)) > 59) return false;
+    offsetMinutes = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
+  }
+  const ms = dateTimePartsToMs({
+    year: Number(y), month: Number(m), day: Number(d),
+    hour: Number(hh), minute: Number(mm), second: Number(ss),
+    offsetMinutes,
+  });
+  return ms !== null && ms > Date.now();
+}
+
+/**
+ * Validate a schedule the author actually typed. Empty input means "no
+ * schedule" (null); a non-empty value that is malformed or not in the
+ * future is a hard error instead of being silently dropped, which used
+ * to publish immediately or strand the story/chapter as a forever-draft
+ * while the UI reported success. Returns the stored UTC value.
+ */
+export function requireFutureScheduledPublishAt(
+  raw: unknown,
+  label = 'Lịch đăng'
+): string | null {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  const normalized = normalizeDateTimeInput(value);
+  if (!normalized) {
+    throw new Error(
+      `${label} không hợp lệ: "${value.slice(0, 40)}". Hãy nhập theo định dạng ngày/tháng/năm giờ:phút (ví dụ 31/12/2026 20:30) với ngày có thật, hoặc để trống nếu muốn đăng ngay/lưu nháp.`
+    );
+  }
+  if (!isFutureDateTime(normalized)) {
+    throw new Error(
+      `${label} phải ở tương lai (giờ Việt Nam). Thời điểm đã nhập đã qua; hãy chọn thời điểm khác hoặc để trống nếu muốn đăng ngay/lưu nháp.`
+    );
+  }
+  return normalized;
 }

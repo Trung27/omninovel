@@ -1,4 +1,5 @@
 import type { Env } from '../types';
+import { schemaSentinelExists } from './d1-resilience';
 
 export interface UpstashSettingsRow {
   id: number;
@@ -363,6 +364,112 @@ export async function invalidateOmniRedisCache(env: Env, extraKeys: string[] = [
 }
 
 // --- 2. ATOMIC EDGE RATE LIMITING (Brute-force & Spam Shield) ---
+// Sensitive scopes must never fail open just because Upstash is not
+// configured: they fall back to a simple D1 fixed-window counter
+// (migration 0035_rate_limit_buckets.sql), and fail closed with a warning
+// log if even that is unavailable (e.g. migration not applied yet).
+export const SENSITIVE_RATE_LIMIT_SCOPES = new Set([
+  'auth_login',
+  'forgot_pw',
+  'chapter_unlock',
+]);
+
+let _rateLimitTableReady = false;
+
+async function ensureRateLimitTable(env: Env): Promise<boolean> {
+  if (_rateLimitTableReady) return true;
+  const sentinel = await schemaSentinelExists(env.DB, ['rate_limit_buckets']);
+  if (sentinel === true) {
+    _rateLimitTableReady = true;
+    return true;
+  }
+  if (sentinel === null) return false;
+  // Missing table: production handlers must not run ensure-DDL (the
+  // migration is applied out of band), so only self-heal elsewhere.
+  if (String(env.APP_ENV || '').toLowerCase() === 'production') return false;
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+          bucket_key TEXT PRIMARY KEY,
+          hit_count INTEGER NOT NULL DEFAULT 0,
+          window_start INTEGER NOT NULL DEFAULT 0,
+          expires_at INTEGER NOT NULL DEFAULT 0
+        )`
+      ),
+      env.DB.prepare(
+        'CREATE INDEX IF NOT EXISTS idx_rate_limit_buckets_expires ON rate_limit_buckets(expires_at)'
+      ),
+    ]);
+    _rateLimitTableReady = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function checkD1RateLimit(
+  env: Env,
+  input: { scope: string; actor: string; limit: number; windowSeconds: number }
+): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
+  const windowSec = Math.max(5, input.windowSeconds);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const bucket = Math.floor(nowSec / windowSec);
+  const retryAfterSeconds = Math.max(1, (bucket + 1) * windowSec - nowSec);
+  try {
+    if (!(await ensureRateLimitTable(env))) {
+      console.warn(
+        `[rate-limit] D1 fallback unavailable for sensitive scope "${input.scope}" ` +
+          '(migration 0035_rate_limit_buckets.sql applied?); failing closed.'
+      );
+      return { allowed: false, remaining: 0, retryAfterSeconds: 60 };
+    }
+    // Hash the actor so raw IPs are not stored in the bucket key.
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${input.scope}:${input.actor || 'anon'}`)
+    );
+    const actorHash = [...new Uint8Array(digest)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 32);
+    const key = `rl:${input.scope}:${actorHash}:${bucket}`;
+    await env.DB.prepare(
+      `INSERT INTO rate_limit_buckets (bucket_key, hit_count, window_start, expires_at)
+       VALUES (?, 1, ?, ?)
+       ON CONFLICT(bucket_key) DO UPDATE SET hit_count = hit_count + 1`
+    )
+      .bind(key, bucket * windowSec, (bucket + 1) * windowSec)
+      .run();
+    const row = await env.DB.prepare(
+      'SELECT hit_count FROM rate_limit_buckets WHERE bucket_key = ? LIMIT 1'
+    )
+      .bind(key)
+      .first<{ hit_count: number }>();
+    const count = Number(row?.hit_count || 0);
+    if (bucket % 20 === 0) {
+      await env.DB.prepare('DELETE FROM rate_limit_buckets WHERE expires_at < ?')
+        .bind(nowSec - 3600)
+        .run()
+        .catch(() => {});
+    }
+    if (count > input.limit) {
+      return { allowed: false, remaining: 0, retryAfterSeconds };
+    }
+    return {
+      allowed: true,
+      remaining: Math.max(0, input.limit - count),
+      retryAfterSeconds: 0,
+    };
+  } catch (err) {
+    console.warn(
+      `[rate-limit] D1 fallback error for sensitive scope "${input.scope}"; failing closed.`,
+      err instanceof Error ? err.message : err
+    );
+    return { allowed: false, remaining: 0, retryAfterSeconds: 60 };
+  }
+}
+
 export async function checkUpstashRateLimit(
   env: Env,
   input: {
@@ -374,6 +481,9 @@ export async function checkUpstashRateLimit(
 ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
   const cfg = await getUpstashConfig(env);
   if (!cfg.isReady || !cfg.enableRateLimit) {
+    if (SENSITIVE_RATE_LIMIT_SCOPES.has(input.scope)) {
+      return checkD1RateLimit(env, input);
+    }
     return { allowed: true, remaining: input.limit, retryAfterSeconds: 0 };
   }
 
@@ -393,7 +503,15 @@ export async function checkUpstashRateLimit(
   );
 
   if (!pipe.ok || !pipe.results || pipe.results.length === 0) {
-    // Fail-open on transient network error so readers are never locked out
+    // Sensitive scopes fall back to D1 instead of failing open; other
+    // scopes fail open on transient network error so readers are never
+    // locked out of ordinary actions.
+    if (SENSITIVE_RATE_LIMIT_SCOPES.has(input.scope)) {
+      console.warn(
+        `[rate-limit] Upstash unreachable for sensitive scope "${input.scope}"; using D1 fallback.`
+      );
+      return checkD1RateLimit(env, input);
+    }
     return { allowed: true, remaining: input.limit, retryAfterSeconds: 0 };
   }
 

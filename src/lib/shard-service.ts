@@ -1,6 +1,14 @@
 import type { ChapterRow, Env } from '../types';
 import { renderChapterMarkdown } from './markdown';
-import { r2PackObjectKey, r2PrivateChapterKey, r2TocObjectKey } from './r2';
+import {
+  deleteR2Object,
+  getR2Object,
+  hasPrivateR2Storage,
+  putR2Object,
+  r2PackObjectKey,
+  r2PrivateChapterKey,
+  r2TocObjectKey,
+} from './r2';
 import {
   ensureCoinSchema,
   evaluateChapterAccess,
@@ -100,10 +108,10 @@ export async function syncStoryTocToR2(env: Env, storyId: string, storySlug?: st
             .bind(storyId)
             .first<{ slug: string; title: string }>(),
       env.DB.prepare(
-        'SELECT id, chapter_number, title, is_vip FROM chapters WHERE story_id = ? AND is_published = 1 ORDER BY chapter_number ASC'
+        'SELECT chapter_number, title, is_vip FROM chapters WHERE story_id = ? AND is_published = 1 ORDER BY chapter_number ASC'
       )
         .bind(storyId)
-        .all<{ id: string; chapter_number: number; title: string; is_vip: number }>(),
+        .all<{ chapter_number: number; title: string; is_vip: number }>(),
     ]);
     const list = chRes.results || [];
     const payload = {
@@ -112,8 +120,9 @@ export async function syncStoryTocToR2(env: Env, storyId: string, storySlug?: st
       slug: storyRow?.slug || storySlug || '',
       title: storyRow?.title || '',
       total: list.length,
+      // No chapter id in the public TOC object: ids made private-chapter
+      // keys guessable. Read state is matched by chapter number instead.
       chapters: list.map((c) => ({
-        id: c.id,
         n: c.chapter_number,
         t: c.title,
         r: 0,
@@ -523,9 +532,7 @@ export async function rebuildChapterPack(
 
     // Remove any leftover private-chapter files for chapters that just became public
     await Promise.all(
-      packable.map((ch) =>
-        env.MEDIA_BUCKET!.delete(r2PrivateChapterKey(storyId, ch.id)).catch(() => {})
-      )
+      packable.map((ch) => deleteR2Object(env, r2PrivateChapterKey(storyId, ch.id)))
     );
     await syncStoryTocToR2(env, storyId);
   } else if (shardDb) {
@@ -721,11 +728,12 @@ export async function writeChapterContentToShard(
 ): Promise<{ ok: boolean; bytes: number }> {
   const newBytes = measureUtf8Bytes(input.contentMd);
 
-  // R2-first mode for private/VIP/draft chapters: store compressed `.md.gz` on R2 (0 bytes in D1!)
-  if (env.MEDIA_BUCKET) {
+  // R2-first mode for private/VIP/draft chapters: store compressed `.md.gz`
+  // in the PRIVATE bucket (no public CDN; 0 bytes in D1!)
+  if (hasPrivateR2Storage(env)) {
     try {
       const gz = await gzipCompressUtf8(input.contentMd);
-      await env.MEDIA_BUCKET.put(r2PrivateChapterKey(input.storyId, input.chapterId), gz, {
+      await putR2Object(env, r2PrivateChapterKey(input.storyId, input.chapterId), gz, {
         httpMetadata: {
           contentType: 'text/markdown; charset=utf-8',
           contentEncoding: 'gzip',
@@ -785,8 +793,8 @@ export async function deleteChapterContentFromShard(
   storyId?: string,
   chapterNumber?: number
 ): Promise<void> {
-  if (env.MEDIA_BUCKET && storyId) {
-    await env.MEDIA_BUCKET.delete(r2PrivateChapterKey(storyId, chapterId)).catch(() => {});
+  if (storyId) {
+    await deleteR2Object(env, r2PrivateChapterKey(storyId, chapterId));
   }
   if (shardId && shardId >= 1 && shardId < R2_PACK_MARKER) {
     const shardDb = getShardBinding(env, shardId);
@@ -824,22 +832,42 @@ export async function deleteChapterContentFromShard(
 }
 
 export async function deleteStoryContentsFromShards(env: Env, storyId: string): Promise<void> {
-  if (env.MEDIA_BUCKET) {
-    try {
+  try {
+    if (env.MEDIA_BUCKET) {
       await env.MEDIA_BUCKET.delete(r2TocObjectKey(storyId)).catch(() => {});
-      for (const prefix of [`packs/${storyId}/`, `private-chapters/${storyId}/`]) {
-        let cursor: string | undefined = undefined;
-        do {
-          const listed = await env.MEDIA_BUCKET.list({ prefix, cursor, limit: 500 });
-          const keys = (listed.objects || []).map((o) => o.key);
-          if (keys.length > 0) {
-            await env.MEDIA_BUCKET.delete(keys);
-          }
-          cursor = listed.truncated ? listed.cursor : undefined;
-        } while (cursor);
-      }
-    } catch {}
-  }
+      let cursor: string | undefined = undefined;
+      do {
+        const listed = await env.MEDIA_BUCKET.list({
+          prefix: `packs/${storyId}/`,
+          cursor,
+          limit: 500,
+        });
+        const keys = (listed.objects || []).map((o) => o.key);
+        if (keys.length > 0) {
+          await env.MEDIA_BUCKET.delete(keys);
+        }
+        cursor = listed.truncated ? listed.cursor : undefined;
+      } while (cursor);
+    }
+    // Private chapter objects may live in the private bucket and/or as
+    // legacy copies in the media bucket; clear both.
+    for (const bucket of [env.PRIVATE_BUCKET, env.MEDIA_BUCKET]) {
+      if (!bucket) continue;
+      let cursor: string | undefined = undefined;
+      do {
+        const listed = await bucket.list({
+          prefix: `private-chapters/${storyId}/`,
+          cursor,
+          limit: 500,
+        });
+        const keys = (listed.objects || []).map((o) => o.key);
+        if (keys.length > 0) {
+          await bucket.delete(keys);
+        }
+        cursor = listed.truncated ? listed.cursor : undefined;
+      } while (cursor);
+    }
+  } catch {}
 
   const boundIds = listBoundShardIds(env);
   if (boundIds.length === 0) return;
@@ -949,8 +977,10 @@ export async function hydrateChapterContent(env: Env, chapter: ChapterRow | null
   const packIndex50 = computePackIndex(chapter.chapter_number, CHAPTER_PACK_SIZE);
 
   // 1) Cloudflare R2 50-chapter `.json.gz` pack + private `.md.gz` fallback
-  if (env.MEDIA_BUCKET) {
-    const r2Pack = await env.MEDIA_BUCKET.get(r2PackObjectKey(chapter.story_id, packIndex50)).catch(() => null);
+  if (env.MEDIA_BUCKET || env.PRIVATE_BUCKET) {
+    const r2Pack = env.MEDIA_BUCKET
+      ? await env.MEDIA_BUCKET.get(r2PackObjectKey(chapter.story_id, packIndex50)).catch(() => null)
+      : null;
     if (r2Pack) {
       try {
         const jsonStr = await gunzipToUtf8(await r2Pack.arrayBuffer());
@@ -965,9 +995,7 @@ export async function hydrateChapterContent(env: Env, chapter: ChapterRow | null
       } catch {}
     }
 
-    const r2Priv = await env.MEDIA_BUCKET
-      .get(r2PrivateChapterKey(chapter.story_id, chapter.id))
-      .catch(() => null);
+    const r2Priv = await getR2Object(env, r2PrivateChapterKey(chapter.story_id, chapter.id));
     if (r2Priv) {
       try {
         const md = await gunzipToUtf8(await r2Priv.arrayBuffer());
@@ -1038,7 +1066,7 @@ export async function hydrateChaptersContent(env: Env, chapters: ChapterRow[]): 
   if (missing.length === 0) return chapters;
 
   // 1) Batch-hydrate from R2 50-chapter `.json.gz` packs
-  if (env.MEDIA_BUCKET) {
+  if (env.MEDIA_BUCKET || env.PRIVATE_BUCKET) {
     const byR2Pack = new Map<string, { storyId: string; pIdx: number; list: ChapterRow[] }>();
     for (const ch of missing) {
       const pIdx = computePackIndex(ch.chapter_number, CHAPTER_PACK_SIZE);
@@ -1053,7 +1081,9 @@ export async function hydrateChaptersContent(env: Env, chapters: ChapterRow[]): 
 
     await Promise.all(
       Array.from(byR2Pack.entries()).map(async ([r2Key, grp]) => {
-        const obj = await env.MEDIA_BUCKET!.get(r2Key).catch(() => null);
+        const obj = env.MEDIA_BUCKET
+          ? await env.MEDIA_BUCKET.get(r2Key).catch(() => null)
+          : null;
         if (!obj) return;
         try {
           const jsonStr = await gunzipToUtf8(await obj.arrayBuffer());
@@ -1072,9 +1102,7 @@ export async function hydrateChaptersContent(env: Env, chapters: ChapterRow[]): 
     if (missing.length > 0) {
       await Promise.all(
         missing.map(async (ch) => {
-          const priv = await env.MEDIA_BUCKET!
-            .get(r2PrivateChapterKey(ch.story_id, ch.id))
-            .catch(() => null);
+          const priv = await getR2Object(env, r2PrivateChapterKey(ch.story_id, ch.id));
           if (!priv) return;
           try {
             const md = await gunzipToUtf8(await priv.arrayBuffer());
