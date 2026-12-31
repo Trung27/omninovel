@@ -213,14 +213,31 @@ export async function updatePostHogConfig(
 }
 
 function summarizeProperties(props: Record<string, unknown>): string {
+  // UTM attribution first: on story/chapter pages story_slug + chapter_number
+  // used to fill the 5-entry summary and push utm_content out of the D1 log,
+  // so per-post/per-video clicks could not be told apart in analytics_logs.
+  const priority = [
+    'utm_source',
+    'utm_medium',
+    'utm_campaign',
+    'utm_content',
+    'utm_term',
+    'story_slug',
+    'chapter_number',
+  ];
+  const orderedKeys = [
+    ...priority.filter((k) => k in props),
+    ...Object.keys(props).filter((k) => !priority.includes(k)),
+  ];
   const entries: string[] = [];
-  for (const [k, v] of Object.entries(props)) {
+  for (const k of orderedKeys) {
+    const v = props[k];
     if (k.startsWith('$') || v === undefined || v === null || v === '') continue;
     const strVal = typeof v === 'object' ? JSON.stringify(v) : String(v);
     entries.push(`${k}=${strVal.slice(0, 48)}`);
-    if (entries.length >= 5) break;
+    if (entries.length >= 7) break;
   }
-  return entries.join(' · ').slice(0, 220);
+  return entries.join(' · ').slice(0, 240);
 }
 
 async function writeAnalyticsLog(
