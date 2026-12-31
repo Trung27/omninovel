@@ -2290,6 +2290,7 @@ export async function getRelatedStories(
        LEFT JOIN pseuds p ON p.id = s.pseud_id
        LEFT JOIN categories c ON c.id = s.category_id
        WHERE s.id != ? AND ${PUBLIC_STORY_WHERE_SQL}
+         AND (${storyIsExclusive} = 1 OR COALESCE(s.is_exclusive_original, 0) = 0)
          AND (
            (? = 1 AND s.work_type = 'original' AND s.is_exclusive_original = 1)
            OR (? != '' AND s.original_author = ?)

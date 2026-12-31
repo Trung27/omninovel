@@ -9730,7 +9730,20 @@ export const AuthPage: FC<{
                       👁
                     </button>
                   </div>
+                  <div class="muted" style="font-size:0.82rem;margin-top:6px;">
+                    Mật khẩu cần tối thiểu 6 ký tự. Nên dùng mật khẩu riêng, không trùng với email hay tài khoản khác.
+                  </div>
                 </div>
+                <label style="display:flex;gap:8px;align-items:flex-start;font-size:0.88rem;line-height:1.45;cursor:pointer;">
+                  <input type="checkbox" name="agree_terms" value="1" required style="margin-top:3px;" />
+                  <span>
+                    Tôi đồng ý với{' '}
+                    <a href="/terms" target="_blank" rel="noopener">Điều Khoản</a>
+                    {' '}và{' '}
+                    <a href="/privacy" target="_blank" rel="noopener">Chính Sách Bảo Mật</a>
+                    {' '}của Thế Giới Mới.
+                  </span>
+                </label>
                 <button type="submit" class="btn btn-primary" style="width:100%;min-height:44px;margin-top:4px;">
                   ✨ Tạo tài khoản miễn phí
                 </button>

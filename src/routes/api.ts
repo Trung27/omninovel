@@ -449,6 +449,9 @@ apiRoutes.post('/auth/login', async (c) => {
   }
 
   if (mode === 'register') {
+    if (String(form.agree_terms || '') !== '1') {
+      return authErrRedirect('Bạn cần đồng ý với Điều Khoản và Chính Sách Bảo Mật để tạo tài khoản.');
+    }
     const exists = await c.env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
     if (exists) {
       return authErrRedirect('Email này đã được đăng ký.');
