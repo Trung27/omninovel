@@ -6,7 +6,13 @@ import { createSessionCookie, getEnvAdminEmails, getSessionUser, isAdminRole, ve
 import { getR2CdnBaseUrl, serveMediaFromR2 } from './lib/r2';
 import { isD1OverloadError, optionalD1, withD1Retry } from './lib/d1-resilience';
 import { BUILD_VERSION } from './lib/build-version';
-import { isCompleteHomeLatest, isCompleteHomeShared, isHomeDegraded } from './lib/home-health';
+import {
+  collectStoryIds,
+  isCompleteHomeLatest,
+  isCompleteHomeShared,
+  isHomeDegraded,
+  withFreshChapterCounts,
+} from './lib/home-health';
 import {
   ensureChallengeVotingSchemaOnce,
   getActiveChallengeSpotlight,
@@ -918,27 +924,54 @@ app.get('/', async (c) => {
         getPersonalizationEnabled(c.env.DB, user.id).catch(() => true),
       ])
     : [[], true] as [never[], boolean];
+  // One fresh chapter_count snapshot for every homepage block: the
+  // blocks above are cached with different TTLs (shared 60s, guest
+  // latest 45s, newest/originals uncached), so a just-published chapter
+  // used to show different counts per block on the same render.
+  const homeStoryGroups = [
+    homeShared.featured, homeShared.topRanked, homeShared.completed,
+    homeShared.topNominated, homeShared.topRated, homeShared.topBookmarked,
+    latest, newest, hotStories, originalHome.stories,
+    recommendations.map((r) => r.story),
+  ];
+  const homeStoryIds = collectStoryIds(homeStoryGroups);
+  const freshCounts = new Map<string, number>();
+  if (homeStoryIds.length > 0) {
+    const placeholders = homeStoryIds.map(() => '?').join(',');
+    const rows = await optionalD1(
+      () =>
+        c.env.DB.prepare(`SELECT id, chapter_count FROM stories WHERE id IN (${placeholders})`)
+          .bind(...homeStoryIds)
+          .all<{ id: string; chapter_count: number }>()
+          .then((r) => r.results || []),
+      [] as { id: string; chapter_count: number }[]
+    );
+    for (const row of rows) freshCounts.set(row.id, Number(row.chapter_count) || 0);
+  }
+  const fresh = <T extends { id?: unknown; chapter_count?: unknown }>(
+    items: ReadonlyArray<T> | null | undefined
+  ): T[] => withFreshChapterCounts(items, freshCounts);
   return c.html(
     <HomePage
-      recommendations={recommendations}
+      recommendations={recommendations.map((r) => ({ ...r, story: fresh([r.story])[0] }))}
       personalizationEnabled={personalizationEnabled}
       abVariant={user ? assignAbVariant(user.id) : 'A'}
       user={user}
-      featured={homeShared.featured}
-      latest={latest}
-      newestStories={newest}
-      hotStories={hotStories || homeShared.topRanked}
+      featured={fresh(homeShared.featured)}
+      latest={fresh(latest)}
+      newestStories={fresh(newest)}
+      hotStories={fresh(hotStories || homeShared.topRanked)}
       hotPeriod={hotPeriod}
-      topNominatedPreview={homeShared.topNominated || []}
-      topRatedPreview={homeShared.topRated || []}
-      topBookmarkedPreview={homeShared.topBookmarked || []}
-      completedStories={homeShared.completed || []}
-      originalStories={originalHome.stories || []}
+      topNominatedPreview={fresh(homeShared.topNominated || [])}
+      topRatedPreview={fresh(homeShared.topRated || [])}
+      topBookmarkedPreview={fresh(homeShared.topBookmarked || [])}
+      completedStories={fresh(homeShared.completed || [])}
+      originalStories={fresh(originalHome.stories || [])}
       recentComments={homeShared.recentComments || []}
       announcement={homeShared.announcement || null}
       supportAdmins={homeShared.supportAdmins || []}
       trollBox={trollBox}
-      topRanked={homeShared.topRanked}
+      topRanked={fresh(homeShared.topRanked)}
       categories={homeShared.categories}
       tags={homeShared.tags}
       featuredCollections={homeShared.featuredCollections || []}

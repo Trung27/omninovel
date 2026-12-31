@@ -56,3 +56,42 @@ export function isHomeDegraded(input: HomeDegradedInput): boolean {
   if (len(input.newest) === 0) return true;
   return false;
 }
+
+export interface StoryCountLike {
+  id?: unknown;
+  chapter_count?: unknown;
+}
+
+/**
+ * Homepage blocks are cached with different TTLs (shared 60s, guest
+ * latest 45s, newest/originals uncached), so right after a chapter is
+ * published the same story could show 133 chapters in one block and 134
+ * in another on the very same render (tester report 2026-12-31). The
+ * route overlays one fresh chapter_count snapshot onto every block
+ * before rendering; these helpers collect the ids and apply it without
+ * mutating the cached payloads.
+ */
+export function collectStoryIds(groups: ReadonlyArray<ReadonlyArray<StoryCountLike> | null | undefined>): string[] {
+  const ids = new Set<string>();
+  for (const group of groups) {
+    if (!Array.isArray(group)) continue;
+    for (const item of group) {
+      const id = typeof item?.id === 'string' ? item.id.trim() : '';
+      if (id) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+export function withFreshChapterCounts<T extends StoryCountLike>(
+  items: ReadonlyArray<T> | null | undefined,
+  counts: ReadonlyMap<string, number>
+): T[] {
+  if (!Array.isArray(items)) return [];
+  return items.map((item) => {
+    const id = typeof item?.id === 'string' ? item.id : '';
+    const fresh = id ? counts.get(id) : undefined;
+    if (fresh === undefined || fresh === item.chapter_count) return item;
+    return { ...item, chapter_count: fresh };
+  });
+}
