@@ -554,6 +554,35 @@ export const STORY_CATEGORY_MATCH_SQL =
   "JOIN categories sc2 ON sc2.id = sc.category_id " +
   "WHERE sc.story_id = s.id AND sc2.slug = ?))";
 
+/**
+ * Secondary categories (every story_categories row except the primary
+ * category_id) as `slug:name|slug:name`, so browse cards can badge them.
+ * Without this, a story matched by the category filter through a secondary
+ * category looks mis-filed because the card only shows the primary badge.
+ */
+export const SECONDARY_CATEGORIES_SQL =
+  "COALESCE((SELECT GROUP_CONCAT(c2.slug || ':' || c2.name, '|') " +
+  "FROM story_categories sc JOIN categories c2 ON c2.id = sc.category_id " +
+  "WHERE sc.story_id = s.id AND (s.category_id IS NULL OR sc.category_id <> s.category_id)), '') " +
+  "AS secondary_categories";
+
+/**
+ * ORDER BY that preserves the relevance ranking resolveSearchStoryIds
+ * already computed (exact title first). Filtering with `s.id IN (...)` and
+ * then ordering by recency/views silently discarded that ranking, burying
+ * the exact-title match under newer loosely-matching stories. One bind
+ * (the ranked ids comma-joined, matched as whole segments via INSTR)
+ * instead of a CASE per id, so the IN list plus this order stays under
+ * D1's 100 bound-parameter limit. Every returned row is in the IN list,
+ * so INSTR never yields 0 here.
+ */
+function searchRelevanceOrder(searchIds: string[]): { sql: string; binds: string[] } {
+  return {
+    sql: "INSTR(',' || ? || ',', ',' || s.id || ',') ASC, s.last_chapter_at DESC",
+    binds: [searchIds.join(',')],
+  };
+}
+
 export interface BrowseFilters {
   q?: string;
   category?: string;
@@ -565,6 +594,7 @@ export interface BrowseFilters {
   workType?: 'all' | 'original' | 'translated' | 'convert';
   audience?: 'all' | 'male' | 'female';
   sort?:
+    | 'relevance'
     | 'updated'
     | 'views'
     | 'nominations'
@@ -1143,6 +1173,7 @@ export async function searchStorySuggestions(
 export async function browseStories(db: D1Database, filters: BrowseFilters): Promise<StoryRow[]> {
   const where: string[] = [PUBLIC_STORY_WHERE_SQL];
   const binds: unknown[] = [];
+  let searchIds: string[] = [];
 
   if (filters.viewerUserId) {
     where.push(
@@ -1158,7 +1189,7 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
   }
 
   if (filters.q && filters.q.trim()) {
-    const searchIds = await resolveSearchStoryIds(db, filters.q, filters);
+    searchIds = await resolveSearchStoryIds(db, filters.q, filters);
     if (searchIds.length === 0) {
       where.push('1 = 0');
     } else {
@@ -1213,7 +1244,16 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
     chapters: 's.chapter_count DESC, s.views DESC',
     newest: 's.created_at DESC',
   };
-  const orderBy = orderMap[filters.sort || 'updated'] || orderMap.updated;
+  // Keyword search defaults to relevance (exact title first); an explicit
+  // sort still wins. The fallback query below has no ranked ids, so it
+  // keeps the plain sort order (relevance falls back to 'updated').
+  const fallbackOrderBy = orderMap[filters.sort || 'updated'] || orderMap.updated;
+  const relevance =
+    searchIds.length > 0 && (!filters.sort || filters.sort === 'relevance')
+      ? searchRelevanceOrder(searchIds)
+      : null;
+  const orderBy = relevance ? relevance.sql : fallbackOrderBy;
+  const orderBinds = relevance ? relevance.binds : [];
   const limit = Math.min(Math.max(filters.limit || 24, 1), 60);
   const page = Math.max(1, Math.floor(Number(filters.page) || 1));
   const offset = (page - 1) * limit;
@@ -1224,6 +1264,7 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
            u.username AS author_username,
            c.name AS category_name,
            c.slug AS category_slug,
+           ${SECONDARY_CATEGORIES_SQL},
            (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count
     FROM stories s
     JOIN users u ON u.id = s.author_id
@@ -1237,7 +1278,7 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
   try {
     const res = await db
       .prepare(sql)
-      .bind(...binds, limit, offset)
+      .bind(...binds, ...orderBinds, limit, offset)
       .all<StoryRow>();
     return res.results || [];
   } catch (err) {
@@ -1254,7 +1295,7 @@ export async function browseStories(db: D1Database, filters: BrowseFilters): Pro
            LEFT JOIN pseuds p ON p.id = s.pseud_id
            LEFT JOIN categories c ON c.id = s.category_id
            WHERE ${PUBLIC_STORY_WHERE_SQL} AND (s.title LIKE ? OR s.summary LIKE ?)
-           ORDER BY ${orderBy}
+           ORDER BY ${fallbackOrderBy}
            LIMIT ? OFFSET ?`
         )
         .bind(like, like, limit, offset)
@@ -1271,6 +1312,7 @@ export async function browseStoriesPaginated(
 ): Promise<PaginatedBrowseResult> {
   const where: string[] = [PUBLIC_STORY_WHERE_SQL];
   const binds: unknown[] = [];
+  let searchIds: string[] = [];
 
   if (filters.viewerUserId) {
     where.push(
@@ -1286,7 +1328,7 @@ export async function browseStoriesPaginated(
   }
 
   if (filters.q && filters.q.trim()) {
-    const searchIds = await resolveSearchStoryIds(db, filters.q, filters);
+    searchIds = await resolveSearchStoryIds(db, filters.q, filters);
     if (searchIds.length === 0) {
       where.push('1 = 0');
     } else {
@@ -1341,7 +1383,16 @@ export async function browseStoriesPaginated(
     chapters: 's.chapter_count DESC, s.views DESC',
     newest: 's.created_at DESC',
   };
-  const orderBy = orderMap[filters.sort || 'updated'] || orderMap.updated;
+  // Keyword search defaults to relevance (exact title first); an explicit
+  // sort still wins. The fallback query below has no ranked ids, so it
+  // keeps the plain sort order (relevance falls back to 'updated').
+  const fallbackOrderBy = orderMap[filters.sort || 'updated'] || orderMap.updated;
+  const relevance =
+    searchIds.length > 0 && (!filters.sort || filters.sort === 'relevance')
+      ? searchRelevanceOrder(searchIds)
+      : null;
+  const orderBy = relevance ? relevance.sql : fallbackOrderBy;
+  const orderBinds = relevance ? relevance.binds : [];
   const pageSize = Math.min(Math.max(filters.limit || 20, 6), 60);
   const requestedPage = Math.max(1, Math.floor(Number(filters.page) || 1));
 
@@ -1369,6 +1420,7 @@ export async function browseStoriesPaginated(
                       u.username AS author_username,
                       c.name AS category_name,
                       c.slug AS category_slug,
+                      ${SECONDARY_CATEGORIES_SQL},
                       (SELECT COUNT(*) FROM reviews r WHERE r.story_id = s.id) AS review_count
                FROM stories s
                JOIN users u ON u.id = s.author_id
@@ -1378,7 +1430,7 @@ export async function browseStoriesPaginated(
                ORDER BY ${orderBy}
                LIMIT ? OFFSET ?`
             )
-            .bind(...binds, pageSize, offset)
+            .bind(...binds, ...orderBinds, pageSize, offset)
             .all<StoryRow>()
         : { results: [] as StoryRow[] };
 
@@ -1412,7 +1464,7 @@ export async function browseStoriesPaginated(
            LEFT JOIN pseuds p ON p.id = s.pseud_id
            LEFT JOIN categories c ON c.id = s.category_id
            WHERE ${PUBLIC_STORY_WHERE_SQL} AND (s.title LIKE ? OR s.summary LIKE ?)
-           ORDER BY ${orderBy}
+           ORDER BY ${fallbackOrderBy}
            LIMIT ? OFFSET ?`
         )
         .bind(like, like, pageSize, offset)

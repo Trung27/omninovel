@@ -233,6 +233,8 @@ export function formatAudiencePillStyle(aud?: string | null): string {
 
 export function formatBrowseSortVi(sort?: string | null): string {
   switch (sort) {
+    case 'relevance':
+      return 'Liên quan nhất';
     case 'updated':
       return 'Mới cập nhật';
     case 'views':

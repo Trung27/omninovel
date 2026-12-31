@@ -200,6 +200,14 @@ function storyCoverHue(story: StoryRow): number {
 }
 
 export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean }> = ({ story, aiMatched = false, priority = false }) => {
+  const secondaryCategories = String(story.secondary_categories || '')
+    .split('|')
+    .map((pair) => {
+      const sep = pair.indexOf(':');
+      return sep > 0 ? { slug: pair.slice(0, sep), name: pair.slice(sep + 1) } : null;
+    })
+    .filter((c): c is { slug: string; name: string } => Boolean(c && c.name && c.slug !== story.category_slug))
+    .slice(0, 3);
   const updatedLabel = formatRelativeTimeVi(story.last_chapter_at || story.updated_at);
   const ratingAvg = story.rating_avg ? Number(story.rating_avg) : 0;
   return (
@@ -242,6 +250,16 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
               {story.category_name}
             </a>
           )}
+          {secondaryCategories.map((c) => (
+            <a
+              href={`/browse?category=${c.slug}`}
+              class="pill"
+              style="opacity:0.75;border-style:dashed;"
+              title={`Thể loại phụ: ${c.name}`}
+            >
+              Phụ · {c.name}
+            </a>
+          ))}
           <span class="pill">{formatStoryStatusVi(story.status)}</span>
         </div>
         <h3 class="story-card-title">
@@ -1433,8 +1451,8 @@ export const BrowsePage: FC<{
     totalPages: number;
   };
   aiSearchActive?: boolean;
-  semanticStoryIds?: Set<string>;
-}> = ({ user, stories, categories, tags = [], filters, pagination, aiSearchActive = false, semanticStoryIds = new Set<string>() }) => {
+  semanticStories?: StoryRow[];
+}> = ({ user, stories, categories, tags = [], filters, pagination, aiSearchActive = false, semanticStories = [] }) => {
   const curPage = pagination?.page || 1;
   const totalPages = pagination?.totalPages || 1;
   const totalStoriesCount = pagination ? pagination.total : stories.length;
@@ -1540,7 +1558,7 @@ export const BrowsePage: FC<{
     keep('status', filters.status);
     keep('work_type', filters.workType);
     keep('audience', filters.audience);
-    if (filters.sort && filters.sort !== 'updated') keep('sort', filters.sort);
+    if (filters.sort && filters.sort !== 'updated' && filters.sort !== 'relevance') keep('sort', filters.sort);
     keep('min_chapters', filters.minChapters);
     keep('max_chapters', filters.maxChapters);
     const qs = params.toString();
@@ -1571,7 +1589,7 @@ export const BrowsePage: FC<{
       href: buildBrowseHrefClear(['min_chapters', 'max_chapters']),
     });
   }
-  if (filters.sort && filters.sort !== 'updated') {
+  if (filters.sort && filters.sort !== 'updated' && filters.sort !== 'relevance') {
     activeFilterChips.push({ label: `Sắp xếp: ${formatBrowseSortVi(filters.sort)}`, href: buildBrowseHrefClear(['sort']) });
   }
   const hasActiveBrowseFilters = activeFilterChips.length > 0;
@@ -1748,6 +1766,11 @@ export const BrowsePage: FC<{
       <div>
         <label class="muted">Sắp xếp</label>
         <select name="sort">
+          {filters.q && (
+            <option value="relevance" selected={filters.sort === 'relevance'}>
+              Liên quan nhất
+            </option>
+          )}
           <option value="updated" selected={filters.sort === 'updated'}>Mới cập nhật</option>
           <option value="recommended" selected={filters.sort === 'recommended'}>
             {user && isAdminRole(user.role) ? '✨ Đề xuất chất lượng (Lượt đọc + Giờ đọc + Chữ)' : '✨ Đề xuất chất lượng'}
@@ -1844,9 +1867,20 @@ export const BrowsePage: FC<{
       </details>
     )}
 
+    {filters.category && (
+      <p class="muted" style="margin:0 0 14px;font-size:0.88rem;">
+        Kết quả gồm truyện có <strong>{categoryName}</strong> là thể loại chính hoặc thể loại phụ
+        (badge “Phụ · {categoryName}” trên thẻ truyện).
+      </p>
+    )}
+
     {stories.length === 0 ? (
       <div class="card">
-        <strong>Không tìm thấy truyện phù hợp.</strong>
+        <strong>
+          {filters.q
+            ? `Không tìm thấy truyện nào khớp “${filters.q}”.`
+            : 'Không tìm thấy truyện phù hợp.'}
+        </strong>
         <p class="muted" style="margin:6px 0 12px;">Thử bỏ bớt bộ lọc, tìm bằng tên ngắn hơn hoặc gõ không dấu.</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <a href="/browse" class="btn btn-primary btn-sm">Xóa tất cả bộ lọc</a>
@@ -1857,7 +1891,7 @@ export const BrowsePage: FC<{
       <>
         <div class="grid grid-2 story-grid">
           {stories.map((s) => (
-            <StoryCard story={s} aiMatched={semanticStoryIds.has(s.id)} />
+            <StoryCard story={s} />
           ))}
         </div>
         {totalPages > 1 && (
@@ -1892,6 +1926,21 @@ export const BrowsePage: FC<{
           </div>
         )}
       </>
+    )}
+
+    {semanticStories.length > 0 && (
+      <section aria-label="Gợi ý cùng chủ đề" style="margin-top:28px;">
+        <h3 style="margin:0 0 6px;">✨ Gợi ý cùng chủ đề</h3>
+        <p class="muted" style="margin:0 0 14px;font-size:0.88rem;">
+          Các truyện dưới đây chỉ là gợi ý gần nghĩa, không tính vào{' '}
+          {totalStoriesCount.toLocaleString()} kết quả tìm kiếm ở trên.
+        </p>
+        <div class="grid grid-2 story-grid">
+          {semanticStories.map((s) => (
+            <StoryCard story={s} aiMatched />
+          ))}
+        </div>
+      </section>
     )}
   </Layout>
   );
@@ -3704,7 +3753,10 @@ window.jumpToStoryChapter = function(event, slug) {
   if (!num || num < 1) return false;
   if (event && event.shiftKey) return true;
   event.preventDefault();
-  window.location.href = '/story/' + encodeURIComponent(slug) + '/chapter/' + num;
+  var href = '/story/' + encodeURIComponent(slug) + '/chapter/' + num;
+  if (typeof window.omniMarkReaderStartTop === 'function') window.omniMarkReaderStartTop(href);
+  if (typeof window.omniChapterNavLoading === 'function') window.omniChapterNavLoading(true, 'Đang tải chương ' + num + '…');
+  window.location.href = href;
   return false;
 };
 (function initStoryTabFromHash() {
@@ -4374,6 +4426,10 @@ export const ReaderPage: FC<{
                   <input id="tts-continue-next" type="checkbox" checked={ttsPreferences?.continueNext !== false} onchange="onTtsPrefChange(false)" />
                   Nghe tiếp chương sau
                 </label>
+                <label class="muted" style="font-size:0.78rem;display:inline-flex;align-items:center;gap:5px;" title="Mặc định tắt: trang không tự cuộn theo đoạn đang nghe; đoạn đang nghe vẫn được tô sáng">
+                  <input id="tts-follow-scroll" type="checkbox" onchange="onTtsFollowToggle(this)" />
+                  Cuộn theo đoạn đang nghe
+                </label>
                 <span class="muted" id="tts-status" style="font-size:0.75rem;">
                   🌙 Giọng Việt trực tuyến nghe nền được khi tắt màn hình. Bấm đoạn văn để nghe từ đó; vị trí nghe được lưu theo đoạn.
                 </span>
@@ -4790,8 +4846,8 @@ export const ReaderPage: FC<{
           <span class="tts-dock-label">Tiếp</span>⏭
         </button>
         <span class="pill" id="tts-dock-seg" aria-label="Đoạn 1/1"><span class="tts-seg-word">Đoạn</span><span class="tts-seg-num">1/1</span></span>
-        <button type="button" id="tts-follow-btn" class="btn btn-sm" onclick="returnToTtsReading()" title="Cuộn về đoạn đang đọc và bật lại theo dõi" style="display:none;">
-          ◎ Về dòng đang đọc
+        <button type="button" id="tts-follow-btn" class="btn btn-sm" onclick="returnToTtsReading()" title="Nhảy về đoạn đang nghe (chỉ nhảy một lần, không bật cuộn theo)" style="display:none;">
+          ◎ Về đoạn đang nghe
         </button>
         <span class="pill pill-fandom" id="tts-dock-sleep" style="display:none;" />
         <button
@@ -5822,7 +5878,21 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   }
   if (num === CHAPTER_META.chapterNumber && pushHistory !== false) {
     closeReaderTocDrawer();
+    if (typeof window.omniChapterNavLoading === 'function') window.omniChapterNavLoading(false);
+    if (opts.fromToc) {
+      // Re-picking the current chapter from the TOC means "read it from
+      // the start": go to the top instead of staying at the saved
+      // mid-chapter spot the drawer scroll-lock restores on close.
+      readerProgressRestored = true;
+      const toTop = () => window.scrollTo({ top: 0, behavior: 'instant' });
+      if (window.requestAnimationFrame) window.requestAnimationFrame(toTop);
+      else toTop();
+      scheduleReaderProgressSave();
+    }
     return;
+  }
+  if (!keepTtsPlaying && typeof window.omniChapterNavLoading === 'function') {
+    window.omniChapterNavLoading(true, 'Đang tải chương ' + num + '…');
   }
 
   // Record valid view for outgoing chapter before switching if thresholds were met
@@ -5860,6 +5930,11 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
 
   // Fallback to full SSR page if chapter is VIP, password-gated, draft, or pack unavailable
   if (!chItem) {
+    // Full-page fallback: keep the loading pill up until unload, and a
+    // TOC pick still lands at the top of the chapter on the new page.
+    if (opts.fromToc && typeof window.omniMarkReaderStartTop === 'function') {
+      window.omniMarkReaderStartTop(targetHref.split(/[?#]/)[0]);
+    }
     const fallbackUrl = keepTtsPlaying
       ? (targetHref + (targetHref.indexOf('?') === -1 ? '?autoplay_tts=1' : '&autoplay_tts=1'))
       : targetHref;
@@ -5964,10 +6039,19 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
   }
 
   if (typeof ttsProgrammaticScrollUntil !== 'undefined') { ttsProgrammaticScrollUntil = Date.now() + 400; ttsProgrammaticTargetY = 0; }
-  window.scrollTo({ top: 0, behavior: 'auto' });
-  readerProgressRestored = false;
-  setTimeout(restoreReaderProgress, 60);
+  // 'instant', not 'auto': html has scroll-behavior:smooth, so 'auto'
+  // animated the jump and could leave the reader mid-chapter. A TOC or
+  // prev/next pick starts at the top; only back/forward (popstate)
+  // restores the saved position in that chapter.
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (opts.restoreProgress) {
+    readerProgressRestored = false;
+    setTimeout(restoreReaderProgress, 60);
+  } else {
+    readerProgressRestored = true;
+  }
   scheduleReaderProgressSave();
+  if (typeof window.omniChapterNavLoading === 'function') window.omniChapterNavLoading(false);
 
   if (keepTtsPlaying && opts.ttsAudioAdopted && typeof ttsContinuous !== 'undefined' && ttsContinuous && ttsContinuous.chapterNumber === chItem.n) {
     // Audio for this chapter is already playing (adopted on 'ended'):
@@ -5982,7 +6066,9 @@ async function navigateReaderChapterInstant(targetNum, targetHref, pushHistory, 
     syncTtsFromContinuousTime();
     updateMediaSession();
     updateMediaSessionPosition();
-    if (ttsState === 'playing') {
+    if (ttsState === 'playing' && typeof ttsPreparing !== 'undefined' && ttsPreparing) {
+      setTtsStatus('⏳ Đang chuẩn bị audio chương ' + chItem.n + ' để nghe tiếp…');
+    } else if (ttsState === 'playing') {
       setTtsStatus('🌙 Đang nghe nền cả chương — tắt màn hình vẫn đọc tiếp. Điều khiển trên màn hình khóa / thông báo phát nhạc.');
     } else if (typeof ttsNextPlayBlocked !== 'undefined' && ttsNextPlayBlocked) {
       showAutoplayPromptBanner(chItem.n);
@@ -6036,13 +6122,17 @@ document.addEventListener('click', (e) => {
   const chNum = parseChapterNumFromUrl(href);
   if (!chNum) return;
   e.preventDefault();
-  navigateReaderChapterInstant(chNum, href, true);
+  navigateReaderChapterInstant(chNum, href, true, {
+    fromToc: Boolean(link.closest && link.closest('#rtoc-list a.toc-drawer-item')),
+  });
 });
 
 window.addEventListener('popstate', () => {
   const chNum = parseChapterNumFromUrl(window.location.pathname || '');
   if (chNum) {
-    navigateReaderChapterInstant(chNum, window.location.pathname, false);
+    // Back/forward is a return, not a fresh pick: restore the position
+    // saved in that chapter.
+    navigateReaderChapterInstant(chNum, window.location.pathname, false, { restoreProgress: true });
   }
 });
 
@@ -6167,7 +6257,10 @@ async function loadReaderTocPage(page, opts) {
   if (rtocAbort) rtocAbort.abort();
   rtocAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
   rtocLoading = true;
-  if (listEl) listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">⏳ Đang tải mục lục...</div>';
+  if (listEl) {
+    listEl.setAttribute('aria-busy', 'true');
+    listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">⏳ Đang tải mục lục...</div>';
+  }
   const qEl = document.getElementById('rtoc-search');
   const accessEl = document.getElementById('rtoc-access');
   const params = new URLSearchParams();
@@ -6200,6 +6293,7 @@ async function loadReaderTocPage(page, opts) {
     }
   } finally {
     rtocLoading = false;
+    if (listEl) listEl.removeAttribute('aria-busy');
   }
 }
 function scheduleReaderTocSearch() {
@@ -6210,7 +6304,10 @@ function jumpReaderTocChapter() {
   const input = document.getElementById('rtoc-jump');
   const num = Math.floor(Number(input ? input.value : 0));
   if (!num || num < 1) return;
-  window.location.href = '/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '/chapter/' + num;
+  const href = '/story/' + encodeURIComponent(CHAPTER_META.storySlug) + '/chapter/' + num;
+  if (typeof window.omniMarkReaderStartTop === 'function') window.omniMarkReaderStartTop(href);
+  if (typeof window.omniChapterNavLoading === 'function') window.omniChapterNavLoading(true, 'Đang tải chương ' + num + '…');
+  window.location.href = href;
 }
 function loadReaderTocLatest() {
   rtocDesc = true;
@@ -6488,7 +6585,10 @@ function syncReaderMiniIndicators() {
 
   if (ttsTab) ttsTab.classList.toggle('is-playing', ttsActive);
   if (ttsLbl) {
-    ttsLbl.textContent = ttsState === 'playing' ? '🔊 Đang đọc' : ttsState === 'paused' ? '⏸ Đã dừng' : '🔊 Trình nghe';
+    // Honest state: "Đang chuẩn bị" until audio is really playing;
+    // "Đang đọc" only once sound has started.
+    const preparing = typeof ttsPreparing !== 'undefined' && ttsPreparing && ttsState === 'playing';
+    ttsLbl.textContent = preparing ? '⏳ Đang chuẩn bị' : ttsState === 'playing' ? '🔊 Đang đọc' : ttsState === 'paused' ? '⏸ Đã dừng' : '🔊 Trình nghe';
   }
   if (bgmTab) bgmTab.classList.toggle('is-playing', bgmActive);
   if (bgmLbl) {
@@ -6496,7 +6596,7 @@ function syncReaderMiniIndicators() {
   }
   if (miniLbl) {
     const tags = ['⚙ Công cụ'];
-    if (ttsActive) tags.push(ttsState === 'playing' ? '🔊' : '⏸');
+    if (ttsActive) tags.push(typeof ttsPreparing !== 'undefined' && ttsPreparing && ttsState === 'playing' ? '⏳' : ttsState === 'playing' ? '🔊' : '⏸');
     if (bgmActive) tags.push('🎵');
     miniLbl.textContent = tags.join(' · ');
   }
@@ -6728,6 +6828,20 @@ function saveReaderProgress() {
     updatedAt: Date.now(),
   };
   try { localStorage.setItem(readerProgressStorageKey(), JSON.stringify(progress)); } catch(e) {}
+  try {
+    // Per-chapter positions too: back/forward to an earlier chapter
+    // restores where the reader left THAT chapter, which the single
+    // latest-progress record above cannot represent.
+    const byChapterKey = readerProgressStorageKey() + ':by-chapter';
+    const byChapter = JSON.parse(localStorage.getItem(byChapterKey) || '{}');
+    byChapter[String(progress.chapterNumber)] = progress;
+    const kept = Object.values(byChapter)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 50);
+    const pruned = {};
+    kept.forEach((p) => { pruned[String(p.chapterNumber)] = p; });
+    localStorage.setItem(byChapterKey, JSON.stringify(pruned));
+  } catch(e) {}
   if (IS_LOGGED_IN) {
     fetch('/api/reader/progress', {
       method: 'POST',
@@ -6753,8 +6867,30 @@ function restoreReaderProgress() {
   if (readerProgressRestored) return;
   readerProgressRestored = true;
   const params = new URLSearchParams(window.location.search);
+  // Picked from a TOC: start at the top of the chapter, never auto-resume
+  // the saved mid-chapter spot. The flag is consumed once, so a later
+  // freshness auto-reload of this same page still restores scroll, and
+  // ?resume=1 / direct entry / back-forward keep restoring as before.
+  try {
+    const startTop = JSON.parse(sessionStorage.getItem('omni_reader_start_top') || 'null');
+    if (startTop && startTop.path === window.location.pathname &&
+        startTop.at && Date.now() - startTop.at < 120000 && params.get('resume') !== '1') {
+      sessionStorage.removeItem('omni_reader_start_top');
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+    if (startTop && (!startTop.at || Date.now() - startTop.at >= 120000)) {
+      sessionStorage.removeItem('omni_reader_start_top');
+    }
+  } catch(e) {}
   let progress = null;
-  try { progress = JSON.parse(localStorage.getItem(readerProgressStorageKey()) || 'null'); } catch(e) {}
+  try {
+    const byChapter = JSON.parse(localStorage.getItem(readerProgressStorageKey() + ':by-chapter') || '{}');
+    progress = byChapter[String(CHAPTER_META.chapterNumber)] || null;
+  } catch(e) {}
+  if (!progress) {
+    try { progress = JSON.parse(localStorage.getItem(readerProgressStorageKey()) || 'null'); } catch(e) {}
+  }
   if (SERVER_PROGRESS && Number(SERVER_PROGRESS.last_chapter_number) === Number(CHAPTER_META.chapterNumber)) {
     progress = {
       chapterNumber: SERVER_PROGRESS.last_chapter_number,
@@ -6776,7 +6912,7 @@ function restoreReaderProgress() {
   if (target) {
     const rect = target.getBoundingClientRect();
     const y = window.scrollY + rect.top - window.innerHeight * 0.32 + rect.height * (Number(progress.paragraphOffset) || 0);
-    window.scrollTo({ top: Math.max(0, y), behavior: 'auto' });
+    window.scrollTo({ top: Math.max(0, y), behavior: 'instant' });
   }
 }
 window.addEventListener('scroll', scheduleReaderProgressSave, { passive: true });
@@ -6801,6 +6937,7 @@ window.addEventListener('keydown', (e) => {
 
 // --- VIETNAMESE TTS ENGINE (PARAGRAPH CLICK, PREV/NEXT SEGMENT, SLEEP TIMER, AUTOPLAY) ---
 let ttsState = 'idle'; // 'idle' | 'playing' | 'paused'
+let ttsPreparing = false; // play requested but no sound yet (fetch/merge/buffer/voice load)
 let ttsQueue = [];
 let ttsIndex = 0;
 let ttsTotalSegs = 0;
@@ -6876,7 +7013,17 @@ function classifyTtsVoice(voice) {
 function ttsVoiceValue(voice) {
   return 'sys:' + encodeURIComponent(String(voice.name || '')) + '|' + encodeURIComponent(String(voice.lang || ''));
 }
+function refreshTtsSysVoices() {
+  // getVoices() is often empty on first paint and voiceschanged does not
+  // fire on every browser; re-read it whenever we actually need a voice
+  // instead of trusting the stale empty list from page load.
+  if (!('speechSynthesis' in window)) return ttsSysVoices;
+  const all = window.speechSynthesis.getVoices() || [];
+  if (all.length) ttsSysVoices = all;
+  return ttsSysVoices;
+}
 function findTtsVoice(value) {
+  if (!ttsSysVoices.length) refreshTtsSysVoices();
   if (!value || !String(value).startsWith('sys:')) return null;
   const raw = String(value).slice(4);
   if (/^\\d+$/.test(raw)) return ttsSysVoices[Number(raw)] || null;
@@ -6963,14 +7110,14 @@ function populateTtsVoices() {
   online.textContent = '🇻🇳 Giọng Việt trực tuyến · nghe nền tắt màn hình';
   sel.appendChild(online);
   if (!('speechSynthesis' in window)) {
-    setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống; vẫn có thể dùng giọng Việt trực tuyến.');
+    if (ttsState === 'idle') setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống; vẫn có thể dùng giọng Việt trực tuyến.');
     sel.value = 'online-vi';
     return;
   }
   const all = window.speechSynthesis.getVoices() || [];
   ttsSysVoices = all;
-  if (all.length === 0) {
-    setTtsStatus('Giọng hệ thống chưa tải xong; đang chờ trình duyệt cung cấp danh sách giọng.');
+  if (all.length === 0 && ttsState === 'idle') {
+    setTtsStatus('Giọng hệ thống chưa nạp được; đang chờ trình duyệt cung cấp danh sách giọng. Giọng Việt trực tuyến vẫn dùng được ngay.');
   }
   const viGroup = document.createElement('optgroup');
   viGroup.label = 'Giọng tiếng Việt trên thiết bị';
@@ -6986,10 +7133,21 @@ function populateTtsVoices() {
     (meta.vietnamese ? viGroup : otherGroup).appendChild(opt);
   });
   if (viGroup.children.length) sel.appendChild(viGroup);
-  else if (all.length) setTtsStatus('Thiết bị chưa có giọng tiếng Việt; giọng trực tuyến được chọn mặc định.');
   if (otherGroup.children.length) sel.appendChild(otherGroup);
   const hasPrev = Array.from(sel.options).some((o) => o.value === prevVal);
   sel.value = hasPrev ? prevVal : 'online-vi';
+  if (all.length && ttsState === 'idle') {
+    // Voices arrived after the initial empty list: the old "chưa nạp
+    // được" status must not stick around once HoaiMy & co. are loaded.
+    const statusEl = document.getElementById('tts-status');
+    const statusText = statusEl ? String(statusEl.textContent || '') : '';
+    if (statusText.indexOf('Giọng hệ thống chưa nạp được') === 0 || statusText.indexOf('Giọng hệ thống chưa tải xong') === 0) {
+      const viCount = all.filter((v) => classifyTtsVoice(v).vietnamese).length;
+      setTtsStatus(viCount
+        ? 'Đã nạp ' + viCount + ' giọng tiếng Việt trên thiết bị; giọng Việt trực tuyến nghe nền được khi tắt màn hình.'
+        : 'Thiết bị chưa có giọng tiếng Việt; giọng trực tuyến được chọn mặc định.');
+    }
+  }
 }
 (function initTtsUI() {
   const prefs = getTtsPrefs();
@@ -7012,8 +7170,16 @@ function populateTtsVoices() {
   const continueEl = document.getElementById('tts-continue-next');
   if (continueEl && prefs.continueNext !== undefined) continueEl.checked = prefs.continueNext !== false;
   populateTtsVoices();
-  if ('speechSynthesis' in window && typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
-    window.speechSynthesis.onvoiceschanged = populateTtsVoices;
+  if ('speechSynthesis' in window) {
+    if (typeof window.speechSynthesis.addEventListener === 'function') {
+      window.speechSynthesis.addEventListener('voiceschanged', populateTtsVoices);
+    } else if (typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
+      window.speechSynthesis.onvoiceschanged = populateTtsVoices;
+    }
+    // Some browsers populate voices late without firing voiceschanged.
+    [400, 1200, 3000].forEach((ms) => {
+      setTimeout(() => { if (!ttsSysVoices.length) populateTtsVoices(); }, ms);
+    });
   }
 })();
 
@@ -7153,12 +7319,18 @@ function syncTtsDockCollapsed() {
   if (dockPlayBtn) {
     // Collapsed pill keeps a quick play/pause; icon-only keeps it compact.
     // Expanded dock shows the word label only on wide screens (CSS).
-    dockPlayBtn.innerHTML = collapsed
-      ? (ttsState === 'playing' ? '⏸' : '▶')
-      : (ttsState === 'playing'
-        ? '⏸<span class="tts-dock-label">Tạm dừng</span>'
-        : '▶<span class="tts-dock-label">Tiếp tục</span>');
-    dockPlayBtn.setAttribute('aria-label', ttsState === 'playing' ? 'Tạm dừng nghe' : 'Tiếp tục nghe');
+    // While audio is still preparing (no sound yet) say so instead of
+    // claiming it is already playing/pausable.
+    const preparing = typeof ttsPreparing !== 'undefined' && ttsPreparing && ttsState === 'playing';
+    dockPlayBtn.innerHTML = preparing
+      ? (collapsed ? '⏳' : '⏳<span class="tts-dock-label">Đang chuẩn bị</span>')
+      : collapsed
+        ? (ttsState === 'playing' ? '⏸' : '▶')
+        : (ttsState === 'playing'
+          ? '⏸<span class="tts-dock-label">Tạm dừng</span>'
+          : '▶<span class="tts-dock-label">Tiếp tục</span>');
+    dockPlayBtn.setAttribute('aria-label', preparing ? 'Đang chuẩn bị audio, bấm để dừng' : ttsState === 'playing' ? 'Tạm dừng nghe' : 'Tiếp tục nghe');
+    dockPlayBtn.setAttribute('aria-busy', preparing ? 'true' : 'false');
   }
 }
 function toggleTtsDockCollapsed() {
@@ -7193,6 +7365,17 @@ function updateTtsButtons() {
   if (typeof syncReaderMiniIndicators === 'function') syncReaderMiniIndicators();
 }
 
+// The dock/tab must not claim "Đang đọc / Tạm dừng" while the chapter
+// audio is still being fetched/merged or buffered with no sound yet:
+// preparing shows "⏳ Đang chuẩn bị" and only real playback (audio
+// 'playing' / play() resolved / utterance onstart) clears it.
+function setTtsPreparing(on) {
+  const next = Boolean(on);
+  if (ttsPreparing === next) return;
+  ttsPreparing = next;
+  updateTtsButtons();
+}
+
 function clearTtsHighlight() {
   document.querySelectorAll('#reader-content .tts-reading').forEach((el) => el.classList.remove('tts-reading'));
 }
@@ -7214,8 +7397,14 @@ function ensureParagraphVisibleOnReaderPage(el) {
   }
 }
 
-// --- TTS FOLLOW MODE: pause auto-scroll when the reader scrolls away to preview ---
-let ttsFollowReading = true;
+// --- TTS FOLLOW MODE: opt-in only, OFF by default ---
+// The page must never yank itself back to the spoken paragraph while the
+// reader is scrolling manually: highlight always tracks the paragraph,
+// but auto-scroll happens only when the reader turned on "Cuộn theo đoạn
+// đang nghe" (saved in TTS prefs) and has not scrolled away since. The
+// "Về đoạn đang nghe" dock button jumps back once, on demand.
+let ttsFollowPref = false;
+let ttsFollowReading = false;
 let ttsProgrammaticScrollUntil = 0;
 let ttsProgrammaticTargetY = null;
 let ttsFollowScrollRaf = 0;
@@ -7247,6 +7436,24 @@ function setTtsFollowReading(on) {
   ttsFollowReading = Boolean(on);
   syncTtsFollowButton();
 }
+function onTtsFollowToggle(el) {
+  ttsFollowPref = Boolean(el && el.checked);
+  saveTtsPrefs({ followScroll: ttsFollowPref });
+  setTtsFollowReading(ttsFollowPref);
+  if (ttsFollowPref && (ttsState === 'playing' || ttsState === 'paused')) {
+    const current = currentTtsParagraphEl();
+    if (current) {
+      ensureParagraphVisibleOnReaderPage(current);
+      scrollWindowToTtsParagraph(current, true);
+    }
+  }
+}
+(function initTtsFollowPref() {
+  try { ttsFollowPref = getTtsPrefs().followScroll === true; } catch(e) { ttsFollowPref = false; }
+  ttsFollowReading = ttsFollowPref;
+  const box = document.getElementById('tts-follow-scroll');
+  if (box) box.checked = ttsFollowPref;
+})();
 function scrollWindowToTtsParagraph(el, placeAtReadingLine) {
   const rect = el.getBoundingClientRect();
   let delta = 0;
@@ -7264,11 +7471,13 @@ function scrollWindowToTtsParagraph(el, placeAtReadingLine) {
   window.scrollBy({ top: delta, behavior: reduced ? 'auto' : 'smooth' });
 }
 function returnToTtsReading() {
-  setTtsFollowReading(true);
+  // One-time jump only: it does not turn follow-scroll on, so later
+  // paragraphs never drag the page away from manual scrolling again.
   const el = currentTtsParagraphEl();
   if (!el) return;
   ensureParagraphVisibleOnReaderPage(el);
   scrollWindowToTtsParagraph(el, true);
+  syncTtsFollowButton();
 }
 function evaluateTtsFollowOnUserScroll() {
   if (ttsState !== 'playing' && ttsState !== 'paused') return;
@@ -7277,8 +7486,10 @@ function evaluateTtsFollowOnUserScroll() {
   const dist = ttsParagraphOutsideDistance(el);
   const threshold = Math.min(180, window.innerHeight * 0.25);
   if (ttsFollowReading && dist > threshold) {
+    // Manual scroll away pauses following even when the option is on;
+    // the saved preference itself stays untouched.
     setTtsFollowReading(false);
-  } else if (!ttsFollowReading && dist === 0) {
+  } else if (!ttsFollowReading && ttsFollowPref && dist === 0) {
     setTtsFollowReading(true);
   }
 }
@@ -7393,12 +7604,17 @@ function evaluateTtsFollowOnUserScroll() {
 
 function highlightParagraph(el) {
   clearTtsHighlight();
+  // Segment 1 is the chapter title (no paragraph element): highlight the
+  // first paragraph instead of nothing, so playback visibly starts at
+  // đoạn 1. Highlighting never scrolls by itself.
+  if (!el) el = document.querySelector('#reader-content .reader-paragraph');
   if (!el) return;
   el.classList.add('tts-reading');
   if (!ttsFollowReading) {
-    // Reader scrolled away to preview: keep the page still. If playback
-    // catches up to what they are looking at, resume following quietly.
-    if (ttsParagraphOutsideDistance(el) === 0) setTtsFollowReading(true);
+    // Follow off (default) or reader scrolled away: keep the page
+    // exactly where the reader put it. Only an opted-in follow resumes
+    // when playback catches up to what they are looking at.
+    if (ttsFollowPref && ttsParagraphOutsideDistance(el) === 0) setTtsFollowReading(true);
     else syncTtsFollowButton();
     return;
   }
@@ -7532,13 +7748,16 @@ function resumeAutoplayPromptTts() {
   if (audio && ttsContinuous && ttsContinuous.chapterNumber === CHAPTER_META.chapterNumber && audio.getAttribute('src')) {
     if (ttsQueue.length === 0) ttsQueue = buildTtsQueue();
     ttsState = 'playing';
+    setTtsPreparing(true);
     updateTtsButtons();
     audio.playbackRate = getTtsRate();
     audio.play().then(() => {
+      setTtsPreparing(false);
       syncTtsFromContinuousTime();
       updateMediaSession();
     }).catch(() => {
       ttsState = 'paused';
+      setTtsPreparing(false);
       updateTtsButtons();
       showAutoplayPromptBanner();
     });
@@ -7548,6 +7767,7 @@ function resumeAutoplayPromptTts() {
   if (ttsQueue.length === 0) return;
   ttsState = 'playing';
   ttsRunId++;
+  setTtsPreparing(true);
   updateTtsButtons();
   playTtsStep(ttsRunId);
 }
@@ -7567,6 +7787,7 @@ function resumeAutoplayPromptTts() {
 })();
 
 function stopCurrentPlaybackOnly() {
+  if (typeof setTtsPreparing === 'function') setTtsPreparing(false);
   ttsRunId++;
   ttsContinuous = null;
   ttsContinuousPreparing = false;
@@ -7596,7 +7817,7 @@ function stopTTS() {
   ttsState = 'idle';
   ttsIndex = 0;
   ttsQueue = [];
-  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(ttsFollowPref);
   clearTtsHighlight();
   updateTtsButtons();
 }
@@ -7673,9 +7894,11 @@ function adoptNextChapterAudio(nextNum, nextHref) {
   audio.load();
   audio.playbackRate = getTtsRate();
   omniSetElementVolume('tts-audio', getTtsVol());
+  setTtsPreparing(true);
   const playPromise = audio.play();
   if (playPromise && playPromise.catch) {
     playPromise.then(() => {
+      setTtsPreparing(false);
       hideAutoplayPromptBanner();
       updateMediaSession();
       updateMediaSessionPosition();
@@ -7685,6 +7908,7 @@ function adoptNextChapterAudio(nextNum, nextHref) {
       // prominent one-tap prompt naming the new chapter.
       ttsNextPlayBlocked = true;
       ttsState = 'paused';
+      setTtsPreparing(false);
       updateTtsButtons();
       showAutoplayPromptBanner(nextNum);
       setTtsStatus('Chương ' + nextNum + ' đã sẵn sàng. Bấm để nghe tiếp chương ' + nextNum + '.');
@@ -7712,6 +7936,7 @@ async function handleTtsChapterFinished() {
       // or not started yet: wait for it on the same element instead of
       // navigating first and losing the right to play.
       const runId = ttsRunId;
+      setTtsPreparing(true);
       setTtsStatus('⏳ Đang chuẩn bị audio chương ' + nextNum + ' để nghe tiếp…');
       const pending = prepareNextChapterTts(nextNum);
       if (pending) await pending;
@@ -7721,6 +7946,7 @@ async function handleTtsChapterFinished() {
         // Gated next chapter: stop at the gate with a clear notice and a
         // button into the gate page, never silent.
         ttsState = 'paused';
+        setTtsPreparing(false);
         updateTtsButtons();
         showAutoplayPromptBanner(nextNum, nextHref);
         setTtsStatus('🔒 Chương ' + nextNum + ' đang trong thời gian đọc sớm VIP / khóa xu. Mở chương để xem lựa chọn mở khóa.');
@@ -7818,6 +8044,11 @@ function syncTtsFromContinuousTime() {
       updateTtsSegmentBadges();
       saveListeningPosition();
     }
+  } else if (ttsState === 'playing' && !document.querySelector('#reader-content .tts-reading')) {
+    // Self-heal: audio is playing but nothing is highlighted (e.g. the
+    // title segment, or a highlight cleared by a chapter swap).
+    const item = ttsQueue[ttsIndex];
+    if (item) highlightParagraph(item.el);
   }
   updateMediaSessionPosition();
   // Keep the next chapter prepared (also started at listen time); retry
@@ -7859,12 +8090,26 @@ function bindContinuousHandlers(audio, runId) {
   };
   audio.ontimeupdate = syncTtsFromContinuousTime;
   audio.onplay = () => { updateMediaSession(); updateMediaSessionPosition(); };
+  audio.onplaying = () => {
+    if (ttsState !== 'playing') return;
+    // Sound is really coming out now: leave the preparing state and make
+    // sure the spoken paragraph is highlighted (segment 1 included).
+    setTtsPreparing(false);
+    const item = ttsQueue[ttsIndex];
+    if (item) highlightParagraph(item.el);
+    updateMediaSession();
+    updateMediaSessionPosition();
+  };
+  audio.onwaiting = () => {
+    if (ttsState === 'playing') setTtsPreparing(true);
+  };
   audio.onpause = () => { updateMediaSession(); };
 }
 async function startContinuousTts(runId, fromAutoplayQuery) {
   const audio = document.getElementById('tts-audio');
   if (!audio) { playTtsStepChunk(runId, fromAutoplayQuery); return; }
   ttsContinuousPreparing = true;
+  setTtsPreparing(true);
   // Prepare the next chapter in parallel from the very start so 'ended'
   // can swap + play synchronously even after a seek straight to the end.
   prepareNextChapterTts(CHAPTER_META.chapterNumber + 1);
@@ -7903,6 +8148,7 @@ async function startContinuousTts(runId, fromAutoplayQuery) {
     audio.playbackRate = getTtsRate();
     omniSetElementVolume('tts-audio', getTtsVol());
     audio.play().then(() => {
+      setTtsPreparing(false);
       hideAutoplayPromptBanner();
       const item = ttsQueue[ttsIndex];
       if (item) highlightParagraph(item.el);
@@ -7915,6 +8161,7 @@ async function startContinuousTts(runId, fromAutoplayQuery) {
       if (runId !== ttsRunId) return;
       if (err && (err.name === 'NotAllowedError' || String(err).indexOf('NotAllowed') !== -1)) {
         ttsState = 'paused';
+        setTtsPreparing(false);
         updateTtsButtons();
         showAutoplayPromptBanner();
         return;
@@ -7950,6 +8197,7 @@ function preloadNextTtsChunk(nextIdx) {
 function playTtsStep(runId, fromAutoplayQuery) {
   if (runId !== ttsRunId || ttsState !== 'playing') return;
   if (ttsIndex >= ttsQueue.length) { handleTtsChapterFinished(); return; }
+  setTtsPreparing(true);
   if (getTtsVoiceMode() === 'online-vi') { startContinuousTts(runId, fromAutoplayQuery); return; }
   playTtsStepChunk(runId, fromAutoplayQuery);
 }
@@ -7960,10 +8208,17 @@ function playTtsStepChunk(runId, fromAutoplayQuery) {
     return;
   }
   const item = ttsQueue[ttsIndex];
+  setTtsPreparing(true);
   highlightParagraph(item.el);
   updateTtsSegmentBadges();
   saveListeningPosition();
-  setTtsStatus('Đang đọc đoạn ' + (item.displaySeg || 1) + '/' + (ttsTotalSegs || item.displaySeg || 1) + (getTtsVoiceMode() === 'online-vi' ? ' · cao độ chỉ áp dụng cho giọng hệ thống.' : '.'));
+  const segLabel = (item.displaySeg || 1) + '/' + (ttsTotalSegs || item.displaySeg || 1);
+  const markChunkStarted = () => {
+    if (runId !== ttsRunId || ttsState !== 'playing') return;
+    setTtsPreparing(false);
+    setTtsStatus('Đang đọc đoạn ' + segLabel + (getTtsVoiceMode() === 'online-vi' ? ' · cao độ chỉ áp dụng cho giọng hệ thống.' : '.'));
+  };
+  setTtsStatus('⏳ Đang chuẩn bị đoạn ' + segLabel + '…');
   const mode = getTtsVoiceMode();
   const rate = getTtsRate();
   const vol = getTtsVol();
@@ -7982,39 +8237,45 @@ function playTtsStepChunk(runId, fromAutoplayQuery) {
     };
     audio.onerror = () => {
       if (runId !== ttsRunId || ttsState !== 'playing') return;
+      refreshTtsSysVoices();
       if (ttsSysVoices.length > 0) {
-        speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId);
+        speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId, markChunkStarted);
       } else {
         ttsIndex++;
         playTtsStepChunk(runId, false);
       }
     };
     audio.play().then(() => {
+      markChunkStarted();
       hideAutoplayPromptBanner();
     }).catch((err) => {
       if (runId !== ttsRunId) return;
       if (err && (err.name === 'NotAllowedError' || String(err).indexOf('NotAllowed') !== -1)) {
         ttsState = 'paused';
+        setTtsPreparing(false);
         updateTtsButtons();
         showAutoplayPromptBanner();
         return;
       }
+      refreshTtsSysVoices();
       if (ttsSysVoices.length > 0) {
-        speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId);
+        speakWithSystemVoice(item.text, ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || ttsSysVoices[0], rate, vol, runId, markChunkStarted);
       } else {
         stopTTS();
       }
     });
   } else {
+    refreshTtsSysVoices();
     const voice = findTtsVoice(mode) || ttsSysVoices.find((v) => classifyTtsVoice(v).vietnamese) || null;
     if (!voice) {
-      setTtsStatus('Không tìm thấy giọng hệ thống đã chọn; chuyển sang giọng trực tuyến.');
+      setTtsStatus('Giọng hệ thống chưa nạp được; chuyển sang giọng Việt trực tuyến.');
+      populateTtsVoices();
       const sel = document.getElementById('tts-voice');
       if (sel) sel.value = 'online-vi';
       playTtsStep(runId, false);
       return;
     }
-    speakWithSystemVoice(item.text, voice, rate, vol, runId);
+    speakWithSystemVoice(item.text, voice, rate, vol, runId, markChunkStarted);
   }
 }
 
@@ -8038,12 +8299,13 @@ function stepTtsParagraph(delta) {
       ttsLastTimingIdx = tIdx;
       audio.currentTime = ttsContinuous.timings[tIdx].start;
       ttsState = 'playing';
-      if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+      if (typeof setTtsFollowReading === 'function') setTtsFollowReading(ttsFollowPref);
       const item = ttsQueue[ttsIndex];
       if (item) highlightParagraph(item.el);
       updateTtsSegmentBadges();
       saveListeningPosition();
-      audio.play().catch(() => {});
+      setTtsPreparing(true);
+      audio.play().then(() => setTtsPreparing(false)).catch(() => setTtsPreparing(false));
       updateTtsButtons();
       return;
     }
@@ -8051,7 +8313,7 @@ function stepTtsParagraph(delta) {
   stopCurrentPlaybackOnly();
   ttsIndex = nextQueueIdx;
   ttsState = 'playing';
-  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(ttsFollowPref);
   updateTtsButtons();
   playTtsStep(ttsRunId, false);
 }
@@ -8076,11 +8338,12 @@ function playTtsFromParagraphEl(pEl) {
       ttsLastTimingIdx = tIdx2;
       audio2.currentTime = ttsContinuous.timings[tIdx2].start;
       ttsState = 'playing';
-      if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+      if (typeof setTtsFollowReading === 'function') setTtsFollowReading(ttsFollowPref);
       highlightParagraph(pEl);
       updateTtsSegmentBadges();
       saveListeningPosition();
-      audio2.play().catch(() => {});
+      setTtsPreparing(true);
+      audio2.play().then(() => setTtsPreparing(false)).catch(() => setTtsPreparing(false));
       updateTtsButtons();
       return;
     }
@@ -8088,7 +8351,7 @@ function playTtsFromParagraphEl(pEl) {
   stopCurrentPlaybackOnly();
   ttsIndex = targetIdx;
   ttsState = 'playing';
-  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(ttsFollowPref);
   updateTtsButtons();
   playTtsStep(ttsRunId, false);
 }
@@ -8144,7 +8407,7 @@ updateMediaSession();
 
 let ttsActiveUtterance = null;
 const ttsIsAndroid = /\bAndroid\b/i.test(navigator.userAgent || '');
-function speakWithSystemVoice(text, voice, rate, vol, runId) {
+function speakWithSystemVoice(text, voice, rate, vol, runId, onStarted) {
   if (!('speechSynthesis' in window)) {
     setTtsStatus('Trình duyệt không hỗ trợ giọng hệ thống. Hãy chọn giọng Việt trực tuyến.');
     stopTTS();
@@ -8158,6 +8421,11 @@ function speakWithSystemVoice(text, voice, rate, vol, runId) {
   utter.rate = rate;
   utter.volume = vol;
   utter.pitch = getTtsPitch();
+  utter.onstart = () => {
+    if (runId !== ttsRunId || ttsState !== 'playing') return;
+    if (typeof onStarted === 'function') onStarted();
+    else setTtsPreparing(false);
+  };
   utter.onend = () => {
     if (ttsActiveUtterance === utter) ttsActiveUtterance = null;
     if (runId !== ttsRunId || ttsState !== 'playing') return;
@@ -8181,6 +8449,7 @@ function toggleTTS() {
   if (ttsState === 'playing') {
     saveListeningPosition();
     ttsState = 'paused';
+    setTtsPreparing(false);
     if (mode === 'online-vi' && audio) {
       audio.pause();
     } else if ('speechSynthesis' in window) {
@@ -8197,13 +8466,15 @@ function toggleTTS() {
   }
   if (ttsState === 'paused') {
     ttsState = 'playing';
+    setTtsPreparing(true);
     updateTtsButtons();
     if (mode === 'online-vi' && audio && audio.src) {
       audio.playbackRate = getTtsRate();
       omniSetElementVolume('tts-audio', getTtsVol());
-      audio.play().catch(() => playTtsStep(ttsRunId, false));
+      audio.play().then(() => setTtsPreparing(false)).catch(() => playTtsStep(ttsRunId, false));
     } else if (!ttsIsAndroid && 'speechSynthesis' in window && window.speechSynthesis.paused) {
       window.speechSynthesis.resume();
+      setTtsPreparing(false);
     } else {
       playTtsStep(ttsRunId, false);
     }
@@ -8221,8 +8492,9 @@ function toggleTTS() {
   }
   if (ttsIndex < 0 || ttsIndex >= ttsQueue.length) ttsIndex = 0;
   ttsState = 'playing';
-  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(true);
+  if (typeof setTtsFollowReading === 'function') setTtsFollowReading(ttsFollowPref);
   ttsRunId++;
+  setTtsPreparing(true);
   updateTtsButtons();
   playTtsStep(ttsRunId, false);
 }
@@ -8238,7 +8510,13 @@ function onTtsPrefChange(voiceChanged) {
   const volLbl = document.getElementById('tts-vol-label');
   if (volLbl) volLbl.textContent = volPct + '%';
   if (getTtsVoiceMode() !== 'online-vi') {
-    setTtsStatus('⚠ Giọng hệ thống không nghe nền được khi tắt màn hình (iPhone & Android đều đóng băng). Chọn Giọng Việt trực tuyến để tắt màn hình vẫn nghe tiếp.');
+    refreshTtsSysVoices();
+    if (!findTtsVoice(getTtsVoiceMode())) {
+      populateTtsVoices();
+      setTtsStatus('Giọng hệ thống chưa nạp được; đang chờ trình duyệt cung cấp danh sách giọng. Giọng Việt trực tuyến vẫn dùng được ngay.');
+    } else {
+      setTtsStatus('⚠ Giọng hệ thống không nghe nền được khi tắt màn hình (iPhone & Android đều đóng băng). Chọn Giọng Việt trực tuyến để tắt màn hình vẫn nghe tiếp.');
+    }
   } else if (omniIsIOSWebKit) {
     setTtsStatus('🌙 Giọng Việt trực tuyến nghe nền khi tắt màn hình; âm lượng theo nút cứng của iPhone.');
   }
@@ -8680,9 +8958,13 @@ export const AuthPage: FC<{
         <section class="auth-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
             <div>
-              <h2 style="margin:0;font-size:1.38rem;">Chào mừng đạo hữu</h2>
+              <h2 style="margin:0;font-size:1.38rem;">
+                {user ? 'Bạn đã đăng nhập' : 'Chào mừng đạo hữu'}
+              </h2>
               <div class="muted" style="font-size:0.83rem;margin-top:2px;">
-                Đăng nhập hoặc tạo tài khoản mới chỉ trong vài giây
+                {user
+                  ? 'Phiên đăng nhập của bạn vẫn đang hoạt động trên thiết bị này.'
+                  : 'Đăng nhập hoặc tạo tài khoản mới chỉ trong vài giây'}
               </div>
             </div>
             <BrandMark size={40} idPrefix="auth" />
@@ -8703,8 +8985,11 @@ export const AuthPage: FC<{
                   <a href={isAdminRole(user.role) ? '/admin' : '/'} class="btn btn-primary btn-sm">
                     {isAdminRole(user.role) ? '🛡 Vào Quản Trị' : '🏠 Về Trang Chủ'}
                   </a>
+                  <a href="/profile" class="btn btn-sm">👤 Tài khoản của tôi</a>
+                  <a href="/library" class="btn btn-sm">🔖 Tủ sách</a>
+                  <a href="/settings" class="btn btn-sm">⚙ Cài đặt</a>
                   <form action="/api/auth/logout" method="post" style="margin:0;">
-                    <button type="submit" class="btn btn-sm">Đổi tài khoản</button>
+                    <button type="submit" class="btn btn-sm">Đăng xuất</button>
                   </form>
                 </div>
               </div>
@@ -8723,7 +9008,10 @@ export const AuthPage: FC<{
             </div>
           )}
 
-          {clerkActive && clerkConfig && (
+          {/* Already signed in (server session): show the account state
+              above instead of a login/register form. Signing out first
+              is the way to switch accounts. */}
+          {!user && clerkActive && clerkConfig && (
             <div id="auth-pane-clerk" class="clerk-host-wrap">
               <div class="oauth-stack" role="group" aria-label="Đăng nhập nhanh bằng mạng xã hội">
                 {googleEnabled ? (
@@ -9236,7 +9524,7 @@ export const AuthPage: FC<{
             </div>
           )}
 
-          {(showLegacy || !clerkActive) && (
+          {!user && (showLegacy || !clerkActive) && (
             <div id="auth-pane-native">
               {!clerkActive && googleEnabled && (
                 <div style="margin-bottom:16px;">

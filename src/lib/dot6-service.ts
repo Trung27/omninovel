@@ -369,6 +369,24 @@ export async function buildSitemapSegment(env: Env, kind: string, page: number):
   return null;
 }
 
+// Static slug aliases for stories whose slug no longer matches the
+// (renamed) title. The published slug itself is NOT changed, so every
+// existing link keeps working; the correctly-spelled slug is only added
+// as an extra entry point that 301s to the canonical one. An alias is
+// honoured only when it is not itself a real story slug and the target
+// story still exists (checked in resolveStorySlugRedirect), so adding
+// an entry here can never shadow or break a real story.
+export const STATIC_STORY_SLUG_ALIASES: Record<string, string> = {
+  // Title was Vietnamized "Huyền Vũ" -> "Trấn Vũ" after publishing;
+  // canonical slug keeps the old spelling.
+  'cua-tran-vu-ngu-gat-be-ha-doi-tao-phan': 'cua-huyen-vu-ngu-gat-be-ha-doi-tao-phan',
+};
+
+export function staticStorySlugAlias(slug: string): string | null {
+  const target = STATIC_STORY_SLUG_ALIASES[slug];
+  return target && target !== slug ? target : null;
+}
+
 export async function resolveStorySlugRedirect(db: D1Database, slug: string): Promise<string | null> {
   await ensureDot6Schema(db);
   const current = await db.prepare('SELECT slug FROM stories WHERE slug = ? LIMIT 1').bind(slug).first<{ slug: string }>().catch(() => null);
@@ -376,7 +394,11 @@ export async function resolveStorySlugRedirect(db: D1Database, slug: string): Pr
   const row = await db.prepare(
     `SELECT s.slug FROM story_slug_history h JOIN stories s ON s.id = h.story_id WHERE h.old_slug = ? LIMIT 1`
   ).bind(slug).first<{ slug: string }>().catch(() => null);
-  return row?.slug && row.slug !== slug ? row.slug : null;
+  if (row?.slug && row.slug !== slug) return row.slug;
+  const aliasTarget = staticStorySlugAlias(slug);
+  if (!aliasTarget) return null;
+  const target = await db.prepare('SELECT slug FROM stories WHERE slug = ? LIMIT 1').bind(aliasTarget).first<{ slug: string }>().catch(() => null);
+  return target?.slug || null;
 }
 
 export interface ChapterAccessContext {

@@ -109,6 +109,43 @@ const SearchIcon: FC<{ className?: string }> = ({ className = 'omni-search-icon'
   </svg>
 );
 
+// Official off-site channels. Single source of truth for the footer and
+// the /lien-he page so the two can never drift apart.
+export const OFFICIAL_SOCIAL_LINKS = [
+  {
+    label: 'Facebook',
+    detail: 'Thế Giới Mới OmniNovel',
+    href: 'https://www.facebook.com/thegioimoiomninovel',
+  },
+  {
+    label: 'TikTok',
+    detail: '@th.gii.mi.omninov',
+    href: 'https://www.tiktok.com/@th.gii.mi.omninov',
+  },
+  {
+    label: 'YouTube',
+    detail: '@thegioimoiomninovel',
+    href: 'https://www.youtube.com/@thegioimoiomninovel',
+  },
+] as const;
+
+export const SocialLinks: FC<{ showDetail?: boolean }> = ({ showDetail = false }) => (
+  <nav class="footer-social" aria-label="Kênh chính thức của Thế Giới Mới">
+    {OFFICIAL_SOCIAL_LINKS.map((link) => (
+      <a
+        href={link.href}
+        class="footer-social-link"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`${link.label} chính thức của Thế Giới Mới (${link.detail})`}
+      >
+        {link.label}
+        {showDetail ? <span class="footer-social-detail">{link.detail}</span> : null}
+      </a>
+    ))}
+  </nav>
+);
+
 interface LayoutProps {
   title: string;
   user: SessionUser | null;
@@ -1099,6 +1136,27 @@ form .grid-2, form .grid-3, form .grid-4 {
   box-shadow: 0 0 10px var(--glow);
 }
 .reader-shell { margin: 22px auto; max-width: var(--reader-width, 780px); position: relative; }
+/* Chapter / TOC navigation loading pill: chapter switches and TOC page
+   loads can take seconds on phones; never leave a tap looking dead. */
+.omni-nav-loading {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px)); z-index: 9998;
+  display: flex; align-items: center; gap: 10px; white-space: nowrap;
+  max-width: calc(100vw - 24px); padding: 10px 16px; border-radius: 999px;
+  border: 1px solid rgba(45,212,191,.55); background: rgba(5,10,24,.94);
+  color: #e8f6ff; font-size: 14px; font-weight: 600; line-height: 1.35;
+  box-shadow: 0 10px 32px rgba(0,0,0,.45); pointer-events: none;
+}
+.omni-nav-loading .omni-nav-spinner {
+  width: 18px; height: 18px; flex: 0 0 auto; border-radius: 50%;
+  border: 2px solid rgba(232,246,255,.25); border-top-color: #22d3ee;
+  animation: omni-nav-spin 0.8s linear infinite;
+}
+@keyframes omni-nav-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .omni-nav-loading .omni-nav-spinner { animation: none; }
+}
+a.omni-nav-link-loading { opacity: 0.55; pointer-events: none; }
 .reader-toolbar-slot {
   position: relative;
   margin-bottom: 16px;
@@ -3076,6 +3134,70 @@ body.omni-mobile-drawer-open .omni-install-pill { display: none !important; }
     min-width: 40px; min-height: 40px;
   }
 }
+
+/* ===== OFFICIAL SOCIAL LINKS (footer + /lien-he) ===== */
+.footer-social { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.footer-social-link {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 36px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); font-size: 0.82rem; font-weight: 600; white-space: nowrap;
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+.footer-social-link:hover { border-color: var(--accent); color: var(--accent); }
+.footer-social-detail { color: var(--muted); font-weight: 500; font-size: 0.78rem; }
+
+/* ===== COVER SKELETON (lazy-load placeholder, no layout shift) =====
+   Cover boxes already reserve their box (aspect-ratio 2/3 or fixed size),
+   but were transparent while the lazy image loaded, so cards showed an
+   empty hole. Paint a themed skeleton gradient behind/inside the box;
+   the loaded cover simply covers it. */
+.story-cover-wrap, .featured-cover-box {
+  background:
+    linear-gradient(115deg, transparent 30%, color-mix(in srgb, var(--accent) 14%, transparent) 50%, transparent 70%),
+    radial-gradient(circle at 25% 20%, var(--glow), transparent 60%),
+    linear-gradient(155deg, color-mix(in srgb, var(--accent) 26%, var(--bg-2)), var(--bg));
+  background-size: 220% 100%, auto, auto;
+  animation: omni-cover-skeleton 1.6s ease-in-out infinite;
+}
+img.story-cover {
+  aspect-ratio: 2 / 3;
+  background:
+    radial-gradient(circle at 25% 20%, var(--glow), transparent 60%),
+    linear-gradient(155deg, color-mix(in srgb, var(--accent) 26%, var(--bg-2)), var(--bg));
+}
+@keyframes omni-cover-skeleton {
+  0% { background-position: 130% 0, 0 0, 0 0; }
+  100% { background-position: -90% 0, 0 0, 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-cover-wrap, .featured-cover-box { animation: none; }
+}
+
+/* ===== STUDIO FIELD TRUNCATION FIXES =====
+   Labels were forced to one line with ellipsis, the SEO-description
+   textarea was squashed to a single 44px line, and 3-column meta grids
+   stayed 3-across on medium screens, slicing label/placeholder/select
+   text. Let labels wrap, textareas keep their rows, and columns widen. */
+.studio-meta-grid > div > label.muted,
+.card form .grid-2 > div > label.muted,
+.card form .grid-3 > div > label.muted,
+.filter-bar-grid label.muted,
+.browse-filter-grid label.muted {
+  white-space: normal; overflow: visible; text-overflow: clip;
+  overflow-wrap: break-word; line-height: 1.35;
+}
+.studio-meta-grid textarea { height: auto; min-height: 44px; }
+.card form textarea { min-height: 44px; resize: vertical; line-height: 1.55; }
+.card form textarea[rows="4"] { height: auto; min-height: 118px; }
+/* Taller line box so stacked Vietnamese diacritics are never clipped by
+   the fixed 44px field height; room on the right for the select chevron
+   so the chosen option is not hidden under it. */
+.card form .input:not(textarea), .card form select { line-height: 1.45; }
+.card form select { padding-right: 32px; }
+@media (min-width: 821px) and (max-width: 1100px) {
+  .card form .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
@@ -3387,6 +3509,10 @@ export const Layout: FC<PropsWithChildren<LayoutProps>> = ({
               <a href="/ban-quyen">Bản Quyền &amp; Gỡ Bỏ</a>
               <a href="/lien-he">Liên Hệ</a>
             </nav>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span>Kênh chính thức:</span>
+              <SocialLinks />
+            </div>
           </div>
         </footer>
 
@@ -3436,6 +3562,90 @@ function switchOmniTheme(theme) {
   var cur = document.documentElement.getAttribute('data-theme') || 'scifi';
   syncThemeButtons(cur);
 })();
+
+// --- CHAPTER/TOC NAV LOADING + START-TOP (begin) ---
+// Chapter switches (prev/next, reader TOC drawer, story-page TOC) and
+// story TOC pagination/sort are slow full or pack-backed navigations on
+// phones: show an honest loading pill from the tap until the new chapter
+// lands (reader instant-nav hides it; a full navigation unloads the page;
+// pageshow clears it for bfcache returns). Picking a chapter from a TOC
+// also marks "start at the top" so the reader does not auto-resume the
+// saved mid-chapter position — resume links (?resume=1), direct entry,
+// back/forward and the freshness auto-reload keep restoring position.
+(function initOmniChapterNavLoading() {
+  var hideTimer = 0;
+  function hide() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+    var el = document.getElementById('omni-nav-loading');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    var links = document.querySelectorAll ? document.querySelectorAll('a.omni-nav-link-loading') : [];
+    for (var i = 0; i < links.length; i++) {
+      links[i].classList.remove('omni-nav-link-loading');
+      links[i].removeAttribute('aria-busy');
+    }
+  }
+  function show(label) {
+    if (!document.body || !document.createElement) return;
+    hide();
+    var el = document.createElement('div');
+    el.id = 'omni-nav-loading';
+    el.className = 'omni-nav-loading';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    var spinner = document.createElement('span');
+    spinner.className = 'omni-nav-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    var text = document.createElement('span');
+    text.textContent = label || 'Đang tải chương…';
+    el.appendChild(spinner);
+    el.appendChild(text);
+    document.body.appendChild(el);
+    // Safety net: a navigation that never lands must not spin forever.
+    hideTimer = setTimeout(hide, 20000);
+  }
+  window.omniChapterNavLoading = function(on, label) {
+    if (on) show(label);
+    else hide();
+  };
+  window.omniMarkReaderStartTop = function(path) {
+    try {
+      sessionStorage.setItem('omni_reader_start_top', JSON.stringify({
+        path: path || window.location.pathname,
+        at: Date.now()
+      }));
+    } catch (e) {}
+  };
+  document.addEventListener('click', function(event) {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var target = event.target;
+    var link = target && target.closest ? target.closest('a') : null;
+    if (!link || !link.getAttribute) return;
+    if (link.getAttribute('target') === '_blank') return;
+    var href = link.getAttribute('href') || '';
+    if (!href || href.charAt(0) === '#') return;
+    var url;
+    try { url = new URL(href, window.location.href); } catch (e) { return; }
+    if (url.origin !== window.location.origin) return;
+    var isTocChapter = Boolean(link.closest && (
+      link.closest('a.toc-link') ||
+      link.closest('#rtoc-list a.toc-drawer-item') ||
+      (link.closest('#toc-grid') && /\\/chapter\\/\\d+/.test(url.pathname))
+    ));
+    var isChapterNav = Boolean(link.closest && link.closest('a.js-chapter-nav'));
+    var isTocPage = Boolean(link.closest && link.closest('#story-toc')) &&
+      url.searchParams.get('tab') === 'toc' && !link.hasAttribute('data-story-tab');
+    if (!isTocChapter && !isChapterNav && !isTocPage) return;
+    // "Đọc tiếp" resume entry keeps the saved reading position.
+    if (url.searchParams.get('resume') === '1') return;
+    if (isTocChapter) window.omniMarkReaderStartTop(url.pathname);
+    show(isTocPage && !isTocChapter ? 'Đang tải mục lục…' : 'Đang tải chương…');
+    if (link.classList) link.classList.add('omni-nav-link-loading');
+    link.setAttribute('aria-busy', 'true');
+  });
+  window.addEventListener('pageshow', hide);
+})();
+// --- CHAPTER/TOC NAV LOADING + START-TOP (end) ---
 
 // Mobile menu drawer: toggling also flags the body so CSS can hide the
 // floating chat pill and lock background scroll; Esc closes it. On iOS

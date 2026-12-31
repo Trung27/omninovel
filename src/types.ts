@@ -137,6 +137,8 @@ export interface StoryRow {
   author_username?: string;
   category_name?: string;
   category_slug?: string;
+  /** Secondary categories as `slug:name|slug:name` (browse listings only). */
+  secondary_categories?: string;
 }
 
 export interface ChapterRow {

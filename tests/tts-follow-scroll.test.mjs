@@ -14,15 +14,32 @@ test('TTS highlight no longer force-centers every paragraph', () => {
   assert.match(pages, /rect\.bottom - \(window\.innerHeight - 105\)/);
 });
 
-test('user scrolling away pauses TTS follow and shows return button', () => {
-  assert.match(pages, /id="tts-follow-btn"[^>]*onclick="returnToTtsReading\(\)"/);
-  assert.match(pages, /Về dòng đang đọc/);
-  assert.match(pages, /if \(ttsFollowReading && dist > threshold\) \{\s*setTtsFollowReading\(false\)/);
-  assert.match(pages, /else if \(!ttsFollowReading && dist === 0\) \{\s*setTtsFollowReading\(true\)/);
+test('follow-scroll is opt-in, off by default, and the choice is saved', () => {
+  // Owner: auto-scrolling back to the spoken paragraph while manually
+  // scrolling is annoying — highlight tracks, page stays put unless the
+  // reader turned "Cuộn theo đoạn đang nghe" on.
+  assert.match(pages, /let ttsFollowPref = false;\s*let ttsFollowReading = false;/);
+  assert.match(pages, /id="tts-follow-scroll" type="checkbox" onchange="onTtsFollowToggle\(this\)"/);
+  assert.match(pages, /Cuộn theo đoạn đang nghe/);
+  assert.match(pages, /saveTtsPrefs\(\{ followScroll: ttsFollowPref \}\)/);
+  assert.match(pages, /ttsFollowPref = getTtsPrefs\(\)\.followScroll === true/);
+  // Starting/stepping playback never forces follow back on.
+  assert.doesNotMatch(pages, /setTtsFollowReading\(true\);\s*\n\s*(ttsRunId\+\+|updateTtsButtons\(\);)/);
 });
 
-test('highlight keeps page still while follow is paused, resumes on catch-up', () => {
-  assert.match(pages, /if \(!ttsFollowReading\) \{[\s\S]*?if \(ttsParagraphOutsideDistance\(el\) === 0\) setTtsFollowReading\(true\)/);
+test('return button jumps once without enabling follow; manual scroll pauses opted-in follow', () => {
+  assert.match(pages, /id="tts-follow-btn"[^>]*onclick="returnToTtsReading\(\)"/);
+  assert.match(pages, /Về đoạn đang nghe/);
+  const ret = pages.slice(pages.indexOf('function returnToTtsReading()'), pages.indexOf('function evaluateTtsFollowOnUserScroll()'));
+  assert.doesNotMatch(ret, /setTtsFollowReading\(true\)/);
+  assert.match(ret, /scrollWindowToTtsParagraph\(el, true\)/);
+  assert.match(pages, /if \(ttsFollowReading && dist > threshold\) \{[\s\S]{0,200}?setTtsFollowReading\(false\)/);
+  // Catch-up resumes following only for readers who opted in.
+  assert.match(pages, /else if \(!ttsFollowReading && ttsFollowPref && dist === 0\) \{\s*setTtsFollowReading\(true\)/);
+});
+
+test('highlight keeps page still while follow is off, resumes on catch-up only if opted in', () => {
+  assert.match(pages, /if \(!ttsFollowReading\) \{[\s\S]*?if \(ttsFollowPref && ttsParagraphOutsideDistance\(el\) === 0\) setTtsFollowReading\(true\)/);
 });
 
 test('programmatic scroll is distinguished from manual scroll', () => {

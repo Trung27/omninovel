@@ -11,7 +11,9 @@ test('all single-line studio fields share one 44px height and equal columns', ()
   assert.match(layout, /\.card form \.input:not\(textarea\), \.card form select \{ height: 44px; min-height: 44px; \}/);
   assert.match(layout, /\.card form \.grid-2 \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
   assert.match(layout, /\.card form \.grid-3 \{ grid-template-columns: repeat\(3, minmax\(0, 1fr\)\); \}/);
-  assert.match(layout, /\.studio-meta-grid textarea \{ height: 44px;/);
+  // Textareas keep their rows (min-height only): a fixed 44px height
+  // squashed the 2-row SEO description to one visible line.
+  assert.match(layout, /\.studio-meta-grid textarea \{ height: auto; min-height: 44px; \}/);
   assert.match(layout, /\.cat-chip-grid \{ max-height: 148px; overflow-y: auto; \}/);
 });
 

@@ -20,6 +20,7 @@ import {
   type WordFilterRow,
 } from './lib/advanced-service';
 import {
+  SECONDARY_CATEGORIES_SQL,
   browseStories,
   browseStoriesPaginated,
   ensurePerformanceIndexesOnce,
@@ -403,16 +404,9 @@ app.notFound((c) => {
   if (c.req.path.startsWith('/api/')) {
     return c.json({ error: 'Không tìm thấy tài nguyên.' }, 404);
   }
-  return c.html(
-    '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8" />' +
-      '<meta name="viewport" content="width=device-width, initial-scale=1" />' +
-      '<meta name="robots" content="noindex" /><title>Không tìm thấy trang — Thế Giới Mới</title></head>' +
-      '<body style="font-family:system-ui,sans-serif;background:#071014;color:#e8eef2;display:grid;place-items:center;min-height:100dvh;margin:0;padding:24px;text-align:center;">' +
-      '<main><h1 style="font-size:2rem;margin:0 0 12px;">Không tìm thấy trang</h1>' +
-      '<p style="opacity:.8;">Trang bạn tìm có thể đã bị xóa, đổi địa chỉ hoặc tạm ẩn.</p>' +
-      '<p><a href="/" style="color:#e5b869;">Về trang chủ</a> · <a href="/browse" style="color:#e5b869;">Kho truyện</a> · <a href="/ranking" style="color:#e5b869;">Xếp hạng</a></p></main></body></html>',
-    404
-  );
+  // Full site layout (header/footer/nav) like every other page, instead
+  // of a bare standalone document that strands the reader.
+  return c.html(<NotFoundPage user={c.get('user') || null} />, 404);
 });
 
 // Global Server Exception Handler -> Non-blocking Sentry + D1 Error Logs
@@ -1035,9 +1029,13 @@ app.get('/browse', async (c) => {
   const parsedMax = rawMaxCh && rawMaxCh.trim() !== '' ? Math.max(0, Math.floor(Number(rawMaxCh))) : null;
   const minChapters = parsedMin !== null && Number.isFinite(parsedMin) ? parsedMin : null;
   const maxChapters = parsedMax !== null && Number.isFinite(parsedMax) ? parsedMax : null;
-  const rawSort = c.req.query('sort') || 'updated';
+  const searchQuery = c.req.query('q') || c.req.query('keyword');
+  // A keyword search with no explicit sort ranks by relevance (exact title
+  // first), not by recency; browsing without a keyword stays 'updated'.
+  const rawSort = c.req.query('sort') || (searchQuery && searchQuery.trim() ? 'relevance' : 'updated');
   const sort = (
     [
+      'relevance',
       'updated',
       'views',
       'nominations',
@@ -1051,6 +1049,7 @@ app.get('/browse', async (c) => {
       ? rawSort
       : 'updated'
   ) as
+    | 'relevance'
     | 'updated'
     | 'views'
     | 'nominations'
@@ -1062,7 +1061,7 @@ app.get('/browse', async (c) => {
     | 'newest';
 
   const filters = {
-    q: c.req.query('q') || c.req.query('keyword'),
+    q: searchQuery,
     category: c.req.query('category'),
     tag: c.req.query('tag'),
     rating: c.req.query('rating'),
@@ -1101,8 +1100,10 @@ app.get('/browse', async (c) => {
   ]);
 
   const keywordStories = browseResult.stories;
-  let stories = keywordStories;
-  const semanticOnlyIds = new Set<string>();
+  // Semantic "cùng chủ đề" matches are suggestions only: they must not join
+  // the result list or inflate its total, otherwise a nonsense keyword
+  // still reports "N kết quả" with no empty state.
+  let semanticStories: StoryRow[] = [];
 
   if (browseResult.page === 1 && semanticMatches.length > 0) {
     const existingIds = new Set(keywordStories.map((s) => s.id));
@@ -1132,7 +1133,8 @@ app.get('/browse', async (c) => {
                 COALESCE(p.name, u.display_name) AS author_name,
                 u.username AS author_username,
                 c.name AS category_name,
-                c.slug AS category_slug
+                c.slug AS category_slug,
+                ${SECONDARY_CATEGORIES_SQL}
          FROM stories s
          JOIN users u ON u.id = s.author_id
          LEFT JOIN pseuds p ON p.id = s.pseud_id
@@ -1146,30 +1148,27 @@ app.get('/browse', async (c) => {
       const orderedSemStories: StoryRow[] = [];
       for (const id of missingIds) {
         const found = semMap.get(id);
-        if (found) {
-          semanticOnlyIds.add(id);
-          orderedSemStories.push(found);
-        }
+        if (found) orderedSemStories.push(found);
       }
-      stories = [...keywordStories, ...orderedSemStories];
+      semanticStories = orderedSemStories;
     }
   }
 
   return c.html(
     <BrowsePage
       user={user}
-      stories={stories}
+      stories={keywordStories}
       categories={categories}
       tags={browseTagsRes.results || []}
       filters={filters}
       pagination={{
         page: browseResult.page,
         pageSize: browseResult.pageSize,
-        total: browseResult.total + semanticOnlyIds.size,
+        total: browseResult.total,
         totalPages: browseResult.totalPages,
       }}
       aiSearchActive={Boolean(pineconeCfg.isReady && pineconeCfg.enableSemanticSearch)}
-      semanticStoryIds={semanticOnlyIds}
+      semanticStories={semanticStories}
     />
   );
 });
@@ -1416,12 +1415,12 @@ app.get('/story/:slug', async (c) => {
       const query = new URL(c.req.url).search;
       return c.redirect(`/story/${redirectSlug}${query}`, 301);
     }
-    return c.text('Không tìm thấy truyện.', 404);
+    return c.html(<NotFoundPage user={user} message="Không tìm thấy truyện này." />, 404);
   }
 
   const canManageChapters = user ? await canEditStory(c.env.DB, story.id, user.id, isAdminRole(user.role)) : false;
   if (!story.is_published && !canManageChapters) {
-    return c.text('Tác phẩm này đang tạm ẩn.', 404);
+    return c.html(<NotFoundPage user={user} message="Tác phẩm này đang tạm ẩn." />, 404);
   }
   const canDeleteStory = Boolean(user && (user.id === story.author_id || isAdminRole(user.role)));
 

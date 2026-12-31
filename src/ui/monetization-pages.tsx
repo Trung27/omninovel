@@ -1,7 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import type { FC } from 'hono/jsx';
 import type { SessionUser, StoryRow } from '../types';
-import { Layout } from './layout';
+import { Layout, SocialLinks } from './layout';
 import { StoryCard } from './pages';
 import { VIP_PLANS, type VipPaymentConfig } from '../lib/monetization-service';
 import type { VipEntitlement } from '../lib/sepay-service';
@@ -436,6 +436,14 @@ export const ContactPage: FC<{ user: SessionUser | null; unreadNotifications?: n
           <p class="muted">Đăng ký gói, đối soát chuyển khoản, kích hoạt quyền lợi.</p>
           <a href="/vip" class="btn btn-sm">Xem trang VIP</a>
         </div>
+      </div>
+      <div class="card" style="padding:16px;margin-top:16px;">
+        <h3 style="margin-top:0;">🌐 Kênh chính thức</h3>
+        <p class="muted">
+          Theo dõi truyện mới, chương mới và thông báo của Thế Giới Mới trên các kênh chính thức dưới
+          đây. Đây là các địa chỉ duy nhất do ban quản trị vận hành.
+        </p>
+        <SocialLinks showDetail />
       </div>
       <p class="muted" style="margin-top:18px;">
         Lưu ý an toàn: Thế Giới Mới không yêu cầu mật khẩu qua tin nhắn và chỉ công bố thông tin nhận
