@@ -1,4 +1,5 @@
 import type { Env, SessionUser } from '../types';
+import { schemaSentinelExists } from './d1-resilience';
 
 export interface PostHogSettingsRow {
   id: number;
@@ -52,6 +53,17 @@ let _posthogConfigCache: { expiresAt: number; value: ResolvedPostHogConfig } | n
 
 export async function ensurePostHogTables(db: D1Database): Promise<void> {
   if (_posthogTablesEnsured) return;
+  // Migrated DB (production): one cheap sentinel read instead of a DDL
+  // write batch on every cold isolate. Sentinel null = the check itself
+  // failed (e.g. D1 busy with a long-running import): do NOT pile DDL on
+  // top; callers degrade (telemetry is non-essential) and a later isolate
+  // retries. Only a genuinely missing table runs the self-healing DDL.
+  const sentinel = await schemaSentinelExists(db, ['posthog_settings', 'analytics_logs']);
+  if (sentinel === null) return;
+  if (sentinel) {
+    _posthogTablesEnsured = true;
+    return;
+  }
   await db.batch([
     db.prepare(
       `CREATE TABLE IF NOT EXISTS posthog_settings (
@@ -114,14 +126,7 @@ export function normalizePostHogHost(rawHost?: string): { apiHost: string; uiHos
 }
 
 
-export async function getPostHogConfig(env: Env): Promise<ResolvedPostHogConfig> {
-  if (_posthogConfigCache && Date.now() < _posthogConfigCache.expiresAt) {
-    return _posthogConfigCache.value;
-  }
-
-  await ensurePostHogTables(env.DB);
-  const row = await env.DB.prepare('SELECT * FROM posthog_settings WHERE id = 1 LIMIT 1').first<PostHogSettingsRow>();
-
+function resolvePostHogConfig(env: Env, row: PostHogSettingsRow | null): ResolvedPostHogConfig {
   const dbKey = (row?.project_api_key || '').trim();
   const envKey = (env.POSTHOG_API_KEY || '').trim();
   const projectApiKey = dbKey || envKey;
@@ -135,18 +140,35 @@ export async function getPostHogConfig(env: Env): Promise<ResolvedPostHogConfig>
   const enableWebSdk = row ? Boolean(row.enable_web_sdk) : false;
   const isReady = Boolean(enabled && projectApiKey.startsWith('phc_'));
 
-  const resolved: ResolvedPostHogConfig = {
-    projectApiKey,
-    keySource,
-    apiHost,
-    uiHost,
-    enabled,
-    captureEdge,
-    enableWebSdk,
-    isReady,
-  };
-  _posthogConfigCache = { expiresAt: Date.now() + 60_000, value: resolved };
-  return resolved;
+  return { projectApiKey, keySource, apiHost, uiHost, enabled, captureEdge, enableWebSdk, isReady };
+}
+
+/**
+ * Telemetry config must never take a request down. Incident 2027-01-01
+ * 06:49 VN: POST /api/telemetry/posthog 500'd to Sentry with
+ * "D1_ERROR: Currently processing a long-running import" from here when
+ * the 60s cache had expired on a cold isolate while a bulk chapter
+ * import held D1. Fail open instead: serve the stale cached config when
+ * we have one, else fall back to env-only config (no env key = telemetry
+ * simply skipped for that window). A short negative-cache window stops
+ * every beacon from re-hitting a busy D1 until it recovers.
+ */
+export async function getPostHogConfig(env: Env): Promise<ResolvedPostHogConfig> {
+  if (_posthogConfigCache && Date.now() < _posthogConfigCache.expiresAt) {
+    return _posthogConfigCache.value;
+  }
+
+  try {
+    await ensurePostHogTables(env.DB);
+    const row = await env.DB.prepare('SELECT * FROM posthog_settings WHERE id = 1 LIMIT 1').first<PostHogSettingsRow>();
+    const resolved = resolvePostHogConfig(env, row || null);
+    _posthogConfigCache = { expiresAt: Date.now() + 60_000, value: resolved };
+    return resolved;
+  } catch {
+    const fallback = _posthogConfigCache?.value ?? resolvePostHogConfig(env, null);
+    _posthogConfigCache = { expiresAt: Date.now() + 30_000, value: fallback };
+    return fallback;
+  }
 }
 
 export async function updatePostHogConfig(
@@ -444,6 +466,16 @@ export async function sendPostHogTestEvent(
 }
 
 export async function getRecentAnalyticsLogs(db: D1Database, limit = 20): Promise<AnalyticsLogRow[]> {
+  // Non-essential admin section: a busy D1 (long-running import) must not
+  // 500 the whole admin page over the analytics log tail.
+  try {
+    return await getRecentAnalyticsLogsInner(db, limit);
+  } catch {
+    return [];
+  }
+}
+
+async function getRecentAnalyticsLogsInner(db: D1Database, limit = 20): Promise<AnalyticsLogRow[]> {
   await ensurePostHogTables(db);
   const res = await db
     .prepare(

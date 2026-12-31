@@ -420,8 +420,13 @@ app.notFound((c) => {
 app.onError((err, c) => {
   const errMsg = String((err as Error)?.message || err || '');
   const isD1QuotaExceeded = /exceeded D1.*daily row read limit/i.test(errMsg);
+  // Transient D1 states (long-running import holding the DB, overload,
+  // 429/throttle, SQLite lock) are infrastructure weather, not code bugs:
+  // Sentry 2027-01-01 06:49 VN fired on POST /api/telemetry/posthog during
+  // a bulk import. Answer 503 (retryable) and keep Sentry for real bugs.
+  const isTransientD1 = !isD1QuotaExceeded && isD1OverloadError(err);
 
-  if (!isD1QuotaExceeded) {
+  if (!isD1QuotaExceeded && !isTransientD1) {
     const user = c.get('user') || null;
     const cfInfo = (c.req.raw as Request & { cf?: { colo?: string } }).cf;
     const reportTask = captureServerException(c.env, err, {
@@ -449,9 +454,11 @@ app.onError((err, c) => {
       {
         error: isD1QuotaExceeded
           ? 'Cơ sở dữ liệu D1 (gói Free) đã chạm trần 5 triệu hàng đọc trong ngày và sẽ tự mở lại lúc 07:00 sáng (00:00 UTC).'
-          : 'Đã xảy ra lỗi hệ thống nội bộ. Đội ngũ kỹ thuật đã được thông báo tự động.',
+          : isTransientD1
+            ? 'Hệ thống đang bận xử lý dữ liệu, bạn thử lại sau ít phút nhé.'
+            : 'Đã xảy ra lỗi hệ thống nội bộ. Đội ngũ kỹ thuật đã được thông báo tự động.',
       },
-      isD1QuotaExceeded ? 503 : 500
+      isD1QuotaExceeded || isTransientD1 ? 503 : 500
     );
   }
   return c.html(
@@ -476,7 +483,7 @@ app.onError((err, c) => {
         </div>
       </body>
     </html>,
-    500
+    isTransientD1 ? 503 : 500
   );
 });
 
