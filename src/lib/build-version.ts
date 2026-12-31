@@ -4,7 +4,7 @@
 // self-refreshes once, or shows an update banner while the user is busy
 // (TTS playing, typing, a settings panel open, unsaved studio/admin work),
 // so a long-lived iPhone Safari/PWA tab never stays on an old build.
-export const BUILD_VERSION = '20270101.1-tester-round5';
+export const BUILD_VERSION = '20270101.2-pinecone-full-sync';
 
 export const PAGE_FRESHNESS_MAX_AGE_MS = 120_000;
 export const PAGE_FRESHNESS_RELOAD_GUARD_MS = 60_000;

@@ -439,6 +439,7 @@ interface StoryForEmbedding {
   work_type: string;
   audience?: string;
   is_published: number;
+  updated_at: string;
   author_name: string;
   category_name: string;
   category_slug: string;
@@ -459,40 +460,75 @@ function buildStoryEmbeddingPassage(s: StoryForEmbedding): string {
   return parts.join('\n').slice(0, 2000);
 }
 
-async function loadStoriesForEmbedding(db: D1Database, onlyStoryId?: string): Promise<StoryForEmbedding[]> {
-  const whereClause = onlyStoryId ? 'WHERE s.id = ?' : 'WHERE s.is_published = 1';
-  const stmt = db.prepare(
-    `SELECT s.id, s.slug, s.title, s.summary, s.rating, s.status,
-            COALESCE(s.work_type, 'original') AS work_type,
-            COALESCE(s.audience, 'male') AS audience,
-            s.is_published,
-            COALESCE(p.name, u.display_name) AS author_name,
-            COALESCE(c.name, '') AS category_name,
-            COALESCE(c.slug, '') AS category_slug,
-            COALESCE((
-              SELECT GROUP_CONCAT(t.name, ', ')
-              FROM story_tags st
-              JOIN tags t ON t.id = st.tag_id
-              WHERE st.story_id = s.id
-            ), '') AS tags_list,
-            COALESCE((
-              SELECT SUBSTR(ch.content_md, 1, 500)
-              FROM chapters ch
-              WHERE ch.story_id = s.id AND ch.is_published = 1
-              ORDER BY ch.chapter_number ASC
-              LIMIT 1
-            ), '') AS sample_excerpt
-     FROM stories s
-     JOIN users u ON u.id = s.author_id
-     LEFT JOIN pseuds p ON p.id = s.pseud_id
-     LEFT JOIN categories c ON c.id = s.category_id
-     ${whereClause}
-     ORDER BY s.updated_at DESC
-     LIMIT 300`
-  );
-  const res = onlyStoryId
-    ? await stmt.bind(onlyStoryId).all<StoryForEmbedding>()
-    : await stmt.all<StoryForEmbedding>();
+const STORY_EMBEDDING_SELECT = `
+  SELECT s.id, s.slug, s.title, s.summary, s.rating, s.status,
+         COALESCE(s.work_type, 'original') AS work_type,
+         COALESCE(s.audience, 'male') AS audience,
+         s.is_published, s.updated_at,
+         COALESCE(p.name, u.display_name) AS author_name,
+         COALESCE(c.name, '') AS category_name,
+         COALESCE(c.slug, '') AS category_slug,
+         COALESCE((
+           SELECT GROUP_CONCAT(t.name, ', ')
+           FROM story_tags st
+           JOIN tags t ON t.id = st.tag_id
+           WHERE st.story_id = s.id
+         ), '') AS tags_list,
+         COALESCE((
+           SELECT SUBSTR(ch.content_md, 1, 500)
+           FROM chapters ch
+           WHERE ch.story_id = s.id AND ch.is_published = 1
+           ORDER BY ch.chapter_number ASC
+           LIMIT 1
+         ), '') AS sample_excerpt
+  FROM stories s
+  JOIN users u ON u.id = s.author_id
+  LEFT JOIN pseuds p ON p.id = s.pseud_id
+  LEFT JOIN categories c ON c.id = s.category_id`;
+
+async function loadStoryForEmbedding(db: D1Database, storyId: string): Promise<StoryForEmbedding[]> {
+  const res = await db
+    .prepare(`${STORY_EMBEDDING_SELECT} WHERE s.id = ? LIMIT 1`)
+    .bind(storyId)
+    .all<StoryForEmbedding>();
+  return res.results || [];
+}
+
+export interface StoryEmbeddingCursor {
+  updatedAt: string;
+  id: string;
+}
+
+/**
+ * One cursor page of published stories, newest first. The (updated_at, id)
+ * cursor is stable across ties, so bulk sync can page through the whole
+ * catalog instead of stopping at a fixed row cap.
+ */
+export async function loadPublishedStoriesForEmbeddingPage(
+  db: D1Database,
+  cursor: StoryEmbeddingCursor | null,
+  pageSize: number
+): Promise<StoryForEmbedding[]> {
+  const limit = Math.max(1, Math.floor(pageSize) || 1);
+  const stmt = cursor
+    ? db
+        .prepare(
+          `${STORY_EMBEDDING_SELECT}
+           WHERE s.is_published = 1
+             AND (s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))
+           ORDER BY s.updated_at DESC, s.id DESC
+           LIMIT ?`
+        )
+        .bind(cursor.updatedAt, cursor.updatedAt, cursor.id, limit)
+    : db
+        .prepare(
+          `${STORY_EMBEDDING_SELECT}
+           WHERE s.is_published = 1
+           ORDER BY s.updated_at DESC, s.id DESC
+           LIMIT ?`
+        )
+        .bind(limit);
+  const res = await stmt.all<StoryForEmbedding>();
   return res.results || [];
 }
 
@@ -503,7 +539,7 @@ export async function syncSingleStoryToPinecone(env: Env, storyId: string): Prom
   const cfg = await getPineconeConfig(env);
   if (!cfg.isReady || !cfg.autoSync) return;
 
-  const rows = await loadStoriesForEmbedding(env.DB, storyId);
+  const rows = await loadStoryForEmbedding(env.DB, storyId);
   const story = rows[0];
   if (!story || !story.is_published) {
     await deleteStoryFromPinecone(env, storyId);
@@ -561,7 +597,8 @@ export async function deleteStoryFromPinecone(env: Env, storyId: string): Promis
 }
 
 /**
- * Bulk-embeds and upserts all published stories into Pinecone Vector DB in batches of 20.
+ * Bulk-embeds and upserts ALL published stories into Pinecone Vector DB:
+ * cursor pages of 100 stories, embedded/upserted in batches of 20.
  */
 export async function syncAllStoriesToPinecone(
   env: Env
@@ -591,58 +628,67 @@ export async function syncAllStoriesToPinecone(
     cfg = await getPineconeConfig(env);
   }
 
-  const stories = await loadStoriesForEmbedding(env.DB);
-  if (stories.length === 0) {
-    return { ok: true, syncedCount: 0, indexHost: cfg.indexHost };
-  }
-
-  let totalUpserted = 0;
+  // Page through every published story with an (updated_at, id) cursor;
+  // each page is embedded/upserted in batches of 20. No fixed catalog cap:
+  // a 311-story catalog syncs 311/311, and larger catalogs keep paging.
+  const pageSize = 100;
   const batchSize = 20;
+  let cursor: StoryEmbeddingCursor | null = null;
+  let totalUpserted = 0;
 
-  for (let i = 0; i < stories.length; i += batchSize) {
-    const chunk = stories.slice(i, i + batchSize);
-    const passages = chunk.map(buildStoryEmbeddingPassage);
-    const emb = await embedTextsWithPinecone(cfg, passages, 'passage', 10_000);
-    if (!emb.ok || !emb.vectors) {
-      return { ok: false, error: emb.error || 'Không thể tạo Vector Embedding cho danh sách truyện.' };
-    }
+  for (;;) {
+    const stories = await loadPublishedStoriesForEmbeddingPage(env.DB, cursor, pageSize);
+    if (stories.length === 0) break;
 
-    const vectorsPayload = chunk.map((st, idx) => ({
-      id: st.id,
-      values: emb.vectors![idx],
-      metadata: {
-        story_id: st.id,
-        slug: st.slug,
-        title: st.title.slice(0, 160),
-        category: st.category_slug || '',
-        rating: st.rating || 'G',
-        status: st.status || 'ongoing',
-        work_type: st.work_type || 'original',
-      },
-    }));
+    for (let i = 0; i < stories.length; i += batchSize) {
+      const chunk = stories.slice(i, i + batchSize);
+      const passages = chunk.map(buildStoryEmbeddingPassage);
+      const emb = await embedTextsWithPinecone(cfg, passages, 'passage', 10_000);
+      if (!emb.ok || !emb.vectors) {
+        return { ok: false, error: emb.error || 'Không thể tạo Vector Embedding cho danh sách truyện.' };
+      }
 
-    const upRes = await fetchPineconeWithTimeout(
-      `${cfg.indexUrl}/vectors/upsert`,
-      cfg.apiKey,
-      {
-        method: 'POST',
-        body: {
-          namespace: cfg.namespace,
-          vectors: vectorsPayload,
+      const vectorsPayload = chunk.map((st, idx) => ({
+        id: st.id,
+        values: emb.vectors![idx],
+        metadata: {
+          story_id: st.id,
+          slug: st.slug,
+          title: st.title.slice(0, 160),
+          category: st.category_slug || '',
+          rating: st.rating || 'G',
+          status: st.status || 'ongoing',
+          work_type: st.work_type || 'original',
         },
-      },
-      8000
-    );
+      }));
 
-    if (!upRes.ok) {
-      const errTxt = (await upRes.text().catch(() => '')).slice(0, 220);
-      return {
-        ok: false,
-        error: `Pinecone Upsert HTTP ${upRes.status}: ${errTxt}`,
-      };
+      const upRes = await fetchPineconeWithTimeout(
+        `${cfg.indexUrl}/vectors/upsert`,
+        cfg.apiKey,
+        {
+          method: 'POST',
+          body: {
+            namespace: cfg.namespace,
+            vectors: vectorsPayload,
+          },
+        },
+        8000
+      );
+
+      if (!upRes.ok) {
+        const errTxt = (await upRes.text().catch(() => '')).slice(0, 220);
+        return {
+          ok: false,
+          error: `Pinecone Upsert HTTP ${upRes.status}: ${errTxt}`,
+        };
+      }
+
+      totalUpserted += chunk.length;
     }
 
-    totalUpserted += chunk.length;
+    if (stories.length < pageSize) break;
+    const last = stories[stories.length - 1];
+    cursor = { updatedAt: last.updated_at, id: last.id };
   }
 
   await env.DB.prepare(
