@@ -18,3 +18,12 @@ test('pinecone bulk sync pages the whole catalog, no fixed 300 cap', () => {
   assert.match(src, /cursor = \{ updatedAt: last\.updated_at, id: last\.id \};/);
   assert.match(src, /if \(stories\.length < pageSize\) break;/);
 });
+
+test('cron self-heal resyncs when published count exceeds last synced count', () => {
+  const src = read('src/lib/pinecone-service.ts');
+  assert.match(src, /maybeSyncAllStoriesToPinecone/);
+  assert.match(src, /published_count <= row\.last_synced_count/);
+  assert.match(src, /6 \* 60 \* 60 \* 1000/);
+  const index = read('src/index.tsx');
+  assert.match(index, /runJob\('maybeSyncAllStoriesToPinecone'/);
+});

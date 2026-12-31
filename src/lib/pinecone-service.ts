@@ -75,6 +75,7 @@ export async function ensurePineconeTables(db: D1Database): Promise<void> {
         auto_sync INTEGER NOT NULL DEFAULT 1,
         last_synced_count INTEGER NOT NULL DEFAULT 0,
         last_synced_at TEXT NOT NULL DEFAULT '',
+        last_sync_attempt_at TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`
     ),
@@ -88,6 +89,11 @@ export async function ensurePineconeTables(db: D1Database): Promise<void> {
       )`
     ),
   ]);
+  // Older installs predate the attempt stamp used to throttle cron resyncs.
+  await db
+    .prepare("ALTER TABLE pinecone_settings ADD COLUMN last_sync_attempt_at TEXT NOT NULL DEFAULT ''")
+    .run()
+    .catch(() => {});
   _pineconeTablesEnsured = true;
 }
 
@@ -703,6 +709,32 @@ export async function syncAllStoriesToPinecone(
   _pineconeConfigCache = null;
 
   return { ok: true, syncedCount: totalUpserted, indexHost: cfg.indexHost };
+}
+
+/**
+ * Cron self-heal: when the last bulk sync covered fewer stories than are
+ * published (e.g. the old 300-row cap on a 311-story catalog), run one full
+ * cursor-paged sync. Attempts are stamped and throttled to one per 6 hours
+ * so a failing sync cannot retry on every cron tick.
+ */
+export async function maybeSyncAllStoriesToPinecone(env: Env): Promise<void> {
+  const cfg = await getPineconeConfig(env);
+  if (!cfg.isReady || !cfg.autoSync) return;
+  const row = await env.DB.prepare(
+    `SELECT last_synced_count, COALESCE(last_sync_attempt_at, '') AS last_sync_attempt_at,
+            (SELECT COUNT(*) FROM stories WHERE is_published = 1) AS published_count
+     FROM pinecone_settings WHERE id = 1 LIMIT 1`
+  ).first<{ last_synced_count: number; last_sync_attempt_at: string; published_count: number }>();
+  if (!row || row.published_count <= row.last_synced_count) return;
+  const attemptAt = row.last_sync_attempt_at ? Date.parse(row.last_sync_attempt_at.replace(' ', 'T') + 'Z') : 0;
+  if (attemptAt && Date.now() - attemptAt < 6 * 60 * 60 * 1000) return;
+  await env.DB.prepare(
+    "UPDATE pinecone_settings SET last_sync_attempt_at = datetime('now') WHERE id = 1"
+  ).run();
+  const res = await syncAllStoriesToPinecone(env);
+  if (!res.ok) {
+    console.warn(`[cron] pinecone full sync failed: ${res.error || 'unknown'}`);
+  }
 }
 
 /**

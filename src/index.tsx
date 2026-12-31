@@ -108,6 +108,7 @@ import {
   getPineconeConfig,
   getPineconeLiveStats,
   getSimilarStoriesByVector,
+  maybeSyncAllStoriesToPinecone,
   searchPineconeSemanticStories,
 } from './lib/pinecone-service';
 import { getShardingOverview, hydrateChapterContent } from './lib/shard-service';
@@ -2807,6 +2808,9 @@ export default {
           // Move legacy private objects off the public-CDN bucket, ~200 per
           // tick; self-terminates once the legacy prefixes are empty.
           runJob('migratePrivateR2Batch', () => migratePrivateR2Batch(env, 200)),
+          // Pinecone self-heal: full cursor-paged sync when the last bulk
+          // sync covered fewer stories than are published (throttled 6h).
+          runJob('maybeSyncAllStoriesToPinecone', () => maybeSyncAllStoriesToPinecone(env)),
         ]);
       })()
     );
