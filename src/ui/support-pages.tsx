@@ -446,21 +446,46 @@ export const HomeAdminAvatarChatWidget: FC<{
   var chatOpen = false;
   var pollTimer = null;
 
-  // Keep the floating chat pill off the featured-carousel arrows: while
-  // their rects overlap, move the dock to the left edge; restore after.
+  // Keep the floating chat pill off the featured footer bar (★ Đề cử
+  // label, dots, arrows) and any Nạp xu button: lift the dock just above
+  // the overlapping element instead of jumping left/right (tester 00:54:
+  // left-park covered the Đề cử label and the side-swap read as a scroll
+  // jump near Nạp xu). Measure against the pill's home rect so toggling
+  // never feeds back into the next measurement.
   var avoidRaf = 0;
   function syncChatAvoidCarousel() {
     avoidRaf = 0;
     var dock = document.getElementById('admin-chat-dock');
     var bar = dock ? dock.querySelector('.admin-avt-bar') : null;
-    var controls = document.querySelector('#featured-carousel .carousel-controls');
-    if (!dock || !bar || !controls) return;
-    var wasAvoiding = dock.classList.contains('omni-chat-avoid-carousel');
-    if (wasAvoiding) dock.classList.remove('omni-chat-avoid-carousel');
-    var b = bar.getBoundingClientRect();
-    var c = controls.getBoundingClientRect();
-    var overlap = b.left < c.right + 8 && b.right > c.left - 8 && b.top < c.bottom + 8 && b.bottom > c.top - 8;
-    if (overlap) dock.classList.add('omni-chat-avoid-carousel');
+    if (!dock || !bar || chatOpen) return;
+    var targets = document.querySelectorAll('#featured-carousel .featured-footer-bar, a.btn[href^="/xu"]');
+    if (!targets.length) return;
+    var baseBottom = window.innerWidth <= 820 ? 150 : 20;
+    var rightGap = window.innerWidth <= 820 ? 10 : 18;
+    var w = bar.offsetWidth, h = bar.offsetHeight;
+    var home = {
+      left: window.innerWidth - rightGap - w,
+      right: window.innerWidth - rightGap,
+      top: window.innerHeight - baseBottom - h,
+      bottom: window.innerHeight - baseBottom
+    };
+    var needed = baseBottom;
+    targets.forEach(function(t) {
+      var c = t.getBoundingClientRect();
+      var overlap = home.left < c.right + 8 && home.right > c.left - 8 && home.top < c.bottom + 8 && home.bottom > c.top - 8;
+      if (overlap) needed = Math.max(needed, window.innerHeight - c.top + 8);
+    });
+    var cap = window.innerHeight - h - 8;
+    if (needed > cap) {
+      // Element too high to lift above: park left at home height.
+      dock.style.bottom = '';
+      dock.classList.add('omni-chat-avoid-carousel');
+      return;
+    }
+    dock.classList.remove('omni-chat-avoid-carousel');
+    var cur = parseFloat(dock.style.bottom) || baseBottom;
+    if (Math.abs(cur - needed) > 4) dock.style.bottom = needed + 'px';
+    if (needed === baseBottom) dock.style.bottom = '';
   }
   function queueChatAvoidCarousel() {
     if (!avoidRaf) avoidRaf = requestAnimationFrame(syncChatAvoidCarousel);
@@ -553,6 +578,8 @@ export const HomeAdminAvatarChatWidget: FC<{
       }
     }
     chatOpen = true;
+    var dockEl = document.getElementById('admin-chat-dock');
+    if (dockEl) { dockEl.style.bottom = ''; dockEl.classList.remove('omni-chat-avoid-carousel'); }
     var win = document.getElementById('admin-chat-window');
     if (win) win.classList.add('open');
     syncTabsUI();

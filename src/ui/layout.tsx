@@ -895,6 +895,7 @@ form .grid-2, form .grid-3, form .grid-4 {
   font-size: 0.81rem;
   flex-shrink: 0;
 }
+.toc-link .pill { white-space: nowrap; flex-shrink: 0; }
 .toc-ch-title {
   overflow: hidden;
   text-overflow: ellipsis;

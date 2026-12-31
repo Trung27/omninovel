@@ -8,7 +8,7 @@ const read = (rel) => readFileSync(path.join(root, rel), 'utf8');
 test('chat pill avoids covering featured carousel arrows', () => {
   const ui = read('src/ui/support-pages.tsx');
   assert.match(ui, /omni-chat-avoid-carousel/);
-  assert.match(ui, /#featured-carousel \.carousel-controls/);
+  assert.match(ui, /#featured-carousel \.featured-footer-bar/);
   assert.match(ui, /getBoundingClientRect/);
 });
 
@@ -26,7 +26,7 @@ test('browse: filter columns wrap wide, short placeholder/options, covers eager'
   const layout = read('src/ui/layout.tsx');
   assert.match(layout, /\.browse-filter-grid \{ grid-template-columns: repeat\(auto-fit, minmax\(min\(100%, 250px\), 1fr\)\); \}/);
   const ui = read('src/ui/pages.tsx');
-  assert.match(ui, /placeholder="Tên truyện, tác giả… \(không dấu được\)"/);
+  assert.match(ui, /placeholder="Tên truyện \/ tác giả…"/);
   assert.match(ui, /Tất cả loại tác phẩm/);
   assert.match(ui, /priority=\{i < 4\} eagerCover/);
   const dot6 = read('src/lib/dot6-service.ts');

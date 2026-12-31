@@ -1697,7 +1697,9 @@ export const BrowsePage: FC<{
           class="input"
           name="keyword"
           value={filters.q || ''}
-          placeholder="Tên truyện, tác giả… (không dấu được)"
+          placeholder="Tên truyện / tác giả…"
+          enterkeyhint="search"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();var f=document.getElementById('browse-filter-form');if(f){if(f.requestSubmit)f.requestSubmit();else f.submit();}}"
         />
       </div>
       <div>
@@ -1738,7 +1740,7 @@ export const BrowsePage: FC<{
             min={0}
             name="min_chapters"
             value={typeof filters.minChapters === 'number' ? String(filters.minChapters) : ''}
-            placeholder="Từ (VD: 50)"
+            placeholder="Từ 50"
           />
           <input
             class="input"
@@ -1746,7 +1748,7 @@ export const BrowsePage: FC<{
             min={0}
             name="max_chapters"
             value={typeof filters.maxChapters === 'number' ? String(filters.maxChapters) : ''}
-            placeholder="Đến (VD: 500)"
+            placeholder="Đến 500"
           />
         </div>
       </div>
@@ -3415,7 +3417,7 @@ export const StoryDetailPage: FC<{
                       <span class="toc-ch-num">C.{ch.chapter_number}</span>
                       <span class="toc-ch-title">{ch.title}</span>
                       {Boolean(ch.is_vip) && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">Thành viên/VIP</span>}
-                      {chapterGateBadge(ch) && <span class="pill" style="padding:1px 5px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);" title="Chương đang khóa xu hoặc trong thời gian đọc sớm VIP; bấm vào để xem lựa chọn mở khóa">{chapterGateBadge(ch)}</span>}
+                      {chapterGateBadge(ch) && <span class="pill toc-gate-badge" style="padding:1px 5px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);white-space:nowrap;flex-shrink:0;" title="Chương đang khóa xu hoặc trong thời gian đọc sớm VIP; bấm vào để xem lựa chọn mở khóa">{chapterGateBadge(ch)}</span>}
                       {ch.password_hash && <span class="pill" style="padding:1px 5px;font-size:0.68rem;">🔒 Mật khẩu</span>}
                       {isCurrent && <span class="pill" style="padding:1px 5px;font-size:0.68rem;border-color:var(--accent);color:var(--accent);">Đang đọc</span>}
                       {!ch.is_published && (
