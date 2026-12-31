@@ -80,7 +80,7 @@ import { CategoryChips } from './category-chips';
 import { VnDateTimeInput } from './datetime-vn';
 import { AdminOperationsPanel, type AdminOperationsData } from './admin-pages';
 import { maskEmail } from '../lib/admin-service';
-import { renderChapterMarkdown } from '../lib/markdown';
+import { isPlaceholderChapterContent, renderChapterMarkdown } from '../lib/markdown';
 import {
   breadcrumbJsonLd,
   chapterJsonLd,
@@ -4150,7 +4150,11 @@ export const ReaderPage: FC<{
   serverProgress = null,
 }) => {
   const isAdmin = Boolean(user && isAdminRole(user.role));
-  const renderedHtml = renderChapterMarkdown(chapter.content_md);
+  // Crawled source-site paywall stubs are missing content, not an
+  // OmniNovel lock (translated/convert chapters are never locked).
+  const renderedHtml = isPlaceholderChapterContent(chapter.content_md)
+    ? '<p>Chương này đang thiếu nội dung trên web, đội ngũ sẽ bổ sung lại. Bạn đọc tiếp chương sau hoặc bấm Báo lỗi để nhắc đội ngũ nhé.</p>'
+    : renderChapterMarkdown(chapter.content_md);
   const topComments = comments.filter((c) => !c.parent_id);
   const repliesByParent = new Map<string, CommentRow[]>();
   for (const c of comments) {

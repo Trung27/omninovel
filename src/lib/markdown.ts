@@ -25,6 +25,23 @@ export function countWords(text: string): number {
   return cleaned.split(/\s+/).filter(Boolean).length;
 }
 
+// Source-site paywall stubs that were crawled as if they were chapter
+// bodies (e.g. vBook's "chương mất tiền hoặc bạn chưa đăng nhập nick vào
+// web bằng vbook"). OmniNovel never locks translated/convert chapters, so
+// this text is missing content, not a lock: import must reject it and the
+// reader must not present it as a paywall.
+const PLACEHOLDER_CHAPTER_PATTERNS = [
+  /chương mất tiền hoặc bạn chưa đăng nhập/i,
+  /đăng nhập nick vào web bằng vbook/i,
+  /chương này có nội dung ảnh, nếu bạn không thấy nội dung chương/i,
+];
+
+export function isPlaceholderChapterContent(text: string | null | undefined): boolean {
+  const cleaned = String(text || '').trim();
+  if (!cleaned || countWords(cleaned) > 60) return false;
+  return PLACEHOLDER_CHAPTER_PATTERNS.some((pattern) => pattern.test(cleaned));
+}
+
 export function paragraphHash(text: string): string {
   const normalized = text
     .normalize('NFD')

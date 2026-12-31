@@ -1,6 +1,6 @@
 import type { Env, SessionUser } from '../types';
 import { ensureDot5Schema, requireFutureScheduledPublishAt, writeDot5Audit } from './dot5-schema';
-import { contentHash, countWords, slugify } from './markdown';
+import { contentHash, countWords, isPlaceholderChapterContent, slugify } from './markdown';
 import {
   createStory,
   deleteStoryAndAssets,
@@ -533,6 +533,10 @@ async function buildImportReport(
     if (chapter.error) {
       status = 'error';
       message = chapter.error;
+    } else if (isPlaceholderChapterContent(chapter.contentMd)) {
+      status = 'error';
+      message =
+        'Nội dung là thông báo khóa chương của trang nguồn (thiếu chính văn), không import. Hãy lấy lại chính văn rồi import lại chương này.';
     } else if (chapter.chapterNumber !== null && seenNumbers.has(chapter.chapterNumber)) {
       status = 'duplicate_number';
       message = `Trùng số chương ${chapter.chapterNumber} trong nguồn import.`;
