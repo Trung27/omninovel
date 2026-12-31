@@ -3198,6 +3198,20 @@ img.story-cover {
 @media (min-width: 821px) and (max-width: 1100px) {
   .card form .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* Studio cards sit two-across inside a 1220px container, so a forced
+   3-column field grid gave each select/input only ~175px on desktop and
+   sliced option/placeholder text ("♂ Truyện Na…"). Let field grids wrap
+   by real width instead: columns stay >=190px, extra fields flow to the
+   next row; full-width forms (manage story) still get 3 across. */
+.card form .grid-2, form.grid-2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.card form .grid-3, form.grid-3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+.card form .grid-4, form.grid-4 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+/* Hint/note lines under fields must wrap, never clip. */
+.card form .field-note,
+.card form div.muted {
+  white-space: normal; overflow: visible; text-overflow: clip;
+  overflow-wrap: break-word; line-height: 1.4;
+}
 `;
 
 export const Layout: FC<PropsWithChildren<LayoutProps>> = ({

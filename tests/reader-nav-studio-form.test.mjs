@@ -62,3 +62,22 @@ test('studio meta grids align to top so schedule note cannot offset neighbours',
   assert.match(pages, /grid grid-2 studio-meta-grid/);
   assert.match(convert, /studio-meta-grid/);
 });
+
+test('studio field grids wrap by width instead of slicing text in narrow cards', () => {
+  assert.match(layout, /\.card form \.grid-3, form\.grid-3 \{ grid-template-columns: repeat\(auto-fit, minmax\(min\(100%, 190px\), 1fr\)\); \}/);
+  assert.match(layout, /\.card form \.grid-2, form\.grid-2 \{ grid-template-columns: repeat\(auto-fit, minmax\(min\(100%, 240px\), 1fr\)\); \}/);
+  assert.match(layout, /\.card form \.field-note,\s*\.card form div\.muted \{\s*white-space: normal; overflow: visible;/);
+});
+
+test('studio select options and placeholders fit narrow columns, detail moves to hints', () => {
+  for (const src of [pages, manage, convert]) {
+    assert.doesNotMatch(src, /Truyện Nam \(|Truyện Nữ \(/);
+    assert.doesNotMatch(src, /13\+ — Thanh thiếu niên/);
+    assert.doesNotMatch(src, /placeholder="[^"]*để trống nếu công khai/);
+    assert.doesNotMatch(src, /placeholder="Tên nhân vật chính, phân cách bằng dấu phẩy"/);
+  }
+  assert.match(pages, /placeholder="VD: Nguyễn Văn A, Trần Thị B" \/><div class="muted field-note">Nhiều nhân vật cách nhau bằng dấu phẩy\.<\/div>/);
+  assert.match(pages, /placeholder="Mật khẩu chương \(tùy chọn\)" \/><div class="muted field-note">Để trống nếu chương công khai\.<\/div>/);
+  assert.match(convert, /placeholder="Mật khẩu chương \(tùy chọn\)" \/><div class="muted field-note">Để trống nếu chương công khai\.<\/div>/);
+  assert.match(manage, /placeholder="Mật khẩu chương \(tùy chọn\)" \/><div class="muted field-note">Để trống nếu chương công khai\.<\/div>/);
+});

@@ -170,8 +170,8 @@ export const ManageStoryPage: FC<{
             <div>
               <label class="muted">Góc nhìn / Nhân vật chính</label>
               <select name="audience" id="edit-audience">
-                <option value="male" selected={story.audience !== 'female'}>♂ Truyện Nam (Góc nhìn nam · Main nam)</option>
-                <option value="female" selected={story.audience === 'female'}>♀ Truyện Nữ (Góc nhìn nữ · Main nữ)</option>
+                <option value="male" selected={story.audience !== 'female'}>♂ Truyện Nam</option>
+                <option value="female" selected={story.audience === 'female'}>♀ Truyện Nữ</option>
               </select>
             </div>
             <div>
@@ -198,9 +198,9 @@ export const ManageStoryPage: FC<{
               <label class="muted">Độ tuổi</label>
               <select name="rating">
                 <option value="G" selected={story.rating === 'G'}>Phổ thông</option>
-                <option value="T" selected={story.rating === 'T'}>13+ — Thanh thiếu niên</option>
-                <option value="M" selected={story.rating === 'M'}>16+ — Trưởng thành</option>
-                <option value="E" selected={story.rating === 'E'}>18+ — Nhạy cảm</option>
+                <option value="T" selected={story.rating === 'T'}>13+ Thiếu niên</option>
+                <option value="M" selected={story.rating === 'M'}>16+ Trưởng thành</option>
+                <option value="E" selected={story.rating === 'E'}>18+ Nhạy cảm</option>
               </select>
             </div>
             <div>
@@ -255,7 +255,7 @@ export const ManageStoryPage: FC<{
             <CategoryChips categories={categories} selectedIds={categoryIds} />
           </div>
           <div class="grid grid-3 studio-meta-grid" style="gap:10px;">
-            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} value={story.main_characters || ''} /></div>
+            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} value={story.main_characters || ''} placeholder="VD: Nguyễn Văn A, Trần Thị B" /><div class="muted field-note">Nhiều nhân vật cách nhau bằng dấu phẩy.</div></div>
             <div><label class="muted">Lịch đăng truyện</label><VnDateTimeInput name="scheduled_publish_at" value={story.scheduled_publish_at} /><div class="muted field-note">Lịch tương lai sẽ giữ truyện ở trạng thái nháp đến hạn.</div></div>
             <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} value={story.seo_title || ''} /></div>
             <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320}>{story.seo_description || ''}</textarea></div>
@@ -353,7 +353,7 @@ export const ManageStoryPage: FC<{
             <input class="input" name="author_note_top" placeholder="Lời tác giả đầu chương..." />
             <input class="input" name="author_note_bottom" placeholder="Lời tác giả cuối chương..." />
             <VnDateTimeInput name="scheduled_publish_at" ariaLabel="Hẹn giờ xuất bản" />
-            <input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Mật khẩu khóa chương (để trống nếu công khai)" />
+            <div><input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Mật khẩu chương (tùy chọn)" /><div class="muted field-note">Để trống nếu chương công khai.</div></div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="display:flex;gap:14px;flex-wrap:wrap;">
@@ -912,12 +912,11 @@ export const EditChapterPage: FC<{
                 type="password"
                 name="chapter_password"
                 autocomplete="new-password"
-                placeholder={
-                  chapter.password_hash
-                    ? 'Nhập mật khẩu mới nếu muốn đổi (để trống để giữ nguyên)...'
-                    : 'Nhập mật khẩu nếu muốn khóa chương này...'
-                }
+                placeholder={chapter.password_hash ? 'Mật khẩu mới (tùy chọn)' : 'Mật khẩu khóa (tùy chọn)'}
               />
+              <div class="muted field-note">
+                {chapter.password_hash ? 'Để trống để giữ nguyên mật khẩu hiện tại.' : 'Để trống nếu chương công khai.'}
+              </div>
             </div>
             <div style="display:flex;flex-direction:column;gap:8px;">
               <label class="muted" style="font-size:0.86rem;">

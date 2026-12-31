@@ -199,7 +199,7 @@ function storyCoverHue(story: StoryRow): number {
   return hash % 360;
 }
 
-export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean }> = ({ story, aiMatched = false, priority = false }) => {
+export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: boolean; highlightCategorySlug?: string }> = ({ story, aiMatched = false, priority = false, highlightCategorySlug = '' }) => {
   const secondaryCategories = String(story.secondary_categories || '')
     .split('|')
     .map((pair) => {
@@ -207,6 +207,10 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
       return sep > 0 ? { slug: pair.slice(0, sep), name: pair.slice(sep + 1) } : null;
     })
     .filter((c): c is { slug: string; name: string } => Boolean(c && c.name && c.slug !== story.category_slug))
+    // The category being filtered on must always be badged (it is why the
+    // story is in the list); slicing the first 3 in storage order hid it
+    // behind unrelated secondary categories.
+    .sort((a, b) => Number(b.slug === highlightCategorySlug) - Number(a.slug === highlightCategorySlug))
     .slice(0, 3);
   const updatedLabel = formatRelativeTimeVi(story.last_chapter_at || story.updated_at);
   const ratingAvg = story.rating_avg ? Number(story.rating_avg) : 0;
@@ -254,7 +258,7 @@ export const StoryCard: FC<{ story: StoryRow; aiMatched?: boolean; priority?: bo
             <a
               href={`/browse?category=${c.slug}`}
               class="pill"
-              style="opacity:0.75;border-style:dashed;"
+              style={c.slug === highlightCategorySlug ? 'border-style:dashed;border-color:var(--accent);color:var(--accent);font-weight:700;' : 'opacity:0.75;border-style:dashed;'}
               title={`Thể loại phụ: ${c.name}`}
             >
               Phụ · {c.name}
@@ -1631,14 +1635,14 @@ export const BrowsePage: FC<{
         class={`btn btn-sm ${filters.audience === 'male' ? 'btn-primary' : ''}`}
         title="Góc nhìn nam, nhân vật chính là nam"
       >
-        ♂ Truyện Nam (Main nam)
+        ♂ Truyện Nam
       </a>
       <a
         href={buildBrowseHref({ audience: 'female' })}
         class={`btn btn-sm ${filters.audience === 'female' ? 'btn-primary' : ''}`}
         title="Góc nhìn nữ, nhân vật chính là nữ"
       >
-        ♀ Truyện Nữ (Main nữ)
+        ♀ Truyện Nữ
       </a>
       <span style="width:1px;height:20px;background:var(--border-strong);margin:0 2px;" aria-hidden="true" />
       <a
@@ -1758,9 +1762,9 @@ export const BrowsePage: FC<{
         <select name="rating">
           <option value="">Tất cả</option>
           <option value="G" selected={filters.rating === 'G'}>Phổ thông (Mọi lứa tuổi)</option>
-          <option value="T" selected={filters.rating === 'T'}>13+ — Thanh thiếu niên</option>
-          <option value="M" selected={filters.rating === 'M'}>16+ — Trưởng thành</option>
-          <option value="E" selected={filters.rating === 'E'}>18+ — Nhạy cảm</option>
+          <option value="T" selected={filters.rating === 'T'}>13+ Thiếu niên</option>
+          <option value="M" selected={filters.rating === 'M'}>16+ Trưởng thành</option>
+          <option value="E" selected={filters.rating === 'E'}>18+ Nhạy cảm</option>
         </select>
       </div>
       <div>
@@ -1891,7 +1895,7 @@ export const BrowsePage: FC<{
       <>
         <div class="grid grid-2 story-grid">
           {stories.map((s) => (
-            <StoryCard story={s} />
+            <StoryCard story={s} highlightCategorySlug={filters.category || ''} />
           ))}
         </div>
         {totalPages > 1 && (
@@ -9899,8 +9903,8 @@ export const StudioPage: FC<{
             <div>
               <label class="muted">Góc nhìn / Nhân vật chính</label>
               <select name="audience" id="studio-audience">
-                <option value="male">♂ Truyện Nam (Main nam)</option>
-                <option value="female">♀ Truyện Nữ (Main nữ)</option>
+                <option value="male">♂ Truyện Nam</option>
+                <option value="female">♀ Truyện Nữ</option>
               </select>
             </div>
             <div>
@@ -9915,9 +9919,9 @@ export const StudioPage: FC<{
               <label class="muted">Độ tuổi</label>
               <select name="rating">
                 <option value="G">Phổ thông</option>
-                <option value="T">13+ — Thanh thiếu niên</option>
-                <option value="M">16+ — Trưởng thành</option>
-                <option value="E">18+ — Nhạy cảm</option>
+                <option value="T">13+ Thiếu niên</option>
+                <option value="M">16+ Trưởng thành</option>
+                <option value="E">18+ Nhạy cảm</option>
               </select>
             </div>
           </div>
@@ -9940,7 +9944,7 @@ export const StudioPage: FC<{
             <CategoryChips categories={categories} />
           </div>
           <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
-            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} placeholder="Tên nhân vật chính, phân cách bằng dấu phẩy" /></div>
+            <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} placeholder="VD: Nguyễn Văn A, Trần Thị B" /><div class="muted field-note">Nhiều nhân vật cách nhau bằng dấu phẩy.</div></div>
             <div><label class="muted">Lịch đăng truyện</label><VnDateTimeInput name="scheduled_publish_at" /><div class="muted field-note">Để trống để đăng ngay hoặc lưu nháp bên dưới.</div></div>
             <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} placeholder="Tiêu đề tìm kiếm (tùy chọn)" /></div>
             <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320} placeholder="Mô tả tìm kiếm (tùy chọn)" /></div>
@@ -10015,7 +10019,7 @@ export const StudioPage: FC<{
               <div><label class="muted">Hẹn giờ xuất bản</label><VnDateTimeInput name="scheduled_publish_at" /></div>
             </div>
             <div class="grid grid-2" style="gap:10px;align-items:center;">
-              <input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
+              <div><input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Mật khẩu chương (tùy chọn)" /><div class="muted field-note">Để trống nếu chương công khai.</div></div>
               <div style="display:flex;gap:12px;flex-wrap:wrap;">
                 <label class="muted" style="font-size:0.86rem;">
                   <input type="checkbox" name="is_vip" value="1" /> Chương thành viên
@@ -10201,8 +10205,8 @@ function updateCoverCrop() {
         <div class="grid grid-4" style="gap:10px;">
           <input class="input" name="title" required placeholder="Tên truyện cần nhập..." />
           <select name="audience" id="studio-import-audience">
-            <option value="male">♂ Truyện Nam (Góc nhìn nam · Main nam)</option>
-            <option value="female">♀ Truyện Nữ (Góc nhìn nữ · Main nữ)</option>
+            <option value="male">♂ Truyện Nam</option>
+            <option value="female">♀ Truyện Nữ</option>
           </select>
           <select name="category_id">
             {categories.map((c) => (
@@ -10222,7 +10226,7 @@ function updateCoverCrop() {
       <h2>Quản lý tác phẩm đã đăng của bạn ({studioPagination?.total ?? stories.length})</h2>
     </div>
     <form method="get" action="/studio" class="grid grid-4" style="gap:8px;margin-bottom:14px;">
-      <input class="input" name="q" value={studioFilters?.q || ''} placeholder="Tìm truyện/tác giả gốc/người đăng không dấu..." />
+      <input class="input" name="q" value={studioFilters?.q || ''} placeholder="Tìm truyện, tác giả, người đăng…" title="Gõ không dấu cũng được" />
       <select name="status">
         {[['all', 'Mọi trạng thái'], ['published', 'Công khai'], ['hidden', 'Tạm ẩn'], ['ongoing', 'Đang ra'], ['completed', 'Hoàn thành'], ['hiatus', 'Tạm ngưng'], ['oneshot', 'Truyện ngắn']].map(([v, label]) => (
           <option value={v} selected={(studioFilters?.status || 'all') === v}>{label}</option>

@@ -205,3 +205,29 @@ test('category filter explains secondary-category matches with a Phụ badge', a
   assert.match(html, /Phụ · Tiên Hiệp/);
   assert.match(html, /thể loại chính hoặc thể loại phụ/);
 });
+
+test('filtered category badge wins a slot even when it is the 4th secondary', async () => {
+  // Tester case: "Chư Giới Tận Thế Online" filtered by Tiên Hiệp showed
+  // Mạt Thế + Phụ Võng Du/Dị Năng/Đô Thị only — Tiên Hiệp was 4th in
+  // storage order and sliced off, so nothing explained its presence.
+  const html = await renderBrowse({
+    user: null,
+    stories: [storyRow({
+      title: 'Chư Giới Tận Thế Online',
+      category_name: 'Mạt Thế',
+      category_slug: 'mat-the',
+      secondary_categories: 'vong-du:Võng Du|di-nang:Dị Năng|do-thi:Đô Thị|tien-hiep:Tiên Hiệp',
+    })],
+    categories: [{ id: 'c1', slug: 'tien-hiep', name: 'Tiên Hiệp' }],
+    tags: [],
+    filters: { category: 'tien-hiep', sort: 'updated' },
+    pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
+    semanticStories: [],
+  });
+  assert.match(html, /Phụ · Tiên Hiệp/);
+  assert.ok(
+    html.indexOf('Phụ · Tiên Hiệp') < html.indexOf('Phụ · Võng Du'),
+    'filtered category badge comes first among secondary badges'
+  );
+  assert.equal((html.match(/>\s*Phụ · /g) || []).length, 3, 'still at most 3 secondary badges');
+});

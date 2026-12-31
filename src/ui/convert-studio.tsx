@@ -149,8 +149,8 @@ export const ConvertStudioPage: FC<{
               <div>
                 <label class="muted">Góc nhìn / Nhân vật chính</label>
                 <select name="audience" id="cn-audience">
-                  <option value="male">♂ Truyện Nam (Góc nhìn nam · Main nam)</option>
-                  <option value="female">♀ Truyện Nữ (Góc nhìn nữ · Main nữ)</option>
+                  <option value="male">♂ Truyện Nam</option>
+                  <option value="female">♀ Truyện Nữ</option>
                 </select>
               </div>
               <div>
@@ -165,9 +165,9 @@ export const ConvertStudioPage: FC<{
                 <label class="muted">Độ tuổi</label>
                 <select name="rating">
                   <option value="G">Phổ thông</option>
-                  <option value="T">13+ — Thanh thiếu niên</option>
-                  <option value="M">16+ — Trưởng thành</option>
-                  <option value="E">18+ — Nhạy cảm</option>
+                  <option value="T">13+ Thiếu niên</option>
+                  <option value="M">16+ Trưởng thành</option>
+                  <option value="E">18+ Nhạy cảm</option>
                 </select>
               </div>
             </div>
@@ -176,7 +176,7 @@ export const ConvertStudioPage: FC<{
               <CategoryChips categories={categories} />
             </div>
             <div class="grid grid-2 studio-meta-grid" style="gap:10px;">
-              <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} /></div>
+              <div><label class="muted">Nhân vật chính</label><input class="input" name="main_characters" maxlength={500} placeholder="VD: Nguyễn Văn A, Trần Thị B" /><div class="muted field-note">Nhiều nhân vật cách nhau bằng dấu phẩy.</div></div>
               <div><label class="muted">Lịch đăng</label><VnDateTimeInput name="scheduled_publish_at" /></div>
               <div><label class="muted">Tiêu đề SEO</label><input class="input" name="seo_title" maxlength={180} /></div>
               <div><label class="muted">Mô tả SEO</label><textarea name="seo_description" rows={2} maxlength={320} /></div>
@@ -237,7 +237,7 @@ export const ConvertStudioPage: FC<{
                 <div><label class="muted">Hẹn giờ xuất bản</label><VnDateTimeInput name="scheduled_publish_at" /></div>
               </div>
               <div class="grid grid-2" style="gap:10px;align-items:center;">
-                <input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Khóa mật khẩu chương (để trống nếu công khai)" />
+                <div><input class="input" type="password" name="chapter_password" autocomplete="new-password" placeholder="Mật khẩu chương (tùy chọn)" /><div class="muted field-note">Để trống nếu chương công khai.</div></div>
                 <div style="display:flex;gap:12px;flex-wrap:wrap;">
                   <label class="muted" style="font-size:0.84rem;">
                     <input type="checkbox" name="is_vip" value="1" /> Chương thành viên
