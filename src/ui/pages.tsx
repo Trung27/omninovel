@@ -3850,7 +3850,7 @@ window.submitStoryNomination = async function(storyId) {
       return;
     }
     var balEl = document.getElementById('nom-user-balance');
-    if (balEl) balEl.textContent = String(data.balance ?? 0);
+    if (balEl) balEl.textContent = String(data.balance == null ? 0 : data.balance);
     var statEl = document.getElementById('stat-nominations-val');
     if (statEl) statEl.textContent = Number(data.storyNominationsCount || 0).toLocaleString();
     var btnCntEl = document.getElementById('btn-nominate-cnt');
@@ -4226,6 +4226,12 @@ export const ReaderPage: FC<{
           </div>
         </div>
 
+        <script dangerouslySetInnerHTML={{ __html: `
+(function(){try{
+window.setReaderToolbarCollapsed=function(collapsed){var tb=document.getElementById('reader-toolbar');var pill=document.getElementById('reader-mini-pill');if(tb&&tb.classList)tb.classList.toggle('is-collapsed',!!collapsed);if(pill&&pill.classList)pill.classList.toggle('visible',!!collapsed);try{localStorage.setItem('omni_reader_tb_collapsed',collapsed?'1':'0');}catch(e){}if(typeof window.syncOmniReaderToolbarDock==='function'){try{window.syncOmniReaderToolbarDock();}catch(e){}}};
+window.toggleReaderToolPanel=window.toggleReaderToolPanel||function(){};
+}catch(e){}})();
+` }} />
         <div class="reader-toolbar-slot">
         <div class="reader-toolbar-wrap" id="reader-toolbar-wrap">
           <button
@@ -5490,9 +5496,9 @@ function flipReaderPage(delta) {
         return;
       }
       const balEl = document.getElementById('reader-nom-balance');
-      if (balEl) balEl.textContent = String(data.balance ?? 0);
+      if (balEl) balEl.textContent = String(data.balance == null ? 0 : data.balance);
       const stCntEl = document.getElementById('reader-story-nom-cnt');
-      if (stCntEl) stCntEl.textContent = String(data.storyNominationsCount ?? 0);
+      if (stCntEl) stCntEl.textContent = String(data.storyNominationsCount == null ? 0 : data.storyNominationsCount);
       if (noteEl) noteEl.value = '';
       if (msgEl) {
         msgEl.style.color = 'var(--success)';
@@ -5849,7 +5855,7 @@ async function loadChapterCommentsOnDemand(chapterId) {
     const data = await res.json();
     const all = Array.isArray(data.comments) ? data.comments : [];
     const top = all.filter((c) => !c.parent_id && (c.paragraph_index === null || c.paragraph_index === undefined));
-    if (headEl) headEl.textContent = 'Bình luận chương (' + (data.total ?? top.length) + ')';
+    if (headEl) headEl.textContent = 'Bình luận chương (' + (data.total == null ? top.length : data.total) + ')';
     if (top.length === 0) {
       listEl.innerHTML = '<p class="muted">Chưa có bình luận nào cho chương này.</p>';
       return;
@@ -6316,7 +6322,7 @@ async function loadReaderTocPage(page, opts) {
     rtocPage = data.page || 1;
     rtocTotalPages = data.totalPages || 1;
     rtocTotal = data.total || TOTAL_CHAPTERS;
-    rtocFiltered = data.filtered ?? rtocTotal;
+    rtocFiltered = data.filtered == null ? rtocTotal : data.filtered;
     initReaderTocRanges();
     renderReaderTocItems();
     if (opts.focus) scrollToCurrentReaderTocItem();
@@ -6454,7 +6460,7 @@ async function submitParagraphComment(e) {
   const res = await fetch('/api/stories/' + STORY_ID + '/comments', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chapter_id: CHAPTER_ID, paragraph_index: activePIndex, paragraph_id: activePId, paragraph_excerpt: activePExcerpt, body: input.value, is_spoiler: document.getElementById('p-drawer-spoiler')?.checked ? 1 : 0 })
+    body: JSON.stringify({ chapter_id: CHAPTER_ID, paragraph_index: activePIndex, paragraph_id: activePId, paragraph_excerpt: activePExcerpt, body: input.value, is_spoiler: (document.getElementById('p-drawer-spoiler') || {}).checked ? 1 : 0 })
   });
   if (!res.ok) { const err = await res.json(); alert(err.error || 'Lỗi gửi bình luận'); return; }
   input.value = '';
