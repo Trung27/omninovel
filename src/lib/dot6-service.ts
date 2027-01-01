@@ -380,6 +380,8 @@ export const STATIC_STORY_SLUG_ALIASES: Record<string, string> = {
   // Title was Vietnamized "Huyền Vũ" -> "Trấn Vũ" after publishing;
   // canonical slug keeps the old spelling.
   'cua-tran-vu-ngu-gat-be-ha-doi-tao-phan': 'cua-huyen-vu-ngu-gat-be-ha-doi-tao-phan',
+  // Short slug used in a published TikTok caption; canonical slug is longer.
+  'chu-gioi-tan-the-online': 'chu-gioi-tan-the-online-ngay-tan-cua-the-gioi',
 };
 
 export function staticStorySlugAlias(slug: string): string | null {

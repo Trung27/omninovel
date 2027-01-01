@@ -79,8 +79,13 @@ test('item 7: cua-tran-vu alias resolves to the canonical cua-huyen-vu slug', as
     dot6.staticStorySlugAlias('cua-tran-vu-ngu-gat-be-ha-doi-tao-phan'),
     'cua-huyen-vu-ngu-gat-be-ha-doi-tao-phan'
   );
+  assert.equal(
+    dot6.staticStorySlugAlias('chu-gioi-tan-the-online'),
+    'chu-gioi-tan-the-online-ngay-tan-cua-the-gioi'
+  );
   // The canonical slug itself and unrelated slugs are untouched.
   assert.equal(dot6.staticStorySlugAlias('cua-huyen-vu-ngu-gat-be-ha-doi-tao-phan'), null);
+  assert.equal(dot6.staticStorySlugAlias('chu-gioi-tan-the-online-ngay-tan-cua-the-gioi'), null);
   assert.equal(dot6.staticStorySlugAlias('bien-di-the-gioi'), null);
   // Resolver safety: a real story slug wins, DB history wins over the
   // static alias, and the alias target must still exist.
