@@ -63,7 +63,7 @@ test('ensurePostHogTables: sentinel read on migrated DB, no DDL when check fails
       sqls.push(sql);
       return {
         bind() { return this; },
-        async first() { return { cnt: 2 }; },
+        async first() { return { cnt: 3 }; },
         async all() { return { results: [] }; },
         async run() { return {}; },
       };

@@ -58,7 +58,7 @@ export async function ensurePostHogTables(db: D1Database): Promise<void> {
   // failed (e.g. D1 busy with a long-running import): do NOT pile DDL on
   // top; callers degrade (telemetry is non-essential) and a later isolate
   // retries. Only a genuinely missing table runs the self-healing DDL.
-  const sentinel = await schemaSentinelExists(db, ['posthog_settings', 'analytics_logs']);
+  const sentinel = await schemaSentinelExists(db, ['posthog_settings', 'analytics_logs', 'utm_events']);
   if (sentinel === null) return;
   if (sentinel) {
     _posthogTablesEnsured = true;
@@ -94,6 +94,39 @@ export async function ensurePostHogTables(db: D1Database): Promise<void> {
         posthog_error TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )`
+    ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS utm_events (
+        id TEXT PRIMARY KEY,
+        event_date_vn TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        source TEXT NOT NULL CHECK (source IN ('browser', 'server', 'test')),
+        event_name TEXT NOT NULL,
+        path TEXT NOT NULL DEFAULT '',
+        utm_source TEXT NOT NULL DEFAULT '',
+        utm_medium TEXT NOT NULL DEFAULT '',
+        utm_campaign TEXT NOT NULL DEFAULT '',
+        utm_content TEXT NOT NULL DEFAULT '',
+        utm_term TEXT NOT NULL DEFAULT '',
+        story_slug TEXT NOT NULL DEFAULT '',
+        chapter_number INTEGER,
+        is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1)),
+        measurement_status TEXT NOT NULL DEFAULT 'measured'
+          CHECK (measurement_status IN ('measured', 'excluded_test')),
+        posthog_status TEXT NOT NULL CHECK (posthog_status IN ('sent', 'skipped', 'failed'))
+      )`
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_utm_events_date_test_created
+       ON utm_events(event_date_vn, is_test, created_at, id)`
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_utm_events_date_content
+       ON utm_events(event_date_vn, utm_content, created_at)`
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_utm_events_date_story_chapter
+       ON utm_events(event_date_vn, story_slug, chapter_number, created_at)`
     ),
   ]);
   _posthogTablesEnsured = true;
@@ -244,6 +277,7 @@ function summarizeProperties(props: Record<string, unknown>): string {
     'utm_campaign',
     'utm_content',
     'utm_term',
+    'measurement_test',
     'story_slug',
     'chapter_number',
   ];
@@ -260,6 +294,132 @@ function summarizeProperties(props: Record<string, unknown>): string {
     if (entries.length >= 7) break;
   }
   return entries.join(' · ').slice(0, 240);
+}
+
+
+export interface UtmMeasurementFields {
+  utm_source: string;
+  utm_medium: string;
+  utm_campaign: string;
+  utm_content: string;
+  utm_term: string;
+  story_slug: string;
+  chapter_number: number | null;
+  is_test: boolean;
+}
+
+function cleanMeasurementValue(value: unknown, max = 180): string {
+  if (value === undefined || value === null) return '';
+  return String(value).trim().slice(0, max);
+}
+
+function truthyMeasurementFlag(value: unknown): boolean {
+  return value === true || value === 1 || /^(1|true|yes)$/i.test(String(value || '').trim());
+}
+
+/** Calendar day in Asia/Ho_Chi_Minh (UTC+7, no DST), YYYY-MM-DD. */
+export function vietnamDateKey(date = new Date()): string {
+  return new Date(date.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * Extract durable attribution columns from event properties, falling back to
+ * the page URL query/path. A click is excluded from real measurement only
+ * when explicitly labelled: source=test, measurement_test/is_test/test_click,
+ * ?omni_test=1 (or measurement_test=1), or utm_content starting test-/test_.
+ */
+export function extractUtmMeasurementFields(input: {
+  source: 'browser' | 'server' | 'test';
+  url?: string;
+  path?: string;
+  properties?: Record<string, unknown>;
+}): UtmMeasurementFields {
+  const props = input.properties || {};
+  let query = new URLSearchParams();
+  let pathname = cleanMeasurementValue(input.path, 500).split('?')[0];
+  const rawPath = cleanMeasurementValue(input.path, 1000);
+  if (rawPath.includes('?')) query = new URLSearchParams(rawPath.slice(rawPath.indexOf('?') + 1));
+  if (input.url) {
+    try {
+      const parsed = new URL(input.url);
+      pathname = pathname || parsed.pathname;
+      for (const [k, v] of parsed.searchParams) if (!query.has(k)) query.set(k, v);
+    } catch {}
+  }
+  const field = (key: string) =>
+    cleanMeasurementValue(props[key] ?? query.get(key) ?? '', key === 'story_slug' ? 180 : 180);
+  const storyMatch = pathname.match(/^\/story\/([^/]+)(?:\/chapter\/(\d+))?/);
+  let storySlug = field('story_slug');
+  if (!storySlug && storyMatch) {
+    try { storySlug = decodeURIComponent(storyMatch[1]); } catch { storySlug = storyMatch[1]; }
+  }
+  const chapterRaw = props.chapter_number ?? storyMatch?.[2] ?? '';
+  const chapterNumber = Number(chapterRaw);
+  const utmContent = field('utm_content');
+  const isTest =
+    input.source === 'test' ||
+    truthyMeasurementFlag(props.measurement_test) ||
+    truthyMeasurementFlag(props.is_test) ||
+    truthyMeasurementFlag(props.test_click) ||
+    truthyMeasurementFlag(query.get('omni_test')) ||
+    truthyMeasurementFlag(query.get('measurement_test')) ||
+    /^test[-_]/i.test(utmContent);
+  return {
+    utm_source: field('utm_source'),
+    utm_medium: field('utm_medium'),
+    utm_campaign: field('utm_campaign'),
+    utm_content: utmContent,
+    utm_term: field('utm_term'),
+    story_slug: storySlug.slice(0, 180),
+    chapter_number: Number.isInteger(chapterNumber) && chapterNumber > 0 ? chapterNumber : null,
+    is_test: isTest,
+  };
+}
+
+async function writeUtmEvent(
+  db: D1Database,
+  row: {
+    source: 'browser' | 'server' | 'test';
+    event_name: string;
+    path: string;
+    fields: UtmMeasurementFields;
+    posthog_status: 'sent' | 'skipped' | 'failed';
+  }
+): Promise<void> {
+  try {
+    await ensurePostHogTables(db);
+    const now = new Date();
+    await db
+      .prepare(
+        `INSERT INTO utm_events (
+          id, event_date_vn, created_at, source, event_name, path,
+          utm_source, utm_medium, utm_campaign, utm_content, utm_term,
+          story_slug, chapter_number, is_test, measurement_status, posthog_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        `utm-${crypto.randomUUID()}`,
+        vietnamDateKey(now),
+        now.toISOString().replace('T', ' ').slice(0, 19),
+        row.source,
+        row.event_name.slice(0, 80),
+        row.path.slice(0, 500),
+        row.fields.utm_source,
+        row.fields.utm_medium,
+        row.fields.utm_campaign,
+        row.fields.utm_content,
+        row.fields.utm_term,
+        row.fields.story_slug,
+        row.fields.chapter_number,
+        row.fields.is_test ? 1 : 0,
+        row.fields.is_test ? 'excluded_test' : 'measured',
+        row.posthog_status
+      )
+      .run();
+  } catch {
+    // Durable measurement must never fail a user request; the daily export
+    // reports its covered window instead of treating a gap as zero.
+  }
 }
 
 async function writeAnalyticsLog(
@@ -337,15 +497,33 @@ export async function capturePostHogEvent(
   }
 
   const summary = summarizeProperties(cleanProps);
+  const measurement = extractUtmMeasurementFields({
+    source: input.source,
+    url: input.url,
+    path: input.path,
+    properties: cleanProps,
+  });
+  const measurementPath = (pathname || '/').split('?')[0];
+  const recordMeasurement = (status: 'sent' | 'skipped' | 'failed') =>
+    writeUtmEvent(env.DB, {
+      source: input.source,
+      event_name: eventName,
+      path: measurementPath,
+      fields: measurement,
+      posthog_status: status,
+    });
 
   if (!input.forceSend) {
     if (!cfg.enabled || !cfg.isReady) {
+      await recordMeasurement('skipped');
       return { ok: false, status: 'skipped', error: 'PostHog chưa bật hoặc chưa có Project API Key (phc_...).' };
     }
     if (input.source === 'browser' && !cfg.captureEdge) {
+      await recordMeasurement('skipped');
       return { ok: false, status: 'skipped', error: 'Đã tắt chế độ thu thập trình duyệt qua Edge.' };
     }
   } else if (!cfg.projectApiKey) {
+    await recordMeasurement('failed');
     return {
       ok: false,
       status: 'failed',
@@ -411,6 +589,7 @@ export async function capturePostHogEvent(
         posthog_status: 'failed',
         posthog_error: errMsg,
       });
+      await recordMeasurement('failed');
       return { ok: false, status: 'failed', error: errMsg };
     }
 
@@ -424,6 +603,7 @@ export async function capturePostHogEvent(
       posthog_status: 'sent',
       posthog_error: '',
     });
+    await recordMeasurement('sent');
     return { ok: true, status: 'sent' };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Lỗi mạng khi gửi dữ liệu tới PostHog.';
@@ -437,6 +617,7 @@ export async function capturePostHogEvent(
       posthog_status: 'failed',
       posthog_error: errMsg,
     });
+    await recordMeasurement('failed');
     return { ok: false, status: 'failed', error: errMsg };
   }
 }

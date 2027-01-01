@@ -4565,6 +4565,8 @@ if (navigator.onLine) {
               var v = q.get(k);
               if (v) utm[k] = String(v).slice(0, 120);
             });
+            var testFlag = q.get('omni_test') || q.get('measurement_test');
+            if (testFlag === '1' || testFlag === 'true') utm.measurement_test = true;
           } catch (e) {}
           return utm;
         })(), extraProps || {})
